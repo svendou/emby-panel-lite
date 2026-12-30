@@ -37,7 +37,7 @@ type quality struct {
 	position, rate, startup, seek, advance, expected, seconds float64
 	window                                                    [5]interval
 	samples, slow, recovered                                  int
-	stalled, positive, failed                                 bool
+	stalled, hadDegradation, positive, failed                 bool
 }
 
 func (q *quality) update(e observation, t time.Time) {
@@ -109,6 +109,7 @@ func (q *quality) update(e observation, t time.Time) {
 		q.recovered = 0
 		if q.slow >= 2 {
 			q.stalled = true
+			q.hadDegradation = true
 		}
 	} else {
 		q.slow = 0

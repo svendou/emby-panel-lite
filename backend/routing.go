@@ -25,9 +25,8 @@ type strategy string
 const (
 	forceRelay  strategy = "vps"
 	forceDirect strategy = "direct"
-
-	smart     strategy = "smart"
-	maxActive          = 128
+	smart       strategy = "smart"
+	maxActive            = 128
 )
 
 func (s strategy) valid() bool {
@@ -54,8 +53,8 @@ type summary struct {
 	estimate
 	Node                                                int64
 	Device, Source, Band, Route, Reason, Recommendation string
-	Slot, Threshold, Feedback                           int
-	Automatic, Adapted                                  bool
+	Slot, Threshold, FeedbackCount                      int
+	AutomaticThreshold, ThresholdAdjusted               bool
 	At, ProbeAfter                                      int64
 	Risk                                                bool
 	Total, Days                                         int
@@ -161,7 +160,7 @@ func (rt *router) open(m mediaContext, now time.Time) *attempt {
 	if len(rt.active) >= maxActive {
 		return nil
 	}
-	a := &attempt{id: m.identity, last: now, summary: summary{Node: m.Node, Device: m.Device, Band: m.Band, Threshold: initialThreshold, Automatic: true, Slot: slot(now), At: now.Unix()}}
+	a := &attempt{id: m.identity, last: now, summary: summary{Node: m.Node, Device: m.Device, Band: m.Band, Threshold: initialThreshold, AutomaticThreshold: true, Slot: slot(now), At: now.Unix()}}
 	rt.active = append(rt.active, a)
 	return a
 }
@@ -228,9 +227,13 @@ func (rt *router) report(id identity, e observation, t time.Time) {
 		a.q.first = t
 	}
 	a.q.update(e, t)
+	if a.Route == "direct" && !a.q.hadDegradation && a.q.assess(a.rules).bad() {
+		a.q.hadDegradation = true
+	}
 }
 
 type policyState struct {
+	Pending                                  []pendingWatch         `json:",omitempty"`
 	Preferences                              map[int][]viewFeedback `json:",omitempty"`
 	ProbeAfter, LastBad, LastGood, BothUntil int64
 	Recovered                                [12]bool
@@ -266,7 +269,7 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 	// A new play session supersedes the old attempt even when Stop was lost.
 	if (a == nil || a.Route == "") && m.Device != "" && m.Item != "" && m.Session != "" {
 		for _, prev := range rt.active {
-			if prev != a && prev.Node == m.Node && prev.Device == m.Device && prev.id.Item == m.Item && prev.id.Session != "" && prev.id.Session != m.Session && prev.wantsRetry(prev.current()) {
+			if prev != a && prev.Node == m.Node && prev.Device == m.Device && prev.id.Item == m.Item && prev.id.Session != "" && prev.id.Session != m.Session && prev.needsSettlement() {
 				rt.finish(prev, prev.last)
 				break
 			}
@@ -309,8 +312,9 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 	if !st.Risk && st.ProbeAfter > 0 && t.Unix()-st.ProbeAfter > 7200 {
 		st.ProbeAfter = 0
 	}
-	a.Threshold, a.Feedback = st.threshold(a.Slot, t)
-	a.Adapted = a.Threshold != initialThreshold
+	st.confirmWatches(t)
+	a.Threshold, a.FeedbackCount = st.threshold(a.Slot, t)
+	a.ThresholdAdjusted = a.Threshold != initialThreshold
 	a.rules.threshold = a.Threshold
 	a.Total, a.Days, a.ProbeAfter, a.Risk = st.Total, st.Days, st.ProbeAfter, st.Risk
 	a.Recommendation, a.Reason = "direct", "default"
@@ -324,15 +328,6 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 		case t.Before(rt.retry[key].until):
 			a.Recommendation, a.Reason = "vps", "retry"
 			a.previous = rt.retry[key]
-			if st.withdraw(a.previous) {
-				data, err := json.Marshal(st)
-				if err == nil {
-					_, err = rt.db.Exec("UPDATE route_state SET state=? WHERE k=?", string(data), a.key)
-				}
-				if err != nil {
-					rt.writeError.Store(true)
-				}
-			}
 			delete(rt.retry, key)
 		case st.ProbeAfter > 0 && t.Unix() >= st.ProbeAfter && t.Unix()-st.LastGood > 120 && !rt.probing(a.key):
 			a.probe = true
@@ -345,10 +340,23 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 		}
 	}
 	a.Route = a.Recommendation
+	if a.Route == "vps" && st.withdraw(a.id.Item) {
+		if err := rt.persistWithdrawal(a.key, st); err != nil {
+			rt.writeError.Store(true)
+		}
+	}
 	if a.Reason == "both_failed" {
 		a.Recommendation = "both_failed"
 	}
 	return a, a.Route == "vps"
+}
+func (rt *router) persistWithdrawal(key string, st policyState) error {
+	data, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	_, err = rt.db.Exec("UPDATE route_state SET state=? WHERE k=?", string(data), key)
+	return err
 }
 func (rt *router) probing(k string) bool {
 	for _, a := range rt.active {
@@ -378,7 +386,7 @@ func (rt *router) finish(a *attempt, t time.Time) {
 	if a.wantsRetry(v) && a.id.Item != "" {
 		k := a.override()
 		if _, exists := rt.retry[k]; exists || len(rt.retry) < 256 {
-			rt.retry[k] = retryEvidence{until: t.Add(retryWindow), slot: a.Slot, score: v.Score, at: t.UnixNano()}
+			rt.retry[k] = retryEvidence{until: t.Add(retryWindow), slot: a.Slot, score: v.Score}
 		}
 	}
 	rt.writeError.Store(rt.save(a, v, t, bad) != nil)

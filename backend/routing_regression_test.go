@@ -59,7 +59,8 @@ func TestRoutingIsolation(t *testing.T) {
 	request(t, s.nodes, "POST", "/api/nodes", body, 200)
 	node, err := scanNode(s.db.QueryRow(nodeQuery + " WHERE id=2"))
 	mustOK(t, err)
-	if node.Strategy != smart || strings.Contains(request(t, s.nodes, "GET", "/api/nodes", "", 200), "thresholds") {
+	assertNodeControls(t, s)
+	if node.Strategy != smart {
 		t.Fatal(node)
 	}
 	_, err = s.db.Exec(`INSERT INTO playback_attempts(node,device,at,summary) VALUES(2,'quiet',1,'{"Node":2}');

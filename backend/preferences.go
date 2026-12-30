@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"slices"
 	"time"
 )
 
@@ -13,16 +14,22 @@ const (
 	maxThreshold = 92
 )
 
-// Only the short-lived override associates a retry with an item. Persist
-// anonymous per-slot observations in the existing, bounded route_state row.
 type retryEvidence struct {
 	until       time.Time
 	slot, score int
-	at          int64
 }
+
 type viewFeedback struct {
-	At    int64 `json:"t"`
-	Delta int   `json:"d"`
+	At    time.Time `json:"t"`
+	Delta int       `json:"d"`
+}
+
+// Item is the existing keyed digest, never the original ID. Once confirmed,
+// only the timestamp and score adjustment are kept.
+type pendingWatch struct {
+	viewFeedback
+	Slot int
+	Item string
 }
 
 func (a *attempt) wantsRetry(v summary) bool {
@@ -35,19 +42,33 @@ func (a *attempt) wantsRetry(v summary) bool {
 	if v.Status != "observe" {
 		return false
 	}
-	// A slow seek alone is not enough. The inferred threshold only influences
-	// borderline cases, never explicit failures or severe loss of progress.
 	return v.Ratio < .80 || v.Score < a.Threshold && (v.Ratio < a.rules.minRatio || v.Startup > 10)
 }
 
-// A single watch or a single failed request cannot change the threshold.
-// Decay toward 85 when the evidence gets old, even if no new data arrives.
+func (a *attempt) needsSettlement() bool {
+	v := a.current()
+	return v.bad() || a.wantsRetry(v)
+}
+
+func (a *attempt) acceptedWatch(v summary) bool {
+	return a.Device != "" && a.Route == "direct" && a.stopped && !a.q.hadDegradation && !v.bad() &&
+		v.Confidence == "high" && v.Seconds >= 600 && v.Ratio >= .80 && v.Score >= minThreshold && v.Score < initialThreshold
+}
+
+func (a *attempt) improvedRetry(v summary) bool {
+	return a.Device != "" && a.Route == "vps" && a.Reason == "retry" &&
+		a.previous.score >= 70 && a.previous.score < maxThreshold && v.Status == "healthy" &&
+		v.Seconds >= 180 && v.Score >= a.previous.score+5
+}
+
+// A single anomalous request cannot set a preference. Decay toward the
+// baseline even if no new data arrives.
 func (st *policyState) threshold(slot int, now time.Time) (int, int) {
 	var lower, higher int
 	var sum float64
 	for _, f := range st.Preferences[slot] {
-		age := now.Sub(time.Unix(0, f.At))
-		if age < 0 || age >= 30*24*time.Hour || f.Delta < 0 && age < retryWindow {
+		age := now.Sub(f.At)
+		if age < 0 || age > 30*24*time.Hour {
 			continue
 		}
 		if f.Delta < 0 {
@@ -66,48 +87,46 @@ func (st *policyState) threshold(slot int, now time.Time) (int, int) {
 }
 
 func (st *policyState) learn(a *attempt, v summary, now time.Time) {
-	if a.Device == "" || a.id.Item == "" {
-		return
-	}
-	switch a.Route {
-	case "direct":
-		// A long, completed direct watch is evidence of tolerance. Short views,
-		// lost Stop events and low-confidence samples cannot relax the baseline.
-		if !a.stopped || v.bad() || v.Confidence != "high" || v.Seconds < 600 || v.Ratio < .80 || v.Score < minThreshold || v.Score >= initialThreshold {
-			return
+	st.confirmWatches(now)
+	switch {
+	case a.acceptedWatch(v):
+		// Never evict confirmed observations while a quick retry is possible.
+		st.Pending = append(st.Pending, pendingWatch{viewFeedback{now.UTC(), v.Score - initialThreshold}, a.Slot, a.id.Item})
+		if len(st.Pending) > maxFeedback {
+			st.Pending = st.Pending[1:]
 		}
-		st.addFeedback(a.Slot, viewFeedback{now.UnixNano(), v.Score - initialThreshold})
-	case "vps":
-		prev := a.previous
-		if a.Reason != "retry" || prev.at == 0 {
-			return
-		}
-		if prev.score < 70 || prev.score >= maxThreshold || v.Status != "healthy" || v.Seconds < 180 || v.Score < prev.score+5 {
-			return
-		}
-		st.addFeedback(prev.slot, viewFeedback{prev.at, min(maxThreshold-initialThreshold, v.Score-prev.score)})
+	case a.improvedRetry(v):
+		st.addFeedback(a.previous.slot, viewFeedback{now.UTC(), min(maxThreshold-initialThreshold, v.Score-a.previous.score)})
 	}
 }
+
 func (st *policyState) addFeedback(slot int, sample viewFeedback) {
 	if st.Preferences == nil {
 		st.Preferences = make(map[int][]viewFeedback)
 	}
 	samples := append(st.Preferences[slot], sample)
+	slices.SortStableFunc(samples, func(a, b viewFeedback) int { return a.At.Compare(b.At) })
 	if len(samples) > maxFeedback {
 		samples = samples[len(samples)-maxFeedback:]
 	}
 	st.Preferences[slot] = samples
 }
 
-// A quick reopen invalidates the previous completion as a tolerance signal,
-// even if the player never sends a Start or Stop on the fallback.
-func (st *policyState) withdraw(prev retryEvidence) bool {
-	samples := st.Preferences[prev.slot]
-	for i, f := range samples {
-		if f.At == prev.at && f.Delta < 0 {
-			st.Preferences[prev.slot] = append(samples[:i], samples[i+1:]...)
-			return true
+func (st *policyState) confirmWatches(now time.Time) {
+	st.Pending = slices.DeleteFunc(st.Pending, func(w pendingWatch) bool {
+		if now.Sub(w.At) < retryWindow {
+			return false
 		}
+		st.addFeedback(w.Slot, w.viewFeedback)
+		return true
+	})
+}
+
+func (st *policyState) withdraw(item string) bool {
+	if item == "" {
+		return false
 	}
-	return false
+	before := len(st.Pending)
+	st.Pending = slices.DeleteFunc(st.Pending, func(w pendingWatch) bool { return w.Item == item })
+	return len(st.Pending) != before
 }
