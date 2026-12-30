@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+var testScores = thresholds{85, 85, 85}
+
 func routingTest(t *testing.T) (*Server, *router) {
 	t.Helper()
 	s := testPanel(t)
@@ -75,7 +77,7 @@ func TestRouteWindows(t *testing.T) {
 	now := time.Date(2026, 12, 27, 20, 0, 0, 0, viewZone)
 	id := identity{Node: 1, Device: "device", Item: "episode"}
 	pick := func(band string, mode strategy, at time.Time) *attempt {
-		a, _ := rt.pick(mediaContext{id, band}, "cdn", mode, 85, at)
+		a, _ := rt.pick(mediaContext{id, band}, "cdn", mode, testScores.rules(band), at)
 		return a
 	}
 	for day := 0; day < 2; day++ {
@@ -157,7 +159,7 @@ func TestQualityIsolation(t *testing.T) {
 	step(10, 10, false, false)
 	step(22, 20, false, false)
 	step(30, 30, false, false)
-	if q.smooth() != 1 || q.assess("high", 85).Status != "unknown" || q.assess("low", 85).Status != "healthy" {
+	if q.smooth() != 1 || q.assess(testScores.rules("high")).Status != "unknown" || q.assess(testScores.rules("low")).Status != "healthy" {
 		t.Fatal(q)
 	}
 	step(40, 30, true, false)
@@ -169,7 +171,7 @@ func TestQualityIsolation(t *testing.T) {
 	}
 	step(75, 601, false, false)
 	step(85, 601, false, false)
-	if !q.stalled || q.assess("low", 85).Status != "degraded" {
+	if !q.stalled || q.assess(testScores.rules("low")).Status != "degraded" {
 		t.Fatal(q)
 	}
 	step(95, 611, false, false)

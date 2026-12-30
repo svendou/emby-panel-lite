@@ -15,14 +15,21 @@ func (s thresholds) valid() bool {
 	}
 	return true
 }
-func (s thresholds) forBand(band string) int {
+
+type bandRules struct {
+	threshold, intervals int
+	seconds, minRatio    float64
+}
+
+func (s thresholds) rules(band string) bandRules {
 	switch band {
 	case "high":
-		return s.High
+		return bandRules{s.High, 6, 60, .95}
 	case "medium":
-		return s.Medium
+		return bandRules{s.Medium, 4, 40, .92}
+	default:
+		return bandRules{s.Low, 3, 30, .9}
 	}
-	return s.Low
 }
 
 type interval struct{ advance, expected float64 }
@@ -31,7 +38,7 @@ type quality struct {
 	position, rate, startup, seek, advance, expected, seconds float64
 	window                                                    [5]interval
 	samples, slow, recovered                                  int
-	stalled, positive, paused, failed                         bool
+	stalled, positive, failed                                 bool
 }
 
 func (q *quality) update(e observation, t time.Time) {
@@ -51,17 +58,20 @@ func (q *quality) update(e observation, t time.Time) {
 		q.base = time.Time{}
 		q.seekAt = time.Time{}
 		q.slow = 0
-		q.paused = e.paused
-		if e.paused || e.skip {
-			q.first = time.Time{}
-		}
+
+		q.first = time.Time{}
+		q.recovered = 0
 		return
 	}
-	q.paused = false
+
 	dt := t.Sub(q.base).Seconds()
 	delta := e.position - q.position
 	expected := dt * e.rate
 	gap := q.base.IsZero() || dt > 90 || q.rate != e.rate
+	if gap && !q.base.IsZero() {
+		q.first, q.seekAt = time.Time{}, time.Time{}
+		q.recovered = 0
+	}
 	if !gap && dt < 3 && !e.seek {
 		return
 	}
@@ -138,26 +148,20 @@ func grade(value float64, levels ...float64) float64 {
 	}
 	return 0
 }
-func (q quality) assess(band string, threshold int) estimate {
+func (q quality) assess(rules bandRules) estimate {
 	out := estimate{Status: "unknown", Confidence: "low", Score: -1, Ratio: q.smooth(), Samples: q.samples, Startup: q.startup, Seek: q.seek, Seconds: q.seconds}
-	n, seconds, minRatio := 3, 30., .9
-	switch band {
-	case "high":
-		n, seconds, minRatio = 6, 60, .95
-	case "medium":
-		n, seconds, minRatio = 4, 40, .92
-	}
+
 	if q.failed {
 		out.Status = "failed"
 		out.Score = 0
 		out.Confidence = "high"
 		return out
 	}
-	if !q.positive || q.samples < n || q.seconds < seconds {
+	if !q.positive || q.samples < rules.intervals || q.seconds < rules.seconds {
 		return out
 	}
 	out.Confidence = "medium"
-	if q.samples >= n*2 {
+	if q.samples >= rules.intervals*2 {
 		out.Confidence = "high"
 	}
 	total := 40 + .3*grade(out.Ratio, .98, 100, .95, 90, .9, 75, .8, 50, .6, 25)
@@ -172,7 +176,7 @@ func (q quality) assess(band string, threshold int) estimate {
 	}
 	out.Score = int(math.Round(total / weight))
 	out.Status = "healthy"
-	if out.Score < threshold || q.seek > 10 || q.startup > 10 || out.Ratio < minRatio {
+	if out.Score < rules.threshold || q.seek > 10 || q.startup > 10 || out.Ratio < rules.minRatio {
 		out.Status = "observe"
 	}
 	if q.stalled || out.Ratio < .7 || q.startup > 30 {

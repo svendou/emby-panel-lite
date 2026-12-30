@@ -65,6 +65,7 @@ type attempt struct {
 	id  identity
 	key string
 
+	rules        bandRules
 	q            quality
 	last, locked time.Time
 	probe        bool
@@ -121,7 +122,7 @@ func (a *attempt) override() overrideKey {
 }
 func (a *attempt) current() summary {
 	v := a.summary
-	v.estimate = a.q.assess(a.Band, a.Threshold)
+	v.estimate = a.q.assess(a.rules)
 	if a.Route == "vps" && (v.Status == "failed" || v.Status == "degraded") {
 		v.Recommendation = "both_failed"
 	}
@@ -159,19 +160,24 @@ func (rt *router) open(m mediaContext, now time.Time) *attempt {
 	rt.active = append(rt.active, a)
 	return a
 }
-func (rt *router) report(id identity, e observation, t time.Time) {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	a := rt.find(id, t)
-	if a == nil {
-		if e.kind != "start" || id.Session == "" && (id.Device == "" || id.Item == "") {
-			return
+
+// Release idle locks before matching a new playback. Measure the retry
+// window from the previous report, even if the player exited silently.
+func (rt *router) closeIdle(id identity, now time.Time) {
+	if id.Device == "" || id.Item == "" {
+		return
+	}
+	for i := len(rt.active) - 1; i >= 0; i-- {
+		a := rt.active[i]
+		if a.Route == "" || a.Node != id.Node || a.Device != id.Device || a.id.Item != id.Item {
+			continue
 		}
-		a = rt.open(mediaContext{identity: id}, t)
-		if a == nil {
-			return
+		if (a.id.Session == "" || id.Session == "") && !now.Before(a.locked) {
+			rt.finish(a, a.last)
 		}
 	}
+}
+func (rt *router) touch(a *attempt, id identity, t time.Time) {
 	if a.id.Session == "" {
 		a.id.Session = id.Session
 	}
@@ -187,6 +193,24 @@ func (rt *router) report(id identity, e observation, t time.Time) {
 	}
 	a.last = t
 	a.locked = t.Add(18 * time.Second)
+}
+func (rt *router) report(id identity, e observation, t time.Time) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if e.kind == "start" {
+		rt.closeIdle(id, t)
+	}
+	a := rt.find(id, t)
+	if a == nil {
+		if e.kind != "start" || id.Session == "" && (id.Device == "" || id.Item == "") {
+			return
+		}
+		a = rt.open(mediaContext{identity: id}, t)
+		if a == nil {
+			return
+		}
+	}
+	rt.touch(a, id, t)
 	if e.failed {
 		a.q.failed = true
 	}
@@ -218,12 +242,13 @@ func (rt *router) load(k string) policyState {
 func (rt *router) stateKey(a *attempt) string {
 	return rt.hash(fmt.Sprint(a.Node), a.Source, a.Device, a.Band, fmt.Sprint(a.Slot))
 }
-func (rt *router) pick(m mediaContext, source string, mode strategy, threshold int, t time.Time) (*attempt, bool) {
+func (rt *router) pick(m mediaContext, source string, mode strategy, rules bandRules, t time.Time) (*attempt, bool) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	if m.Session == "" && (m.Device == "" || m.Item == "") {
 		return nil, false
 	}
+	rt.closeIdle(m.identity, t)
 	a := rt.find(m.identity, t)
 	// A new play session supersedes the old attempt even when Stop was lost.
 	if (a == nil || a.Route == "") && m.Device != "" && m.Item != "" && m.Session != "" {
@@ -238,11 +263,10 @@ func (rt *router) pick(m mediaContext, source string, mode strategy, threshold i
 		sameSession := m.Session != "" && a.id.Session == m.Session
 		sameVariant := m.Variant == "" || a.id.Variant == "" || m.Variant == a.id.Variant
 		if sameSession || t.Before(a.locked) && sameVariant && a.Source == source {
-			a.last = t
-			a.locked = t.Add(18 * time.Second)
+			rt.touch(a, m.identity, t)
 			return a, a.Route == "vps"
 		}
-		rt.finish(a, t)
+		rt.finish(a, a.last)
 		a = nil
 	}
 	if a == nil {
@@ -251,16 +275,7 @@ func (rt *router) pick(m mediaContext, source string, mode strategy, threshold i
 			return nil, false
 		}
 	}
-	if a.id.Session == "" {
-		a.id.Session = m.Session
-	}
-	if a.id.Item == "" {
-		a.id.Item = m.Item
-	}
-	if a.Device == "" {
-		a.Device = m.Device
-		a.id.Device = m.Device
-	}
+	rt.touch(a, m.identity, t)
 	a.id.Variant = m.Variant
 	a.Band = m.Band
 	if a.Band == "" {
@@ -268,9 +283,8 @@ func (rt *router) pick(m mediaContext, source string, mode strategy, threshold i
 	}
 	a.Source = source
 
-	a.Threshold = threshold
-	a.last = t
-	a.locked = t.Add(18 * time.Second)
+	a.rules = rules
+	a.Threshold = rules.threshold
 	if a.q.first.IsZero() && a.q.started.IsZero() {
 		a.q.first = t
 	}

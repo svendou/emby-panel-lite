@@ -205,7 +205,7 @@ func (p *playback) validate(u *url.URL) error {
 	}
 	return nil
 }
-func (p *playback) link(source *url.URL, raw string) (string, error) {
+func (p *playback) link(source *url.URL, raw string, primary bool) (string, error) {
 	if len(raw) == 0 || len(raw) > maxMediaURL || strings.Contains(raw, "{$") {
 		return "", errMedia
 	}
@@ -221,7 +221,9 @@ func (p *playback) link(source *url.URL, raw string) (string, error) {
 	}
 	p.relay.init()
 	data := binary.BigEndian.AppendUint64(nil, uint64(time.Now().Add(ticketLife).Unix()))
-	if p.routing != nil && p.info {
+	// Keep context in same-origin manifests until the first external hop.
+	// Once a manifest was relayed, all its descendants stay on that route.
+	if primary && p.routing != nil && !p.routing.decided {
 		meta, _ := json.Marshal(p.routing.mediaContext)
 		data = append(data, meta...)
 		data = append(data, 0)
@@ -334,7 +336,7 @@ func (p *playback) RoundTrip(req *http.Request) (*http.Response, error) {
 		seen[req.URL.String()] = true
 		rt := http.DefaultTransport
 		if !p.same(req.URL) {
-			if p.routing != nil && p.routing.redirect(req.URL) {
+			if p.routing != nil && p.routing.redirect(req.URL, req.Method == http.MethodHead) {
 				h := make(http.Header)
 				h.Set("Location", req.URL.String())
 				h.Set("Cache-Control", "no-store, no-cache, must-revalidate")

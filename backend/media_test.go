@@ -228,7 +228,7 @@ func TestMediaGuards(t *testing.T) {
 	origin, _ := url.Parse("https://origin.example")
 	p := &playback{origin: origin, relay: &s.media}
 	for _, bad := range []string{"file:///etc/passwd", "http://localhost/", "https://user:pwd@host", "http://192.168.1.1", "https://public.example:22", "http://[::1]/", "http://[::ffff:127.0.0.1]/"} {
-		if _, err := p.link(origin, bad); err == nil {
+		if _, err := p.link(origin, bad, true); err == nil {
 			t.Fatal(bad)
 		}
 	}

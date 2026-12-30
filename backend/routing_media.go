@@ -117,13 +117,23 @@ func (m *routeMedia) resolve() {
 
 // Decide only after seeing the actual upstream source, before fetching a byte
 // from it. HLS children issued by a relayed manifest stay on the relay.
-func (m *routeMedia) redirect(u *url.URL) bool {
+func (m *routeMedia) redirect(u *url.URL, head bool) bool {
 	if m.decided {
 		return m.direct
 	}
 	m.resolve()
+	// HEAD only inspects the current lock. Never allocate a session,
+	// consume a retry, or turn an unsupported probe into a failed playback.
+	if head {
+		m.rt.mu.Lock()
+		defer m.rt.mu.Unlock()
+		a := m.rt.find(m.identity, time.Now())
+		m.direct = m.policy == suggest || (a != nil && a.Route == "direct")
+		m.decided = true
+		return m.direct
+	}
 	var vps bool
-	m.chosen, vps = m.rt.pick(m.mediaContext, m.rt.source(u), m.policy, m.threshold.forBand(m.Band), time.Now())
+	m.chosen, vps = m.rt.pick(m.mediaContext, m.rt.source(u), m.policy, m.threshold.rules(m.Band), time.Now())
 	m.decided = true
 	m.direct = !vps
 	return m.direct

@@ -14,17 +14,17 @@ func TestRetryAndFailedRelay(t *testing.T) {
 			_, rt := routingTest(t)
 			at := time.Date(2026, 12, 28, 8, 15, 0, 0, viewZone)
 			m := mediaContext{identity{Node: 1, Device: "client", Item: "episode", Session: "one"}, "low"}
-			rt.pick(m, "cdn", smart, 85, at)
+			rt.pick(m, "cdn", smart, testScores.rules(m.Band), at)
 			rt.report(m.identity, observation{kind: kind, failed: true}, at)
 			m.Session = "two"
 			rt.report(m.identity, observation{kind: "start"}, at.Add(time.Second))
-			a, relay := rt.pick(m, "cdn", smart, 85, at.Add(2*time.Second))
+			a, relay := rt.pick(m, "cdn", smart, testScores.rules(m.Band), at.Add(2*time.Second))
 			if !relay || a.Reason != "retry" || len(rt.active) != 1 {
 				t.Fatal("lost retry", a)
 			}
 			rt.report(m.identity, observation{kind: "stop", failed: true}, at.Add(3*time.Second))
 			m.Session = "three"
-			a, relay = rt.pick(m, "cdn", smart, 85, at.Add(4*time.Second))
+			a, relay = rt.pick(m, "cdn", smart, testScores.rules(m.Band), at.Add(4*time.Second))
 			if relay || a.Recommendation != "both_failed" {
 				t.Fatal(a)
 			}
@@ -35,9 +35,9 @@ func TestRangeRenewalAndSparseSamples(t *testing.T) {
 	_, rt := routingTest(t)
 	m := mediaContext{identity{Node: 1, Device: "device", Item: "item"}, "high"}
 	at := time.Now()
-	a, _ := rt.pick(m, "cdn", smart, 85, at)
+	a, _ := rt.pick(m, "cdn", smart, testScores.rules(m.Band), at)
 	for _, n := range []int{15, 20, 33} {
-		if b, _ := rt.pick(m, "cdn", smart, 85, at.Add(time.Duration(n)*time.Second)); a != b {
+		if b, _ := rt.pick(m, "cdn", smart, testScores.rules(m.Band), at.Add(time.Duration(n)*time.Second)); a != b {
 			t.Fatal("split Range")
 		}
 	}
@@ -95,5 +95,71 @@ func TestRejectedReportIgnored(t *testing.T) {
 	request(t, s.fixtureMedia, "POST", "https://nabcdef1.example.test/Sessions/Playing", `{"DeviceId":"D","ItemId":"I","PlaySessionId":"S","Failed":true}`, 401)
 	if len(s.smart.active) != 0 {
 		t.Fatal("learned from rejected report")
+	}
+}
+
+func TestIdleRetryWindow(t *testing.T) {
+	for _, gap := range []int{19, 31, 119, 179, 181} {
+		for _, startFirst := range []bool{true, false} {
+			_, rt := routingTest(t)
+			m := mediaContext{identity{Node: 1, Device: "device", Item: "same"}, "low"}
+			at := time.Now()
+			rt.pick(m, "cdn", smart, testScores.rules(m.Band), at)
+			rt.report(m.identity, observation{kind: "start", failed: true}, at)
+			later := at.Add(time.Duration(gap) * time.Second)
+			if startFirst {
+				rt.report(m.identity, observation{kind: "start"}, later)
+			}
+			a, relay := rt.pick(m, "cdn", smart, testScores.rules(m.Band), later)
+			if relay != (gap < 180) || len(rt.active) != 1 {
+				t.Fatal(gap, startFirst, a)
+			}
+		}
+	}
+}
+func TestMissingProgressIsNotDelay(t *testing.T) {
+	at := time.Now()
+	for _, seek := range []bool{true, false} {
+		for _, invalid := range []bool{true, false} {
+			var q quality
+			q.update(observation{kind: "start", valid: true, rate: 1}, at)
+			if seek {
+				q.update(observation{kind: "progress", seek: true, valid: true, rate: 1}, at.Add(time.Second))
+			}
+			delay := 100
+			if invalid {
+				q.update(observation{kind: "progress"}, at.Add(10*time.Second))
+				delay = 40
+			}
+			for i := 0; i < 4; i++ {
+				q.update(observation{kind: "progress", position: float64(i * 10), rate: 1, valid: true}, at.Add(time.Duration(delay+i*10)*time.Second))
+			}
+			if v := q.assess(testScores.rules("low")); v.Status != "healthy" || v.Seek != 0 || v.Startup != 0 {
+				t.Fatal(v)
+			}
+		}
+	}
+}
+func TestSameOriginPlaylistRoutingAndHEAD(t *testing.T) {
+	s := mediaPanel(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		fmt.Fprintln(w, "#EXTM3U\n#EXTINF:10,\nhttps://cdn.example.org/one.ts")
+	}, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(403) })
+	var err error
+	s.smart, err = newRouter(s.db)
+	mustOK(t, err)
+	_, err = s.db.Exec("UPDATE node_entries SET policy='smart',full_proxy=0")
+	mustOK(t, err)
+	list := request(t, s.fixtureMedia, "GET", "https://nabcdef1.example.test/Videos/7/master.m3u8?DeviceId=device&PlaySessionId=one", "", 200)
+	link := strings.Split(list, "\n")[2]
+	request(t, s.fixtureMedia, "HEAD", link, "", 403)
+	if len(s.smart.active) != 0 {
+		t.Fatal("HEAD polluted learning")
+	}
+	if w := getMedia(t, s, link, "", 302); w.Header().Get("Location") != "https://cdn.example.org/one.ts" {
+		t.Fatal("lost external segment")
+	}
+	if len(s.smart.active) != 1 || s.smart.active[0].Route != "direct" {
+		t.Fatal("lost segment routing")
 	}
 }

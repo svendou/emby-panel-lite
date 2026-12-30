@@ -166,7 +166,8 @@ func (p *playback) playbackInfo(source *url.URL, body []byte) ([]byte, error) {
 					root.RawPath = ""
 					base = &root
 				}
-				link, err := p.link(base, raw)
+				primary := !strings.EqualFold(k, "subtitleurl") && !strings.EqualFold(k, "deliveryurl") && !strings.Contains(route, "/subtitles/")
+				link, err := p.link(base, raw, primary)
 				if err != nil {
 					return err
 				}
@@ -197,7 +198,7 @@ func (p *playback) playlist(source *url.URL, body []byte) ([]byte, error) {
 	var out strings.Builder
 	var rewriteErr error
 	count := 0
-	rewrite := func(raw string) string {
+	rewrite := func(raw string, primary bool) string {
 		count++
 		if count > maxEntries || rewriteErr != nil {
 			rewriteErr = errMedia
@@ -207,7 +208,7 @@ func (p *playback) playlist(source *url.URL, body []byte) ([]byte, error) {
 			return raw
 		}
 		var link string
-		link, rewriteErr = p.link(source, raw)
+		link, rewriteErr = p.link(source, raw, primary)
 		return link
 	}
 	for len(text) > 0 {
@@ -229,10 +230,10 @@ func (p *playback) playlist(source *url.URL, body []byte) ([]byte, error) {
 					}
 					raw = raw[1 : len(raw)-1]
 				}
-				return key + "=\"" + rewrite(raw) + "\""
+				return key + "=\"" + rewrite(raw, strings.HasPrefix(trimmed, "#EXT-X-PART:")) + "\""
 			})
 		case trimmed != "" && !strings.HasPrefix(trimmed, "#"):
-			line = rewrite(trimmed)
+			line = rewrite(trimmed, true)
 		}
 		if rewriteErr != nil || out.Len()+len(line) > maxRewritten {
 			return nil, errMedia
