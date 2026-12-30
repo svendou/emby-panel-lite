@@ -110,9 +110,9 @@ func TestDiscovery(t *testing.T) {
 		req.Header.Set("Origin", "https://panel.example.test")
 		req.Header.Set("If-None-Match", "stale")
 		w := httptest.NewRecorder()
-		s.proxyForNode(w, req, 1, p, "/nabcdefg")
+		s.proxyForNode(w, req, 1, p)
 		body := w.Body.String()
-		if w.Code != 200 || strings.Count(body, "https://media.example.test/nabcdefg") != 4 || !strings.Contains(body, "9999999999999999999") || w.Header().Get("ETag") != "" {
+		if w.Code != 200 || strings.Count(body, "https://media.example.test") != 4 || !strings.Contains(body, "9999999999999999999") || w.Header().Get("ETag") != "" {
 			t.Fatal(body)
 		}
 		if strings.Contains(strings.ToLower(p), "public") && w.Header().Get("Access-Control-Allow-Origin") != "https://panel.example.test" {

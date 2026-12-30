@@ -40,7 +40,7 @@ func TestRoutingExternal(t *testing.T) {
 	mustOK(t, err)
 	_, err = s.db.Exec("UPDATE node_entries SET full_proxy=0,policy='smart'")
 	mustOK(t, err)
-	info := request(t, s.fixtureMedia, "POST", "/nabcdef1/Items/7/PlaybackInfo?DeviceId=secretDevice", "{}", 200)
+	info := request(t, s.fixtureMedia, "POST", "https://nabcdef1.example.test/Items/7/PlaybackInfo?DeviceId=secretDevice", "{}", 200)
 	var data struct {
 		MediaSources []struct{ DirectStreamUrl string }
 	}
@@ -56,7 +56,7 @@ func TestRoutingExternal(t *testing.T) {
 		t.Fatal("Range aggregation", s.smart.active)
 	}
 	for _, action := range []string{"", "/Stopped"} {
-		request(t, s.fixtureMedia, "POST", "/nabcdef1/Sessions/Playing"+action, `{"DeviceId":"secretDevice","ItemId":"7","PlaySessionId":"a","Failed":true}`, 204)
+		request(t, s.fixtureMedia, "POST", "https://nabcdef1.example.test/Sessions/Playing"+action, `{"DeviceId":"secretDevice","ItemId":"7","PlaySessionId":"a","Failed":true}`, 204)
 	}
 	if len(s.smart.active) != 0 {
 		t.Fatal("stale lock")
@@ -68,13 +68,13 @@ func TestRoutingExternal(t *testing.T) {
 	if w := getMedia(t, s, link, "bytes=0-1000", 206); w.Body.String() != "via VPS" {
 		t.Fatal(w.Body)
 	}
-	getMedia(t, s, "/nabcdef1/Videos/8/stream?DeviceId=secretDevice&PlaySessionId=b", "", 302)
+	getMedia(t, s, "https://nabcdef1.example.test/Videos/8/stream?DeviceId=secretDevice&PlaySessionId=b", "", 302)
 }
 func TestRouteWindows(t *testing.T) {
 	_, rt := routingTest(t)
 	now := time.Date(2026, 12, 27, 20, 0, 0, 0, viewZone)
 	id := identity{Node: 1, Device: "device", Item: "episode"}
-	pick := func(band, mode string, at time.Time) *attempt {
+	pick := func(band string, mode strategy, at time.Time) *attempt {
 		a, _ := rt.pick(mediaContext{id, band}, "cdn", mode, 85, at)
 		return a
 	}

@@ -55,16 +55,24 @@ func mediaPanel(t *testing.T, h http.HandlerFunc, external http.HandlerFunc) *Se
 	return s
 }
 
-// Test-only mount points exercise media URL rewriting without opening a listener.
+// Simulate the loopback gateway on the verified independent domain.
 func (s *Server) fixtureMedia(w http.ResponseWriter, r *http.Request) {
-	mount, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-	var id int64
-	if s.db.QueryRow("SELECT node_id FROM node_entries WHERE short_id=?", mount).Scan(&id) != nil {
+	host := r.URL.Hostname()
+	if host == "" {
+		host = "nabcdef1.example.test"
+	}
+	if host != "nabcdef1.example.test" && host != "nabcdef2.example.test" {
 		http.NotFound(w, r)
 		return
 	}
-	s.proxyForNode(w, r, id, rest, "/"+mount)
+	id := int64(1)
+	if host == "nabcdef2.example.test" {
+		id = 2
+	}
+	r = r.WithContext(context.WithValue(r.Context(), verifiedHostKey{}, host))
+	s.proxyForNode(w, r, id, strings.TrimPrefix(r.URL.Path, "/"))
 }
+
 func getMedia(t *testing.T, s *Server, link, span string, status int) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest("GET", link, nil)
@@ -109,7 +117,7 @@ func TestMediaRedirectSeekAndTraffic(t *testing.T) {
 		}
 	})
 	for range 4 {
-		entry := "/nabcdef1"
+		entry := "https://nabcdef1.example.test"
 		w := getMedia(t, s, entry+"/emby/Videos/1/stream.mkv", "bytes=2-5", 206)
 		if w.Body.String() != "2345" || w.Header().Get("Content-Range") != "bytes 2-5/9" {
 			t.Fatal(w.Body)
@@ -122,7 +130,7 @@ func TestMediaRedirectSeekAndTraffic(t *testing.T) {
 	}
 	_, err = s.db.Exec("UPDATE node_entries SET full_proxy=0 WHERE node_id=2")
 	mustOK(t, err)
-	if w := getMedia(t, s, "/nabcdef2/Audio/2/stream", "", 302); w.Header().Get("Location") != "https://a.example/go" {
+	if w := getMedia(t, s, "https://nabcdef2.example.test/Audio/2/stream", "", 302); w.Header().Get("Location") != "https://a.example/go" {
 		t.Fatal("compatibility")
 	}
 }
@@ -152,7 +160,7 @@ func TestMediaPlaylistAndPlaybackInfo(t *testing.T) {
 			t.Fatal(r.URL)
 		}
 	})
-	body := request(t, s.fixtureMedia, "POST", "/nabcdef1/emby/Items/1/PlaybackInfo", "{}", 200)
+	body := request(t, s.fixtureMedia, "POST", "https://nabcdef1.example.test/emby/Items/1/PlaybackInfo", "{}", 200)
 	if strings.Contains(body, "secret") || !strings.Contains(body, "99999999999999999") || !strings.Contains(body, "/mnt/library.mkv") {
 		t.Fatal(body)
 	}
@@ -164,14 +172,14 @@ func TestMediaPlaylistAndPlaybackInfo(t *testing.T) {
 	}
 	mustOK(t, json.Unmarshal([]byte(body), &obj))
 	first := obj.MediaSources[0]
-	if !strings.HasPrefix(first.DirectStreamUrl, "https://media.example.test/nabcdef1/_media/") {
+	if !strings.HasPrefix(first.DirectStreamUrl, "https://nabcdef1.example.test/_media/") {
 		t.Fatal(body)
 	}
 	getMedia(t, s, first.MediaStreams[0].DeliveryUrl, "", 200)
 	master := getMedia(t, s, first.DirectStreamUrl, "", 200).Body.String()
 	link := strings.TrimSpace(strings.Split(master, "\n")[2])
 	low := getMedia(t, s, link, "", 200).Body.String()
-	urls := regexp.MustCompile(`https://media.example.test/nabcdef1/_media/[^"\s]+`).FindAllString(low, -1)
+	urls := regexp.MustCompile(`https://nabcdef1.example.test/_media/[^"\s]+`).FindAllString(low, -1)
 	if len(urls) != 5 || strings.Contains(low, "two.example") || strings.Contains(low, "sig=") {
 		t.Fatal(low)
 	}
@@ -182,7 +190,7 @@ func TestMediaPlaylistAndPlaybackInfo(t *testing.T) {
 	}
 	getMedia(t, s, strings.Replace(link, "nabcdef1", "nabcdef2", 1), "", 403)
 	getMedia(t, s, link+".fake", "", 403)
-	getMedia(t, s, "/nabcdef1/_media/notaticket?url=https://example.com", "", 403)
+	getMedia(t, s, "https://nabcdef1.example.test/_media/notaticket?url=https://example.com", "", 403)
 	_, err := s.db.Exec("UPDATE node_entries SET full_proxy=0 WHERE node_id=1")
 	mustOK(t, err)
 	getMedia(t, s, link, "", 403)
@@ -206,9 +214,9 @@ func TestMediaGuards(t *testing.T) {
 		}
 	})
 	for _, target := range []string{"loop", "block", "long"} {
-		getMedia(t, s, "/nabcdef1/Videos/id/stream?to="+target, "", 502)
+		getMedia(t, s, "https://nabcdef1.example.test/Videos/id/stream?to="+target, "", 502)
 	}
-	getMedia(t, s, "/nabcdef1/Videos/id/stream?to=denied", "", 403)
+	getMedia(t, s, "https://nabcdef1.example.test/Videos/id/stream?to=denied", "", 403)
 	for _, addr := range []string{"169.254.169.254", "127.0.0.1", "10.2.2.3", "100.64.0.1", "::1", "::ffff:192.168.0.1", "fd00::1", "fe80::1", "64:ff9b::7f00:1", "2002:7f00:1::"} {
 		if publicMediaIP(netip.MustParseAddr(addr)) {
 			t.Fatal(addr)
@@ -287,7 +295,7 @@ func TestMediaStreamingWithoutWholeFileBuffer(t *testing.T) {
 	}, func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected external request") })
 	panel := httptest.NewServer(http.HandlerFunc(s.fixtureMedia))
 	defer panel.Close()
-	out := request(t, s.fixtureMedia, "GET", "/nabcdef1/emby/Items/9/PlaybackInfo", "", 200)
+	out := request(t, s.fixtureMedia, "GET", "https://nabcdef1.example.test/emby/Items/9/PlaybackInfo", "", 200)
 	var info struct{ DirectStreamURL string }
 	mustOK(t, json.Unmarshal([]byte(out), &info))
 	link, err := url.Parse(info.DirectStreamURL)

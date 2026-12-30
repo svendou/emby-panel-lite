@@ -5,6 +5,26 @@ import (
 	"time"
 )
 
+type thresholds struct{ Low, Medium, High int }
+
+func (s thresholds) valid() bool {
+	for _, v := range []int{s.Low, s.Medium, s.High} {
+		if v != 75 && v != 85 && v != 92 {
+			return false
+		}
+	}
+	return true
+}
+func (s thresholds) forBand(band string) int {
+	switch band {
+	case "high":
+		return s.High
+	case "medium":
+		return s.Medium
+	}
+	return s.Low
+}
+
 type interval struct{ advance, expected float64 }
 type quality struct {
 	first, base, started, seekAt                              time.Time

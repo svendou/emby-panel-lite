@@ -69,7 +69,7 @@ func TestDiagnosticsObserveEmby(t *testing.T) {
 		s.fixtureMedia(w, r)
 		return w
 	}
-	path := "/nabcdef1/emby/Videos/42/stream?api_key=secret-token"
+	path := "https://nabcdef1.example.test/emby/Videos/42/stream?api_key=secret-token"
 	send("GET", path, "bytes=99-")
 	if len(d.rows) != 0 {
 		t.Fatal("diagnostics on by default")
@@ -84,7 +84,7 @@ func TestDiagnosticsObserveEmby(t *testing.T) {
 	}
 	send("HEAD", path, "bytes=500-")
 	for _, part := range []string{"", "/Progress", "/Stopped"} {
-		if w := send("POST", "/nabcdef1/Emby/Sessions/Playing"+part, ""); w.Code != 204 {
+		if w := send("POST", "https://nabcdef1.example.test/Emby/Sessions/Playing"+part, ""); w.Code != 204 {
 			t.Fatal(w.Code)
 		}
 	}
@@ -236,7 +236,7 @@ func TestDiagnosticsBodies(t *testing.T) {
 		if body != "" {
 			req.ContentLength = -1
 		}
-		d.observe(1, false, "Sessions/Playing/Progress", &playback{}, req)
+		d.observe(1, false, "Sessions/Playing/Progress", &playback{}, req, nil)
 		got, err := io.ReadAll(req.Body)
 		mustOK(t, err)
 		if string(got) != body {

@@ -52,7 +52,7 @@ func (s *Server) routeNodeHost(w http.ResponseWriter, r *http.Request, c routeCo
 		return false
 	}
 	req := r.WithContext(context.WithValue(r.Context(), verifiedHostKey{}, host))
-	s.proxyForNode(w, req, id, strings.TrimPrefix(r.URL.Path, "/"), "")
+	s.proxyForNode(w, req, id, strings.TrimPrefix(r.URL.Path, "/"))
 	return true
 }
 

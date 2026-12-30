@@ -19,17 +19,22 @@ say() { printf '%s\n' "[relay-desk] $*"; }
 die() { printf '%s\n' "[relay-desk] error: $*" >&2; exit 1; }
 require_root() { [ "$(id -u)" -eq 0 ] || die "请使用 root 运行"; }
 require_command() { command -v "$1" >/dev/null 2>&1 || die "缺少命令: $1"; }
-load_config() { [ -f "$ENV_FILE" ] && . "$ENV_FILE" || true; PANEL_PORT="${PANEL_PORT:-$PANEL_PORT_DEFAULT}"; PROXY_PORT="${PROXY_PORT:-$PROXY_PORT_DEFAULT}"; PUBLIC_HOST="${PUBLIC_HOST:-$(hostname -I 2>/dev/null | awk '{print $1}') }"; PUBLIC_HOST="$(printf '%s' "$PUBLIC_HOST" | awk '{print $1}')"; PUBLIC_HOST="${PUBLIC_HOST:-127.0.0.1}"; PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://$PUBLIC_HOST:$PROXY_PORT}"; PANEL_USER="${PANEL_USER:-admin}"; }
+load_config() {
+  if [ -f "$ENV_FILE" ]; then . "$ENV_FILE" || return 1; fi
+  PANEL_USER="${PANEL_USER:-admin}"
+  PANEL_PORT="${PANEL_PORT:-$PANEL_PORT_DEFAULT}"
+  PROXY_PORT="${PROXY_PORT:-$PROXY_PORT_DEFAULT}"
+  PUBLIC_HOST="${PUBLIC_HOST:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
+  PUBLIC_HOST="${PUBLIC_HOST:-127.0.0.1}"
+  PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://$PUBLIC_HOST:$PROXY_PORT}"
+}
 release_base() { printf 'https://github.com/%s/releases/latest/download' "$REPO"; }
 
 write_config() {
   mkdir -p "$CONFIG_DIR"
-  if [ -f "$ENV_FILE" ]; then load_config; else
-    PANEL_USER="${PANEL_USER:-admin}"
+  load_config || return 1
+  if [ ! -f "$ENV_FILE" ]; then
     PANEL_PASSWORD="${PANEL_PASSWORD:-12345}"
-    PUBLIC_HOST="${PUBLIC_HOST:-$(hostname -I 2>/dev/null | awk '{print $1}') }"; PUBLIC_HOST="$(printf '%s' "$PUBLIC_HOST" | awk '{print $1}')"; PUBLIC_HOST="${PUBLIC_HOST:-127.0.0.1}"
-    PANEL_PORT="${PANEL_PORT:-$PANEL_PORT_DEFAULT}"; PROXY_PORT="${PROXY_PORT:-$PROXY_PORT_DEFAULT}"
-    PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://$PUBLIC_HOST:$PROXY_PORT}"
     umask 077
     cat > "$ENV_FILE" <<EOF
 PANEL_USER=$PANEL_USER
@@ -369,9 +374,9 @@ access_menu() {
   esac
 }
 
-start_service() { require_root; systemctl start "$APP_NAME.service"; say "已启动"; }
-stop_service() { require_root; systemctl stop "$APP_NAME.service"; say "已停止"; }
-restart_service() { require_root; systemctl restart "$APP_NAME.service"; say "已重启"; }
+start_service() { require_root; systemctl start "$APP_NAME.service" || return 1; say "已启动"; }
+stop_service() { require_root; systemctl stop "$APP_NAME.service" || return 1; say "已停止"; }
+restart_service() { require_root; systemctl restart "$APP_NAME.service" || return 1; say "已重启"; }
 status_service() { systemctl status "$APP_NAME.service" --no-pager; }
 logs_service() { journalctl -u "$APP_NAME.service" -n "${LINES:-100}" -f; }
 reset_account() {
@@ -398,19 +403,88 @@ reset_account() {
   say "管理账号已重置，原有会话已退出"
 }
 
-backup_data() {
-  require_root
-  mkdir -p "$INSTALL_DIR/backups"
-  stamp="$(date +%Y%m%d-%H%M%S)"
-  out="$INSTALL_DIR/backups/relay-desk-$stamp.tar.gz"
-  (umask 077; tar --exclude='data/node-credentials.key' --exclude='data/managed-tls' --exclude='data/access-request' --exclude='data/access-result' --exclude='data/diagnostics.sock' -czf "$out" -C "$INSTALL_DIR" data) || return 1
-  say "备份已创建: $out"
-  if [ -f "$DATA_DIR/managed-tls/active.pem" ]; then say "备份不含 HTTPS 私钥，跨机恢复需重新申请 IP 证书"; fi
-  if [ -f "$DATA_DIR/node-credentials.key" ]; then
-    say "备份不含凭据密钥，跨机恢复请单独保管 $DATA_DIR/node-credentials.key"
-  fi
+snapshot_supported() {
+  local version
+  version="$(timeout 3s "$BINARY" --version)" || return 1
+  case "$version" in
+    v0.[0-9].*) say '请先更新至 v0.10.0 或以上再备份和恢复'; return 1 ;;
+    v[0-9]*.*.*|dev) return 0 ;;
+    *) say '无法检测数据库快照功能'; return 1 ;;
+  esac
 }
-restore_data() { require_root; archive="${1:-}"; [ -f "$archive" ] || die "用法: restore /path/to/backup.tar.gz"; systemctl stop "$APP_NAME.service" 2>/dev/null || true; backup_data; tar -xzf "$archive" -C "$INSTALL_DIR"; systemctl start "$APP_NAME.service"; say "数据已恢复"; }
+
+archive_snapshot() {
+  local dir=$1 out
+  mkdir -p "$INSTALL_DIR/backups" || return 1
+  out=$(mktemp "$INSTALL_DIR/backups/relay-desk-$(date +%Y%m%d-%H%M%S)-XXXXXX.tar.gz") || return 1
+  if ! tar -czf "$out" -C "$dir" data/emby-panel.db; then
+    unlink "$out"
+    return 1
+  fi
+  say "备份已创建: $out"
+  say "仅含 SQLite。跨机恢复请单独保管 $DATA_DIR/node-credentials.key 并重新配置 HTTPS 证书。"
+}
+
+cleanup_snapshot() {
+  local dir="$1" file
+  for file in "$dir"/* "$dir"/input/* "$dir"/data/*; do
+    if [ -f "$file" ]; then unlink "$file"; fi
+  done
+  rmdir "$dir/input" "$dir/data" "$dir" 2>/dev/null || true
+}
+
+save_sidecars() {
+  local suffix file
+  for suffix in wal shm; do
+    file="$DATA_DIR/emby-panel.db-$suffix"
+    if [ -f "$file" ]; then mv -f -- "$file" "$1/" || return 1; fi
+  done
+}
+
+backup_data() (
+  require_root
+  umask 077
+  snapshot_supported || return 1
+  local tmp
+  tmp=$(mktemp -d "$DATA_DIR/.backup.XXXXXXXX") || return 1
+  trap "$(printf 'cleanup_snapshot %q' "$tmp")" EXIT
+  mkdir "$tmp/data" || return 1
+  DATA_DIR="$DATA_DIR" "$BINARY" --snapshot "$tmp/data/emby-panel.db" || return 1
+  archive_snapshot "$tmp" || return 1
+)
+
+restore_data() (
+  require_root
+  umask 077
+  local archive="${1:-}" tmp db=emby-panel.db unit="$APP_NAME.service"
+  [ -f "$archive" ] || die "用法: restore /path/to/backup.tar.gz"
+  snapshot_supported || return 1
+  tmp=$(mktemp -d "$DATA_DIR/.restore.XXXXXXXX") || return 1
+  trap "$(printf 'cleanup_snapshot %q' "$tmp")" EXIT
+  mkdir "$tmp/input" "$tmp/data" || return 1
+  tar -tzf "$archive" > "$tmp/list" || return 1
+  tar -xOzf "$archive" "data/$db" > "$tmp/input/$db" || return 1
+  if grep -Fxq "data/$db-wal" "$tmp/list"; then
+    tar -xOzf "$archive" "data/$db-wal" > "$tmp/input/$db-wal" || return 1
+  fi
+  DATA_DIR="$tmp/input" "$BINARY" --snapshot "$tmp/new" || return 1
+  stop_service || return 1
+  if ! DATA_DIR="$DATA_DIR" "$BINARY" --snapshot "$tmp/data/$db" || ! archive_snapshot "$tmp"; then
+    start_service || say '请检查原服务状态'
+    return 1
+  fi
+  if save_sidecars "$tmp" && mv -f -- "$tmp/new" "$DATA_DIR/$db" &&
+     start_service && sleep 2 && systemctl is-active --quiet "$unit"; then
+    say "数据已恢复"
+    return 0
+  fi
+  say '恢复失败，正在回滚'
+  if ! stop_service || ! save_sidecars "$tmp" ||
+     ! mv -f -- "$tmp/data/$db" "$DATA_DIR/$db" || ! start_service || ! systemctl is-active --quiet "$unit"; then
+    say '自动回滚异常，请使用刚生成的备份检查原库和服务'
+  fi
+  return 1
+)
 
 uninstall_service() {
   require_root; purge=0; [ "${1:-}" = "--purge" ] && purge=1

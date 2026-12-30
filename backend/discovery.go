@@ -20,12 +20,12 @@ func discoveryPath(rest string) (bool, bool) {
 
 // Always advertise the configured endpoint. An arbitrary incoming Host must
 // never determine where an Emby client will subsequently send credentials.
-func (s *Server) advertisedAddress(r *http.Request, entry string) string {
+func (s *Server) advertisedAddress(r *http.Request) string {
 	base := s.publicBase()
 	if host := verifiedNodeHost(r); host != "" {
 		return "https://" + host
 	}
-	if entry == "" && !s.domain() {
+	if !s.domain() {
 		addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
 		u, err := url.Parse(base)
 		if ok && err == nil {
@@ -35,7 +35,7 @@ func (s *Server) advertisedAddress(r *http.Request, entry string) string {
 			}
 		}
 	}
-	return strings.TrimRight(base, "/") + entry
+	return strings.TrimRight(base, "/")
 }
 
 func rewriteDiscovery(resp *http.Response, base string) error {

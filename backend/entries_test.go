@@ -126,7 +126,7 @@ func TestMigrationRefreshAndProxy(t *testing.T) {
 	r.Header.Set("Range", "bytes=0-1")
 	r.Header.Set("Cookie", "other=yes; relay_session=not-for-emby")
 	w := httptest.NewRecorder()
-	s.proxyForNode(w, r, 1, "emby/test", "")
+	s.proxyForNode(w, r, 1, "emby/test")
 	if w.Code != 206 || w.Body.String() != "ok" {
 		t.Fatal(w.Code)
 	}
@@ -138,6 +138,6 @@ func TestMigrationRefreshAndProxy(t *testing.T) {
 		t.Fatal(traffic, err)
 	}
 	request(t, s.nodeAction, "POST", "/api/nodes/1/toggle", "", 200)
-	request(t, s.fixtureMedia, "GET", "/"+slug+"/emby/test", "", 503)
+	request(t, s.fixtureMedia, "GET", "/emby/test", "", 503)
 	request(t, s.nodeAction, "PUT", "/api/nodes/1", `{"name":"test","targetUrl":"https://test.local","ingress":"port","publicPort":58443}`, 400)
 }

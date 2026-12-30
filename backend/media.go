@@ -121,6 +121,8 @@ func dialMedia(ctx context.Context, network, address string) (net.Conn, error) {
 }
 
 type playback struct {
+	acceptedReport        chan func()
+	path                  string
 	routing               *routeMedia
 	relay                 *mediaRelay
 	origin                *url.URL
@@ -130,8 +132,8 @@ type playback struct {
 	stream, info, success bool
 }
 
-func newPlayback(s *Server, id int64, origin *url.URL, rest, entry string, r *http.Request) *playback {
-	p := &playback{relay: &s.media, origin: origin}
+func newPlayback(s *Server, id int64, origin *url.URL, rest string, r *http.Request) *playback {
+	p := &playback{path: rest, relay: &s.media, origin: origin}
 	name := strings.ToLower(strings.Trim(rest, "/"))
 	name = strings.TrimPrefix(name, "emby/")
 	parts := strings.Split(name, "/")
@@ -157,8 +159,8 @@ func newPlayback(s *Server, id int64, origin *url.URL, rest, entry string, r *ht
 		}
 	}
 	if p.active() {
-		p.base = s.advertisedAddress(r, entry)
-		p.binding = []byte(strconv.FormatInt(id, 10) + "\x00" + origin.String() + "\x00" + entry)
+		p.base = s.advertisedAddress(r)
+		p.binding = []byte(strconv.FormatInt(id, 10) + "\x00" + origin.String())
 	}
 	return p
 }

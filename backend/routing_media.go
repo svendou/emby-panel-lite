@@ -11,8 +11,8 @@ import (
 type routeMedia struct {
 	rt *router
 	mediaContext
-	policy          string
-	threshold       int
+	policy          strategy
+	threshold       thresholds
 	chosen          *attempt
 	decided, direct bool
 }
@@ -20,42 +20,12 @@ type routeMedia struct {
 func (rt *router) identify(node int64, f map[string]string) identity {
 	return identity{node, rt.hash(f["deviceid"]), rt.hash(strings.ToLower(f["itemid"])), rt.hash(f["playsessionid"]), rt.hash(f["mediasourceid"])}
 }
-func (rt *router) attach(node int64, mode string, threshold int, rest string, p *playback, r *http.Request) {
-	route := strings.TrimPrefix(strings.ToLower(strings.Trim(rest, "/")), "emby/")
-	kind := map[string]string{"sessions/playing": "start", "sessions/playing/progress": "progress", "sessions/playing/stopped": "stop"}[route]
-	if !p.active() && (kind == "" || r.Method != "POST") {
+func (rt *router) attach(node int64, mode strategy, threshold thresholds, rest string, p *playback, r *http.Request) {
+	route := mediaPath(rest)
+	if !p.active() || strings.Contains(route, "/subtitles/") {
 		return
 	}
-	fields := map[string]string{}
-	for k, v := range r.URL.Query() {
-		if len(v) > 0 {
-			reportField(fields, k, v[0])
-		}
-	}
-	_, fields["deviceid"] = observationClient(r, fields["deviceid"])
-	if kind != "" {
-		finish := func(b []byte) {
-			parseReport(fields, b)
-			e := observation{kind: kind}
-			e.readProgress(fields)
-			rt.report(rt.identify(node, fields), e, time.Now())
-		}
-		if r.Body == nil || r.Body == http.NoBody {
-			finish(nil)
-		} else if r.ContentLength <= maxReportSize && r.Header.Get("Content-Encoding") == "" {
-			r.Body = &reportReader{ReadCloser: r.Body, remaining: r.ContentLength, finish: finish}
-		}
-		return
-	}
-	if strings.Contains(route, "/subtitles/") {
-		return
-	}
-	if p.ticket == "" {
-		prefix, tail, _ := strings.Cut(route, "/")
-		if prefix == "items" || prefix == "videos" || prefix == "audio" {
-			fields["itemid"], _, _ = strings.Cut(tail, "/")
-		}
-	}
+	_, fields := requestFields(r, p)
 	p.routing = &routeMedia{rt: rt, mediaContext: mediaContext{identity: rt.identify(node, fields)}, policy: mode, threshold: threshold}
 }
 func parseReport(fields map[string]string, b []byte) {
@@ -153,7 +123,7 @@ func (m *routeMedia) redirect(u *url.URL) bool {
 	}
 	m.resolve()
 	var vps bool
-	m.chosen, vps = m.rt.pick(m.mediaContext, m.rt.source(u), m.policy, m.threshold, time.Now())
+	m.chosen, vps = m.rt.pick(m.mediaContext, m.rt.source(u), m.policy, m.threshold.forBand(m.Band), time.Now())
 	m.decided = true
 	m.direct = !vps
 	return m.direct

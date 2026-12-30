@@ -1,0 +1,143 @@
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"math"
+	"time"
+)
+
+type dayReader interface {
+	Query(string, ...any) (*sql.Rows, error)
+}
+
+func (st *policyState) refresh(db dayReader, key string, day int64) error {
+	rows, err := db.Query("SELECT day,total,failed FROM route_days WHERE k=? AND day BETWEEN ? AND ?", key, day-29, day)
+	if err != nil {
+		return err
+	}
+	st.Total, st.Days, st.Weight, st.Decayed = 0, 0, 0, 0
+	badDays := 0
+	for rows.Next() {
+		var d int64
+		var n, f int
+		if err := rows.Scan(&d, &n, &f); err != nil {
+			rows.Close()
+			return err
+		}
+		weight := math.Exp2(float64(d-day) / 7)
+		st.Weight += float64(n) * weight
+		st.Decayed += float64(f) * weight
+		st.Total += n
+		st.Days++
+		if f > 0 {
+			badDays++
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	st.Risk = st.Total >= 5 && st.Days >= 2 && badDays >= 2 && st.Decayed > .15*st.Weight
+	if st.Recovered > st.LastBad {
+		st.Risk = false
+	}
+	return nil
+}
+func (s *policyState) update(a *attempt, v summary, bad bool, t time.Time) {
+	now := t.Unix()
+	if a.Route == "vps" {
+		if bad {
+			s.BothUntil = now + 180
+		}
+		if v.Status == "healthy" {
+			s.BothUntil = 0
+			s.LastGood = now
+		}
+		return
+	}
+	if bad {
+		if now-s.LastBad > 7200 {
+			s.Backoff = 0
+		}
+		if now-s.LastBad > 600 {
+			s.Failures = 0
+		}
+		s.LastBad = now
+		s.Failures++
+		if a.probe || s.Failures >= 2 || s.Risk {
+			if a.probe {
+				s.Backoff = min(2, s.Backoff+1)
+			}
+			s.ProbeAfter = now + []int64{900, 2700, 7200}[s.Backoff]
+		}
+	} else if a.probe && v.Status != "healthy" {
+		// Inconclusive probes neither count as failures nor consume the next play.
+		s.ProbeAfter = now + 900
+	} else if v.Status == "healthy" {
+		s.Recovered = now
+		s.BothUntil = 0
+		s.Failures = 0
+		s.Backoff = 0
+		s.ProbeAfter = 0
+		s.Risk = false
+	}
+}
+func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
+	st := rt.load(a.key)
+	tx, err := rt.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var data []byte
+	res, err := tx.Exec("INSERT INTO playback_attempts(node,device,at,summary) SELECT id,?,?,? FROM nodes WHERE id=?", a.Device, t.Unix(), "", a.Node)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
+	if a.Route == "direct" && (bad || v.Status == "healthy" || v.Status == "observe") {
+		day := localDay(time.Unix(a.At, 0))
+		_, err = tx.Exec(`INSERT INTO route_days VALUES(?,?,?,?,1,?) ON CONFLICT(k,day) DO UPDATE SET total=total+1,failed=failed+excluded.failed`, a.key, day, a.Node, a.Device, bad)
+		if err != nil {
+			return err
+		}
+		if err = st.refresh(tx, a.key, day); err != nil {
+			return err
+		}
+	}
+	st.update(a, v, bad, t)
+	if st.Risk && st.ProbeAfter == 0 {
+		st.ProbeAfter = t.Add(15 * time.Minute).Unix()
+	}
+	v.ProbeAfter, v.Total, v.Days, v.Risk = st.ProbeAfter, st.Total, st.Days, st.Risk
+	if st.BothUntil > t.Unix() {
+		v.Recommendation = "both_failed"
+	} else if st.ProbeAfter > t.Unix() {
+		v.Recommendation = "vps"
+	}
+	data, _ = json.Marshal(v)
+	id, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec("UPDATE playback_attempts SET summary=? WHERE id=?", string(data), id); err != nil {
+		return err
+	}
+	state, _ := json.Marshal(st)
+	_, err = tx.Exec("INSERT OR REPLACE INTO route_state VALUES(?,?,?,?,?)", a.key, a.Node, a.Device, t.Unix(), string(state))
+	if err != nil {
+		return err
+	}
+	for _, q := range []string{
+		"DELETE FROM playback_attempts WHERE id<=(SELECT max(id)-50000 FROM playback_attempts)",
+		"DELETE FROM route_days WHERE rowid<=(SELECT max(rowid)-100000 FROM route_days)",
+		"DELETE FROM route_state WHERE rowid<=(SELECT max(rowid)-50000 FROM route_state)",
+	} {
+		if _, err = tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

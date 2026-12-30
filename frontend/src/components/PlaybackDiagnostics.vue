@@ -85,7 +85,7 @@ onUnmounted(()=>{closed=true;clearTimeout(timeout);document.removeEventListener(
       <div class="line identity-line">
         <div>
           <h3>{{names.get(r.node) || '节点 '+r.node}} <span>· #{{r.id}}</span></h3>
-          <p>{{r.client || '客户端未知'}} · {{r.fullProxy?'全程代理':'普通代理'}}{{r.source?' · 源 '+r.source:''}}</p>
+          <p>{{r.client || '客户端未知'}} · {{r.redirects?'已返回跳转':r.fullProxy?'服务端处理':'普通代理'}}{{r.source?' · 源 '+r.source:''}}</p>
         </div>
         <span :class="['badge',assessment(r)[1]]"><i class="dot"/>{{assessment(r)[0]}}</span>
       </div>

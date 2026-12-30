@@ -24,17 +24,6 @@ func migrateRouting(db *sql.DB) error {
 		return err
 	}
 	defer tx.Rollback()
-	for name, definition := range map[string]string{"policy": "TEXT NOT NULL DEFAULT ''", "threshold": "INTEGER NOT NULL DEFAULT 85"} {
-		var present bool
-		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('node_entries') WHERE name=?)", name).Scan(&present); err != nil {
-			return err
-		}
-		if !present {
-			if _, err = tx.Exec("ALTER TABLE node_entries ADD COLUMN " + name + " " + definition); err != nil {
-				return err
-			}
-		}
-	}
 	_, err = tx.Exec(`
  CREATE TABLE IF NOT EXISTS traffic_daily(node_id INTEGER,day TEXT,bytes INTEGER,requests INTEGER,PRIMARY KEY(node_id,day));
  CREATE INDEX IF NOT EXISTS traffic_by_day ON traffic_daily(day);
@@ -49,6 +38,7 @@ func migrateRouting(db *sql.DB) error {
  CREATE TRIGGER IF NOT EXISTS traffic_add AFTER INSERT ON traffic_events BEGIN UPDATE traffic_size SET n=n+1 WHERE id=1; END;
  CREATE TRIGGER IF NOT EXISTS traffic_sub AFTER DELETE ON traffic_events BEGIN UPDATE traffic_size SET n=n-1 WHERE id=1; END;
  CREATE TABLE IF NOT EXISTS playback_attempts(id INTEGER PRIMARY KEY,node INTEGER,device TEXT,at INTEGER,summary TEXT);
+ CREATE INDEX IF NOT EXISTS attempt_recent ON playback_attempts(node,id);
  CREATE INDEX IF NOT EXISTS attempt_time ON playback_attempts(at);
  CREATE INDEX IF NOT EXISTS attempt_node ON playback_attempts(node,device);
  CREATE TABLE IF NOT EXISTS route_state(k TEXT PRIMARY KEY,node INTEGER,device TEXT,updated INTEGER,state TEXT);

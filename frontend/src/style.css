@@ -290,3 +290,5 @@ dd code {white-space:pre-wrap}
 }
 
 .segments.strategy {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+
+.band{display:grid;grid-template-columns:4em minmax(0,1fr);align-items:center;margin-top:6px}

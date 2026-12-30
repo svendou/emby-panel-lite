@@ -1,0 +1,159 @@
+package main
+
+import (
+	"log"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+)
+
+func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, rest string) {
+	var target string
+	var enabled int
+	var full bool
+	var policy strategy
+	var threshold thresholds
+	if err := s.db.QueryRow(`SELECT target_url,enabled,coalesce(full_proxy,0),coalesce(policy,''),coalesce(low_score,85),coalesce(medium_score,85),coalesce(high_score,85) FROM nodes LEFT JOIN node_entries ON node_id=id WHERE id=?`, id).Scan(&target, &enabled, &full, &policy, &threshold.Low, &threshold.Medium, &threshold.High); err != nil {
+		http.Error(w, "relay not found", 404)
+		return
+	}
+	if enabled == 0 {
+		http.Error(w, "relay disabled", 503)
+		return
+	}
+	upstream, err := url.Parse(target)
+	if err != nil {
+		http.Error(w, "invalid upstream", 500)
+		return
+	}
+
+	play := newPlayback(s, id, upstream, rest, r)
+	if s.smart != nil && policy != "" {
+		s.smart.attach(id, policy, threshold, rest, play, r)
+		full = true
+	}
+	if play.ticket != "" && (!full || !play.open(r)) {
+		http.Error(w, "invalid or expired media link", http.StatusForbidden)
+		return
+	}
+	var learner *router
+	if policy != "" {
+		learner = s.smart
+	}
+	observed := s.diagnostics.observe(id, full, rest, play, r, learner)
+	requestPath := "/"
+	if rest != "" {
+		requestPath += rest
+	}
+	originalQuery := r.URL.RawQuery
+	targetPath := path.Join(upstream.Path, requestPath)
+	if !strings.HasPrefix(targetPath, "/") {
+		targetPath = "/" + targetPath
+	}
+	dest := *upstream
+	dest.Path, dest.RawPath = targetPath, ""
+	clientHost := r.Host
+	scheme := "http"
+	if s.viaHTTPS(r, false) {
+		scheme = "https"
+	}
+
+	proxy := httputil.NewSingleHostReverseProxy(&dest)
+	if full && play.active() {
+		proxy.Transport = play
+	}
+	info, publicInfo := discoveryPath(rest)
+	info = info && r.Method == http.MethodGet
+	proxy.FlushInterval = -1
+	director := proxy.Director
+	proxy.Director = func(req *http.Request) {
+		director(req)
+		req.URL.Path = targetPath
+		req.URL.RawPath = ""
+		req.URL.RawQuery = originalQuery
+		req.Host = upstream.Host
+		if full && play.active() {
+			play.prepare(req)
+		}
+		req.Header.Set("X-Relay-Node", strconv.FormatInt(id, 10))
+		req.Header.Set("X-Forwarded-Proto", scheme)
+		if info {
+			req.Header.Set("Accept-Encoding", "identity")
+			for _, h := range []string{"If-Modified-Since", "If-None-Match", "Range", "If-Range"} {
+				req.Header.Del(h)
+			}
+		}
+		cookies := req.Cookies()
+		req.Header.Del("Cookie")
+		for _, c := range cookies {
+			if c.Name != "relay_session" {
+				req.AddCookie(c)
+			}
+		}
+	}
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		if play.acceptedReport != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			select {
+			case apply := <-play.acceptedReport:
+				apply()
+			default: // Upstream replied before reading the full report.
+			}
+		}
+		play.success = resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent
+		if play.routing != nil && play.routing.direct {
+			if observed != nil {
+				s.diagnostics.redirect(observed)
+			}
+			return nil
+		}
+		if full && play.active() {
+			err := play.modify(resp)
+			play.success = play.success && err == nil
+			return err
+		}
+		if info {
+			if publicInfo {
+				s.probeOrigin(resp, r.Header.Get("Origin"))
+			}
+			if err := rewriteDiscovery(resp, s.advertisedAddress(r)); err != nil {
+				return err
+			}
+		}
+		if location := resp.Header.Get("Location"); location != "" {
+			if play.stream {
+				resp.Header.Set("Cache-Control", "no-store, no-cache, must-revalidate")
+			}
+			if observed != nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+				if u, err := upstream.Parse(location); err == nil && !play.same(u) && (u.Scheme == "https" || u.Scheme == "http") {
+					s.diagnostics.redirect(observed)
+				}
+			}
+			if parsed, err := url.Parse(location); err == nil && parsed.Host == upstream.Host {
+				parsed.Scheme = scheme
+				parsed.Host = clientHost
+				parsed.Path = "/" + strings.TrimPrefix(parsed.Path, "/")
+				parsed.RawPath = ""
+				resp.Header.Set("Location", parsed.String())
+			}
+		}
+		return nil
+	}
+	proxy.ErrorHandler = func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
+		// Transport errors can contain signed URLs or API keys.
+		if r.Context().Err() == nil {
+			log.Printf("proxy node=%d error=%T", id, proxyErr)
+		}
+		http.Error(rw, "upstream unavailable", http.StatusBadGateway)
+	}
+
+	counted := &countingResponseWriter{ResponseWriter: w}
+	defer func() {
+		if counted.bytes > 0 {
+			s.recordTraffic(id, counted.bytes, play.stream && play.success)
+		}
+	}()
+	proxy.ServeHTTP(counted, r)
+}

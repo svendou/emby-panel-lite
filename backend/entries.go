@@ -18,12 +18,12 @@ import (
 	"strings"
 )
 
-const nodeQuery = `SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at,short_id,secret IS NOT NULL,full_proxy,media_bytes,coalesce(node_domain,''),CASE WHEN policy<>'' THEN policy WHEN full_proxy THEN 'vps' ELSE 'direct' END,threshold
+const nodeQuery = `SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at,short_id,secret IS NOT NULL,full_proxy,media_bytes,coalesce(node_domain,''),CASE WHEN policy<>'' THEN policy WHEN full_proxy THEN 'vps' ELSE 'direct' END,low_score,medium_score,high_score
 FROM nodes JOIN node_entries ON node_id=id`
 
 func scanNode(row interface{ Scan(...any) error }) (Node, error) {
 	var n Node
-	err := row.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &n.Enabled, &n.Updated, &n.ShortID, &n.HasCredentials, &n.FullProxy, &n.MediaBytes, &n.NodeDomain, &n.Strategy, &n.Threshold)
+	err := row.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &n.Enabled, &n.Updated, &n.ShortID, &n.HasCredentials, &n.FullProxy, &n.MediaBytes, &n.NodeDomain, &n.Strategy, &n.Thresholds.Low, &n.Thresholds.Medium, &n.Thresholds.High)
 	return n, err
 }
 
@@ -41,24 +41,15 @@ func migrateEntries(db *sql.DB) error {
 		return err
 	}
 	// Existing installations keep their redirect behaviour until the owner opts in.
-	for _, column := range []string{"full_proxy", "media_bytes"} {
+	for name, definition := range map[string]string{"full_proxy": "INTEGER NOT NULL DEFAULT 0", "media_bytes": "INTEGER NOT NULL DEFAULT 0", "node_domain": "TEXT NOT NULL DEFAULT ''", "policy": "TEXT NOT NULL DEFAULT ''", "low_score": "INTEGER NOT NULL DEFAULT 85", "medium_score": "INTEGER NOT NULL DEFAULT 85", "high_score": "INTEGER NOT NULL DEFAULT 85"} {
 		var present bool
-		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('node_entries') WHERE name=?)", column).Scan(&present); err != nil {
+		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('node_entries') WHERE name=?)", name).Scan(&present); err != nil {
 			return err
 		}
 		if !present {
-			if _, err = tx.Exec("ALTER TABLE node_entries ADD COLUMN " + column + " INTEGER NOT NULL DEFAULT 0"); err != nil {
+			if _, err = tx.Exec("ALTER TABLE node_entries ADD COLUMN " + name + " " + definition); err != nil {
 				return err
 			}
-		}
-	}
-	var present bool
-	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('node_entries') WHERE name='node_domain')").Scan(&present); err != nil {
-		return err
-	}
-	if !present {
-		if _, err = tx.Exec("ALTER TABLE node_entries ADD COLUMN node_domain TEXT NOT NULL DEFAULT ''"); err != nil {
-			return err
 		}
 	}
 	if _, err = tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_node_entries_domain ON node_entries(node_domain) WHERE node_domain <> ''"); err != nil {
@@ -181,8 +172,8 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		Ingress       string
 		Enabled       bool
 		Credentials   *credentials
-		Strategy      string
-		Threshold     int
+		Strategy      strategy
+		Thresholds    *thresholds
 		FullProxy     *bool
 		UseNodeDomain *bool
 		DomainLabel   string
@@ -198,7 +189,7 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		http.Error(w, "请填写节点名称和有效的 HTTPS 上游地址，不含账号或查询参数", 400)
 		return
 	}
-	if in.Ingress == "" || in.Ingress == "path" {
+	if in.Ingress == "" {
 		in.Ingress = "root"
 	}
 	if modeFor(in.Ingress) == "" {
@@ -219,19 +210,20 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 	if in.Strategy == "" {
 		in.Strategy = old.Strategy
 		if in.FullProxy != nil || old.ID == 0 {
-			in.Strategy = "vps"
+			in.Strategy = forceRelay
 			if in.FullProxy != nil && !*in.FullProxy {
-				in.Strategy = "direct"
+				in.Strategy = forceDirect
 			}
 		}
 	}
-	if in.Threshold == 0 {
-		in.Threshold = old.Threshold
-		if in.Threshold == 0 {
-			in.Threshold = 85
-		}
+	scores := old.Thresholds
+	if old.ID == 0 {
+		scores = thresholds{85, 85, 85}
 	}
-	if (in.Strategy != "vps" && in.Strategy != "direct" && in.Strategy != "suggest" && in.Strategy != "smart") || (in.Threshold != 75 && in.Threshold != 85 && in.Threshold != 92) {
+	if in.Thresholds != nil {
+		scores = *in.Thresholds
+	}
+	if !in.Strategy.valid() || !scores.valid() {
 		http.Error(w, "无效的分流配置", 400)
 		return
 	}
@@ -246,10 +238,6 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 	var listener net.Listener
 	if in.Ingress == "port" {
 		changed := old.Ingress != "port" || old.PublicPort != in.PublicPort
-		if s.localOnly() && changed {
-			http.Error(w, "域名模式下不能新增独立端口", 409)
-			return
-		}
 		if changed {
 			var code int
 			listener, code, err = s.reservePort(id, in.PublicPort)
@@ -318,11 +306,8 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		http.Error(w, "保存失败，请检查端口是否冲突", 409)
 		return
 	}
-	policy := in.Strategy
-	if policy == "direct" || policy == "vps" {
-		policy = ""
-	}
-	if _, err = tx.Exec("UPDATE node_entries SET full_proxy=?,node_domain=?,policy=?,threshold=? WHERE node_id=?", in.Strategy == "vps", host, policy, in.Threshold, id); err != nil {
+	policy := in.Strategy.learningMode()
+	if _, err = tx.Exec("UPDATE node_entries SET full_proxy=?,node_domain=?,policy=?,low_score=?,medium_score=?,high_score=? WHERE node_id=?", in.Strategy == forceRelay, host, policy, scores.Low, scores.Medium, scores.High, id); err != nil {
 		http.Error(w, "无法保存节点入口", 409)
 		return
 	}
@@ -354,7 +339,7 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	undo = nil
-	if s.smart != nil && old.ID != 0 && (old.TargetURL != n.TargetURL || old.Strategy != n.Strategy || old.Threshold != n.Threshold) {
+	if s.smart != nil && old.ID != 0 && (old.TargetURL != n.TargetURL || old.Strategy != n.Strategy || old.Thresholds != n.Thresholds) {
 		s.smart.drop(id, "")
 	}
 	if listener != nil && n.Enabled {

@@ -91,12 +91,39 @@ func byteSpan(raw, resource string) (bool, uint64) {
 	return true, fingerprint(resource + "\x00" + span)
 }
 
-func (d *playbackDiagnostics) observe(node int64, full bool, rest string, p *playback, r *http.Request) *observedSession {
+func mediaPath(rest string) string {
+	return strings.TrimPrefix(strings.ToLower(strings.Trim(rest, "/")), "emby/")
+}
+func requestFields(r *http.Request, p *playback) (string, map[string]string) {
+	// Copy only recognized fields. Credentials and source URLs are never keys.
+	fields := map[string]string{}
+	for k, v := range r.URL.Query() {
+		if len(v) > 0 {
+			reportField(fields, k, v[0])
+		}
+	}
+	if p.target != nil {
+		for k, v := range p.target.Query() {
+			if len(v) > 0 {
+				reportField(fields, k, v[0])
+			}
+		}
+	}
+
+	client, device := observationClient(r, fields["deviceid"])
+	fields["deviceid"] = device
+	prefix, tail, _ := strings.Cut(mediaPath(p.path), "/")
+	if prefix == "videos" || prefix == "items" || prefix == "audio" {
+		fields["itemid"], _, _ = strings.Cut(tail, "/")
+	}
+	return client, fields
+}
+func (d *playbackDiagnostics) observe(node int64, full bool, rest string, p *playback, r *http.Request, learner *router) *observedSession {
 	generation := d.active.Load()
-	if generation == 0 {
+	if generation == 0 && (learner == nil || p.active()) {
 		return nil
 	}
-	route := strings.TrimPrefix(strings.ToLower(strings.Trim(rest, "/")), "emby/")
+	route := mediaPath(rest)
 	kind := ""
 	switch route {
 	case "sessions/playing":
@@ -115,26 +142,9 @@ func (d *playbackDiagnostics) observe(node int64, full bool, rest string, p *pla
 		return nil
 	}
 	e := observation{generation: generation, node: node, full: full, kind: kind}
-	// Copy only recognized fields. Credentials and source URLs are never keys.
-	fields := map[string]string{}
-	for k, v := range r.URL.Query() {
-		if len(v) > 0 {
-			reportField(fields, k, v[0])
-		}
-	}
-	if p.target != nil {
-		for k, v := range p.target.Query() {
-			if len(v) > 0 {
-				reportField(fields, k, v[0])
-			}
-		}
-	}
-	e.client, fields["deviceid"] = observationClient(r, fields["deviceid"])
+	client, fields := requestFields(r, p)
+	e.client = client
 	if kind == "stream" {
-		prefix, tail, _ := strings.Cut(route, "/")
-		if prefix == "videos" || prefix == "items" || prefix == "audio" {
-			fields["itemid"], _, _ = strings.Cut(tail, "/")
-		}
 		resource := rest
 		if p.target != nil {
 			resource = p.target.Host + p.target.EscapedPath()
@@ -143,11 +153,20 @@ func (d *playbackDiagnostics) observe(node int64, full bool, rest string, p *pla
 		e.identify(fields)
 		return d.record(e, time.Now())
 	}
+	if learner != nil {
+		p.acceptedReport = make(chan func(), 1)
+	}
 	finish := func(raw []byte) {
 		parseReport(fields, raw)
 		e.identify(fields)
 		e.readProgress(fields)
-		d.record(e, time.Now())
+		now := time.Now()
+		if learner != nil {
+			// Do not teach the router from a report rejected by the upstream.
+			id := learner.identify(node, fields)
+			p.acceptedReport <- func() { learner.report(id, e, now) }
+		}
+		d.record(e, now)
 	}
 	if r.Body == nil || r.Body == http.NoBody || r.ContentLength > maxReportSize || r.Header.Get("Content-Encoding") != "" && r.Header.Get("Content-Encoding") != "identity" {
 		finish(nil)

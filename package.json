@@ -3,5 +3,5 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "scripts": {"build": "npm --prefix frontend run build && node scripts/copy-dist.mjs", "start": "node backend/server.mjs"}
+  "scripts": {"build": "npm --prefix frontend run build && node scripts/copy-dist.mjs", "start": "cd backend && go run ."}
 }

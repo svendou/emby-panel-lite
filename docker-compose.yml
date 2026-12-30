@@ -7,12 +7,13 @@ services:
       DATA_DIR: /data
       LISTEN_ADDR: 0.0.0.0:58442
       PROXY_ADDR: 0.0.0.0:58443
-      PUBLIC_BASE_URL: http://117.72.32.123:58443
+      PUBLIC_HOST: "${PUBLIC_HOST:?Set PUBLIC_HOST}"
+      PANEL_PASSWORD: "${PANEL_PASSWORD:?Set initial PANEL_PASSWORD}"
     ports:
       - "58442:58442"
-      - "58443:58443"
+      - "58444:58444" # Add one matching mapping per independent node port
     volumes:
-      - ./data:/data
+      - ${PANEL_VOLUME:-panel-data}:/data
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:58442/api/health"]
       interval: 30s
@@ -20,3 +21,6 @@ services:
       retries: 3
       start_period: 10s
 
+
+volumes:
+  panel-data:

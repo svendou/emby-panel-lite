@@ -1,0 +1,45 @@
+export function useDashboard({api,auth,view,nodes,working,refreshing,traffic,settings,health,host,last,error,flash}) {
+  let pollTimer, generation=0, attempts=0
+  function resetAttempts(){attempts=0}
+  function cancelRefresh(){
+    generation++
+    clearTimeout(pollTimer)
+    refreshing.value=false
+    resetAttempts()
+  }
+  function schedule(){
+    clearTimeout(pollTimer)
+    if (!auth.value || !['overview','nodes','traffic'].includes(view.value)) return
+    const pending=nodes.value.some(n=>n.enabled && n.status==='checking')
+    const fast=pending && attempts<9
+    if (!pending) attempts=0
+    pollTimer=setTimeout(()=>{
+      if (document.hidden || working.value || refreshing.value) return schedule()
+      if (fast) attempts++
+      refresh(false)
+    },fast?1500:60000)
+  }
+  async function refresh(probe=false,initial=false){
+    if (refreshing.value && !initial) return
+    const token=++generation
+    refreshing.value=true
+    clearTimeout(pollTimer)
+    try{
+      const [list,t,s,h]=await Promise.all([api(probe?'/api/nodes/refresh':'/api/nodes',probe?'POST':'GET'),
+        api('/api/traffic'),api('/api/settings'),api('/api/health')])
+      if (token!==generation) return
+      nodes.value=list.items
+      traffic.value=t
+      settings.value=s
+      health.value=h
+      if (initial || view.value!=='settings') host.value=s.publicHost
+      last.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})
+      error.value=''
+      if (probe) flash('节点状态已刷新')
+    } catch(e) { if(token===generation) error.value=e.message }
+    finally {
+      if(token===generation){ refreshing.value=false; schedule() }
+    }
+  }
+  return {schedule,refresh,cancelRefresh,resetAttempts}
+}

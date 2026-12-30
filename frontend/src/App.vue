@@ -1,4 +1,7 @@
 <script setup>
+import {useDashboard} from './dashboard'
+import {useApi} from './api'
+import {playback} from './playback'
 import RoutingPanel from "./components/RoutingPanel.vue"
 import {computed, nextTick, onMounted, onUnmounted, ref, watch} from 'vue'
 import NodeDialog from './components/NodeDialog.vue'
@@ -56,15 +59,14 @@ function size(gb){
   if (gb < 1) return (gb*1024).toFixed(1)+' MB'
   return gb.toLocaleString('zh-CN',{maximumFractionDigits:2})+' GB'
 }
-let toastTimer, pollTimer, generation=0, attempts=0
+let toastTimer
 function flash(text) {
   notice.value=text
   clearTimeout(toastTimer)
   toastTimer=setTimeout(()=>notice.value='',3000)
 }
 function reset() {
-  generation++
-  clearTimeout(pollTimer)
+  cancelRefresh()
   modal.value=null
   showPasswordReminder.value=false
   passwordError.value=''
@@ -81,66 +83,8 @@ function reset() {
   view.value='overview'
   error.value=notice.value=''
 }
-async function api(path,method='GET',body,headers={}) {
-  const controller = new AbortController()
-  const nodeWrite = /^\/api\/nodes(?:\/\d+)?$/.test(path) && method!=='GET'
-  const timer=setTimeout(()=>controller.abort(),nodeWrite?780000:path.endsWith('refresh')||path==='/api/access'?90000:15000)
-  try {
-    const res=await fetch(path,{method,cache:'no-store',credentials:'same-origin',signal:controller.signal,
-      headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)})
-    if(res.status===426 && location.protocol==='http:'){
-      location.replace('https://'+location.host+'/')
-      throw Error('HTTPS 已启用，正在切换…')
-    }
-    if(res.status===428 && path==='/api/login')needCode.value=true
-    if (res.status===401) {
-      if (path==='/api/login') throw Error('账号或密码错误')
-      reset()
-      message.value=path==='/api/auth/me'?'':'登录已过期，请重新登录'
-      throw Error(message.value)
-    }
-    if (!res.ok) throw Error((await res.text()).trim() || '请求失败')
-    return await res.json()
-  } catch(e) {
-    if (e.name==='AbortError') throw Error('请求超时，请稍后重试')
-    if (e instanceof TypeError) throw Error('无法连接面板，请检查网络')
-    throw e
-  } finally { clearTimeout(timer) }
-}
-function schedule(){
-  clearTimeout(pollTimer)
-  if (!auth.value || !['overview','nodes','traffic'].includes(view.value)) return
-  const pending=nodes.value.some(n=>n.enabled && n.status==='checking')
-  const fast=pending && attempts<9
-  if (!pending) attempts=0
-  pollTimer=setTimeout(()=>{
-    if (document.hidden || working.value || refreshing.value) return schedule()
-    if (fast) attempts++
-    refresh(false)
-  },fast?1500:60000)
-}
-async function refresh(probe=false,initial=false){
-  if (refreshing.value && !initial) return
-  const token=++generation
-  refreshing.value=true
-  clearTimeout(pollTimer)
-  try{
-    const [list,t,s,h]=await Promise.all([api(probe?'/api/nodes/refresh':'/api/nodes',probe?'POST':'GET'),
-      api('/api/traffic'),api('/api/settings'),api('/api/health')])
-    if (token!==generation) return
-    nodes.value=list.items
-    traffic.value=t
-    settings.value=s
-    health.value=h
-    if (initial || view.value!=='settings') host.value=s.publicHost
-    last.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})
-    error.value=''
-    if (probe) flash('节点状态已刷新')
-  } catch(e) { if(token===generation) error.value=e.message }
-  finally {
-    if(token===generation){ refreshing.value=false; schedule() }
-  }
-}
+const api=useApi({needCode,reset,message})
+const {schedule,refresh,cancelRefresh,resetAttempts}=useDashboard({api,auth,view,nodes,working,refreshing,traffic,settings,health,host,last,error,flash})
 async function enter(user) {
   needCode.value=false
   login.value.code=''
@@ -226,7 +170,7 @@ function saved(n){
   modal.value=null
   if(old) nodes.value=nodes.value.filter(item=>item.id!==old.id)
   if(n) nodes.value=[n,...nodes.value].sort((a,b)=>b.id-a.id)
-  attempts=0
+  resetAttempts()
   flash(!n?'节点已删除':old?'已保存修改':'节点已添加')
   refresh(false,true)
 }
@@ -235,7 +179,7 @@ async function toggle(n){
   try{
     const result=await api('/api/nodes/'+n.id+'/toggle','POST')
     Object.assign(n,result)
-    attempts=0
+    resetAttempts()
     flash(result.enabled?'已启用，正在检测':'节点已暂停')
     await refresh(false,true)
   }catch(e){flash(e.message)}
@@ -255,7 +199,7 @@ onMounted(async()=>{
 })
 onUnmounted(()=>{
   clearTimeout(toastTimer)
-  clearTimeout(pollTimer)
+  cancelRefresh()
   document.removeEventListener('visibilitychange',resume)
 })
 </script>
@@ -325,7 +269,7 @@ onUnmounted(()=>{
           <article class="row" v-for="node in visible" :key="node.id">
             <div class="identity">
               <button class="name" :title="'编辑 '+node.name" @click="open('edit',node)">{{node.name}}</button>
-              <span>{{({smart:'智能分流',suggest:'仅建议',vps:'全程代理',direct:'普通代理'})[node.strategy]}}</span>
+              <span>{{playback[node.strategy][0]}}</span>
             </div>
             <div class="urls" v-if="node.publicUrl">
               <div class="copy-line">

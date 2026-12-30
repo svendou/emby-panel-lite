@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -46,16 +47,23 @@ func (rt *router) api(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
+	node, _ := strconv.ParseInt(r.URL.Query().Get("node"), 10, 64)
 	items := []summary{}
 	rt.mu.Lock()
 	for _, a := range rt.active {
-		if a.Route != "" {
+		if a.Route != "" && (node == 0 || a.Node == node) {
 			items = append(items, a.current())
 		}
 	}
 	rt.mu.Unlock()
 	recent := []summary{}
-	rows, err := rt.db.Query("SELECT summary FROM playback_attempts ORDER BY id DESC LIMIT 40")
+	query := "SELECT summary FROM playback_attempts"
+	var args []any
+	if node > 0 {
+		query += " WHERE node=?"
+		args = append(args, node)
+	}
+	rows, err := rt.db.Query(query+" ORDER BY id DESC LIMIT 40", args...)
 	if err != nil {
 		http.Error(w, "无法读取分流记录", 500)
 		return
@@ -75,5 +83,5 @@ func (rt *router) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	jsonOut(w, map[string]any{"slot": slot(now), "items": items, "recent": recent, "size": size, "used": used, "events": n, "last": rt.health.Last.Load(), "next": rt.health.Next.Load(), "failure": rt.health.Failed.Load() || rt.health.trafficError.Load() || rt.writeError.Load()})
+	jsonOut(w, map[string]any{"slot": slot(now), "items": items, "recent": recent, "size": size, "used": used, "events": n, "last": rt.health.Last.Load(), "next": rt.health.Next.Load(), "pressure": used >= 256<<20, "failure": rt.health.Failed.Load() || rt.health.trafficError.Load() || rt.writeError.Load()})
 }

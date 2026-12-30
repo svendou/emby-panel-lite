@@ -1,4 +1,5 @@
 <script setup>
+import {playback} from '../playback'
 import {computed, onMounted, onUnmounted, ref} from 'vue'
 import Icon from './Icon.vue'
 
@@ -7,7 +8,7 @@ const emit = defineEmits(['close','saved'])
 const dialog = ref()
 const n = props.node
 const form = ref({name:n?.name || '', targetUrl:n?.targetUrl || '',
-  strategy:n?.strategy || 'vps', threshold:n?.threshold || 85, port:n?.ingress==='port'?String(n.publicPort):''})
+  strategy:n?.strategy || 'vps', thresholds:{...{Low:85,Medium:85,High:85},...n?.thresholds}, port:n?.ingress==='port'?String(n.publicPort):''})
 const suffix=props.settings.nodeSuffix
 const label = ref(n?.nodeDomain?.split('.')[0] || '')
 const prefix = computed(()=>label.value.trim().toLowerCase() || n?.shortId || '')
@@ -15,7 +16,7 @@ const domain = computed(()=> (prefix.value || '自动名称')+'.'+suffix)
 const conflict = computed(()=>{
   const port=Number(form.value.port)
   const others=props.nodes.filter(item=>item.id!==n?.id)
-  if(!viaDomain && form.value.port){
+  if(!viaDomain && props.kind==='edit'){
     if(!/^\d{1,5}$/.test(form.value.port) || port<1 || port>65535) return '请输入 1 到 65535 之间的整数'
     if(port===Number(props.settings.panelPort))return '端口 '+port+' 已用于管理面板'
     if(port===Number(props.settings.proxyPort))return '端口 '+port+' 已用于网关'
@@ -30,12 +31,6 @@ const conflict = computed(()=>{
   }
   return ''
 })
-const playback = {
-  vps:['全程代理','VPS 跟随视频跳转并转发分片，消耗 VPS 流量。'],
-  direct:['普通代理','允许播放器直连第三方视频源。'],
-  suggest:['仅建议','按直连播放，在诊断页查看评分和线路建议。'],
-  smart:['智能分流','优先直连。根据码率、当前时段和重试情况，在新播放时选择线路。']
-}
 const viaDomain=props.settings.accessMode && props.settings.accessMode!=='direct'
 const title = props.kind === 'client' ? '客户端配置' : props.kind === 'delete' ? '删除节点' : n ? '编辑节点' : '添加节点'
 const endpoint = n ? '/api/nodes/' + n.id : '/api/nodes'
@@ -107,6 +102,7 @@ function close() {
   if (!busy.value) dialog.value.close()
 }
 function hideSecret() {
+  clearTimeout(timer)
   secret.value = {username:'',password:''}
   shown.value = false
 }
@@ -143,11 +139,7 @@ async function submit() {
       throw Error('上游须使用 HTTPS，地址中不能包含账号或查询参数')
     const shared = Number(props.settings.proxyPort)
     const publicPort = ingress === 'port' ? Number(port) : shared
-    if (ingress === 'port') {
-      if (!/^\d{1,5}$/.test(port) || publicPort < 1 || publicPort > 65535) throw Error('端口应为 1 到 65535 之间的整数')
-      if ([shared,Number(props.settings.panelPort)].includes(publicPort)) throw Error('独立端口不能占用面板或网关端口')
-    }
-    const data = {name:name.trim(), targetUrl:targetUrl.trim(), ingress, publicPort, strategy:form.value.strategy, threshold:form.value.threshold, enabled:n?.enabled ?? true}
+    const data = {name:name.trim(), targetUrl:targetUrl.trim(), ingress, publicPort, strategy:form.value.strategy, thresholds:form.value.thresholds, enabled:n?.enabled ?? true}
     if(suffix){
       data.useNodeDomain=true
       data.domainLabel=label.value.trim()
@@ -224,11 +216,14 @@ async function submit() {
           <p class="mode-hint">{{playback[form.strategy][1]}}</p>
           <fieldset v-if="['suggest','smart'].includes(form.strategy)">
             <legend>观影达标线</legend>
-            <div class="segments">
-              <label v-for="(name,score) in {75:'省流',85:'平衡',92:'稳定'}" :key="score">
-                <input type="radio" v-model="form.threshold" name="threshold" :value="+score">
-                <span>{{name}} · {{score}}</span>
-              </label>
+            <div class="band" v-for="(label,key) in {Low:'低码率', Medium:'中码率', High:'高码率'}" :key="key">
+              <span>{{label}}</span>
+              <div class="segments">
+                <label v-for="score in [75,85,92]" :key="score">
+                  <input type="radio" v-model="form.thresholds[key]" :name="key" :value="score" :aria-label="label+score+'分'">
+                  <span>{{score}} 分</span>
+                </label>
+              </div>
             </div>
           </fieldset>
           <div class="credentials">
