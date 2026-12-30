@@ -49,7 +49,7 @@ func TestRoutingExternal(t *testing.T) {
 	mustOK(t, json.Unmarshal([]byte(info), &data))
 	link := data.MediaSources[0].DirectStreamUrl
 	for range 3 {
-		w := getMedia(t, s, link, "bytes=0-1000", 302)
+		w := getMedia(t, s, link, "bytes=0-4095", 302)
 		if !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
 			t.Fatal("cache")
 		}
@@ -67,7 +67,7 @@ func TestRoutingExternal(t *testing.T) {
 	if strings.Contains(body, "private") || strings.Contains(body, "secretDevice") || !strings.Contains(body, "failed") {
 		t.Fatal(body)
 	}
-	if w := getMedia(t, s, link, "bytes=0-1000", 206); w.Body.String() != "via VPS" {
+	if w := getMedia(t, s, link, "bytes=0-4095", 206); w.Body.String() != "via VPS" {
 		t.Fatal(w.Body)
 	}
 	getMedia(t, s, "https://nabcdef1.example.test/Videos/8/stream?DeviceId=secretDevice&PlaySessionId=b", "", 302)
@@ -243,5 +243,23 @@ func TestTrafficRetention(t *testing.T) {
 	mustOK(t, s.db.QueryRow("SELECT sum(requests) FROM traffic_daily WHERE day<date('now')").Scan(&old))
 	if n > 180000 || old != 1499 {
 		t.Fatal(n, old)
+	}
+}
+
+func TestDailyRetentionBoundary(t *testing.T) {
+	s, rt := routingTest(t)
+	for _, age := range []int{179, 180} {
+		_, err := s.db.Exec("INSERT INTO traffic_daily VALUES(1,date('now',?),10,1)", fmt.Sprintf("-%d days", age))
+		mustOK(t, err)
+		_, err = s.db.Exec("INSERT INTO route_days VALUES('source',?,1,'d',1,1)", localDay(time.Now())-int64(age))
+		mustOK(t, err)
+	}
+	mustOK(t, rt.clean(context.Background()))
+	for _, table := range []string{"traffic_daily", "route_days"} {
+		var n int
+		mustOK(t, s.db.QueryRow("SELECT count(*) FROM "+table).Scan(&n))
+		if n != 1 {
+			t.Fatal(table, n)
+		}
 	}
 }

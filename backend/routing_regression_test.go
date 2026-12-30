@@ -153,6 +153,7 @@ func TestSameOriginPlaylistRoutingAndHEAD(t *testing.T) {
 	list := request(t, s.fixtureMedia, "GET", "https://nabcdef1.example.test/Videos/7/master.m3u8?DeviceId=device&PlaySessionId=one", "", 200)
 	link := strings.Split(list, "\n")[2]
 	request(t, s.fixtureMedia, "HEAD", link, "", 403)
+	getMedia(t, s, link, "bytes=0-1", 403)
 	if len(s.smart.active) != 0 {
 		t.Fatal("HEAD polluted learning")
 	}
@@ -161,5 +162,86 @@ func TestSameOriginPlaylistRoutingAndHEAD(t *testing.T) {
 	}
 	if len(s.smart.active) != 1 || s.smart.active[0].Route != "direct" {
 		t.Fatal("lost segment routing")
+	}
+}
+
+func TestCrossSlotCooldown(t *testing.T) {
+	_, rt := routingTest(t)
+	at := time.Date(2026, 12, 28, 9, 57, 0, 0, viewZone)
+	pick := func(i int) *attempt {
+		m := mediaContext{identity{Node: 1, Device: "device", Item: fmt.Sprint(i)}, "low"}
+		a, _ := rt.pick(m, "cdn", smart, testScores.rules(m.Band), at.Add(time.Duration(i)*time.Minute))
+		return a
+	}
+	for _, i := range []int{0, 2, 17, 62} {
+		a := pick(i)
+		if a.Route != "direct" || i > 2 && !a.probe {
+			t.Fatalf("missing probe %d: %+v", i, a)
+		}
+		a.q.failed = true
+		rt.finish(a, a.last)
+		if i != 0 {
+			b := pick(i + 3)
+			if b.Route != "vps" {
+				t.Fatal("lost cooldown", i, b)
+			}
+			rt.finish(b, b.last)
+		}
+	}
+	if a := pick(181); a.Route != "vps" {
+		t.Fatal("lost 2 hour backoff", a)
+	}
+	if !pick(182).probe {
+		t.Fatal("missing final probe")
+	}
+}
+func TestRiskAfterRecovery(t *testing.T) {
+	_, rt := routingTest(t)
+	at := time.Date(2026, 12, 28, 8, 15, 0, 0, viewZone)
+	for i := 0; i < 5; i++ {
+		m := mediaContext{identity{Node: 1, Device: "device", Item: fmt.Sprint(i)}, "low"}
+		now := at.Add(time.Duration(i) * time.Minute)
+		if i == 4 {
+			now = now.AddDate(0, 0, 1)
+		}
+		a, _ := rt.pick(m, "cdn", smart, testScores.rules(m.Band), now)
+		a.q = quality{started: now, failed: i == 0 || i == 4, positive: true, advance: 30, expected: 30, seconds: 30, samples: 3, window: [5]interval{{30, 30}}}
+		rt.finish(a, now)
+		if i == 4 {
+			st := rt.load(a.key)
+			if !st.Risk || st.ProbeAfter != now.Unix()+900 {
+				t.Fatal(st)
+			}
+		}
+	}
+}
+func TestSourceLockAndLateReport(t *testing.T) {
+	_, rt := routingTest(t)
+	at := time.Now()
+	m := mediaContext{identity{Node: 1, Device: "d", Item: "episode"}, "high"}
+	pick := func(source string, sec int) *attempt {
+		a, _ := rt.pick(m, source, smart, testScores.rules(m.Band), at.Add(time.Duration(sec)*time.Second))
+		return a
+	}
+	first := pick("A", 0)
+	first.q.failed = true
+	pick("B", 1)
+	if first != pick("A", 2) || len(rt.active) != 2 {
+		t.Fatal("lost first lock")
+	}
+	rt.report(m.identity, observation{kind: "progress"}, at.Add(22*time.Second))
+	if a := pick("A", 23); a.Route != "vps" {
+		t.Fatal(a)
+	}
+}
+func TestSparseHealthyProgress(t *testing.T) {
+	var q quality
+	at := time.Now()
+	q.update(observation{kind: "start", valid: true, rate: 1}, at)
+	for _, n := range []int{40, 50, 60} {
+		q.update(observation{kind: "progress", valid: true, rate: 1, position: float64(n)}, at.Add(time.Duration(n)*time.Second))
+	}
+	if got := q.assess(testScores.rules("low")); got.Status != "healthy" || got.Startup != 0 {
+		t.Fatal(got)
 	}
 }

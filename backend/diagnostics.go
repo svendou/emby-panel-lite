@@ -350,12 +350,10 @@ func (s *observedSession) progress(e observation, now time.Time) {
 		s.recent = [12]rangeSample{}
 		return
 	}
-	elapsed := now.Sub(s.baseline).Seconds()
-	advance := e.position - s.position
-	expected := elapsed * e.rate
+	elapsed, advance, expected, gap := e.movement(now, s.baseline, s.position, s.rate)
 	// Do not score discontinuities, explicit seeks, rate changes, long gaps
 	// or short bursts of updates as playback stalls.
-	if s.baseline.IsZero() || elapsed > 90 || e.rate != s.rate || advance < 0 || advance > expected+math.Max(2, expected*.2) {
+	if gap || advance < 0 || advance > expected+math.Max(2, expected*.2) {
 		s.slow = 0
 		s.recent = [12]rangeSample{}
 	} else if elapsed < 3 {

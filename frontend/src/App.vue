@@ -22,15 +22,7 @@ const username = ref('')
 const message = ref('')
 const notice = ref('')
 const working = ref(false)
-const refreshing = ref(false)
-const error = ref('')
-const nodes = ref([])
-const traffic = ref({})
-const settings = ref({})
-const health = ref({})
-const host = ref('')
 const hostLocked = ref(false)
-const last = ref('')
 const modal = ref(null)
 const passwordDialog = ref(null)
 const showPasswordReminder = ref(false)
@@ -44,6 +36,8 @@ function accountError(text){
   if(passwordDialog.value?.open)passwordError.value=text
   else flash(text)
 }
+const api=useApi({needCode,reset,message})
+const {schedule,refresh,cancelRefresh,resetAttempts,nodes,refreshing,traffic,settings,health,host,last,error}=useDashboard({api,auth,view,working,flash})
 const insecure = !window.isSecureContext
 const enabled = computed(() => nodes.value.filter(n=>n.enabled))
 const online = computed(() => enabled.value.filter(n=>n.status==='online').length)
@@ -83,8 +77,6 @@ function reset() {
   view.value='overview'
   error.value=notice.value=''
 }
-const api=useApi({needCode,reset,message})
-const {schedule,refresh,cancelRefresh,resetAttempts}=useDashboard({api,auth,view,nodes,working,refreshing,traffic,settings,health,host,last,error,flash})
 async function enter(user) {
   needCode.value=false
   login.value.code=''

@@ -32,6 +32,14 @@ func (s thresholds) rules(band string) bandRules {
 	}
 }
 
+func (e observation) movement(now, base time.Time, position, rate float64) (elapsed, advance, expected float64, gap bool) {
+	elapsed = now.Sub(base).Seconds()
+	advance = e.position - position
+	expected = elapsed * e.rate
+	gap = base.IsZero() || elapsed > 90 || rate != e.rate
+	return
+}
+
 type interval struct{ advance, expected float64 }
 type quality struct {
 	first, base, started, seekAt                              time.Time
@@ -64,10 +72,11 @@ func (q *quality) update(e observation, t time.Time) {
 		return
 	}
 
-	dt := t.Sub(q.base).Seconds()
-	delta := e.position - q.position
-	expected := dt * e.rate
-	gap := q.base.IsZero() || dt > 90 || q.rate != e.rate
+	dt, delta, expected, gap := e.movement(t, q.base, q.position, q.rate)
+	// A sparse report with matching progress is not a startup/seek delay.
+	if dt > 10 && !gap && delta >= expected*.9 {
+		q.first, q.seekAt = time.Time{}, time.Time{}
+	}
 	if gap && !q.base.IsZero() {
 		q.first, q.seekAt = time.Time{}, time.Time{}
 		q.recovered = 0

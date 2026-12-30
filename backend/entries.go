@@ -164,20 +164,22 @@ func (s *Server) showCredentials(w http.ResponseWriter, r *http.Request, id int6
 	http.Error(w, "无法解密，请检查原密钥或重新填写账号密码", 500)
 }
 
+type nodeInput struct {
+	Name          string
+	TargetURL     string
+	PublicPort    int
+	Ingress       string
+	Enabled       bool
+	Credentials   *credentials
+	Strategy      strategy
+	Thresholds    *thresholds
+	FullProxy     *bool
+	UseNodeDomain *bool
+	DomainLabel   string
+}
+
 func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
-	var in struct {
-		Name          string
-		TargetURL     string
-		PublicPort    int
-		Ingress       string
-		Enabled       bool
-		Credentials   *credentials
-		Strategy      strategy
-		Thresholds    *thresholds
-		FullProxy     *bool
-		UseNodeDomain *bool
-		DomainLabel   string
-	}
+	var in nodeInput
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&in) != nil {
 		http.Error(w, "节点格式有误", 400)
 		return
@@ -235,26 +237,16 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		http.Error(w, "此模式需要独立子域名", 409)
 		return
 	}
-	var listener net.Listener
-	if in.Ingress == "port" {
-		changed := old.Ingress != "port" || old.PublicPort != in.PublicPort
-		if changed {
-			var code int
-			listener, code, err = s.reservePort(id, in.PublicPort)
-			if err != nil {
-				jsonErr(w, code, err)
-				return
-			}
-			defer func() {
-				if listener != nil {
-					listener.Close()
-				}
-			}()
-		}
-	} else {
-		in.PublicPort, _ = strconv.Atoi(s.proxyPort())
+	listener, code, err := s.preparePort(&in, old)
+	if err != nil {
+		jsonErr(w, code, err)
+		return
 	}
-
+	defer func() {
+		if listener != nil {
+			listener.Close()
+		}
+	}()
 	slug := old.ShortID
 	if id == 0 {
 		slug = "n" + strings.ToLower(rand.Text()[:7])
@@ -311,27 +303,9 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		http.Error(w, "无法保存节点入口", 409)
 		return
 	}
-	// Omitted keeps the old secret. An explicitly empty pair clears it.
-	if c := in.Credentials; c != nil {
-		var blob []byte
-		if c.Username != "" || c.Password != "" {
-			var count int
-			if err = tx.QueryRow("SELECT COUNT(*) FROM node_entries WHERE secret IS NOT NULL").Scan(&count); err != nil {
-				http.Error(w, "无法读取密钥状态", 500)
-				return
-			}
-			aead, err := s.vault(count == 0)
-			if err != nil {
-				http.Error(w, "无法打开凭据密钥，请检查数据目录", 500)
-				return
-			}
-			plain, _ := json.Marshal(c)
-			blob = aead.Seal(nil, nil, plain, []byte(slug))
-		}
-		if _, err = tx.Exec("UPDATE node_entries SET secret=? WHERE node_id=?", blob, id); err != nil {
-			http.Error(w, "保存凭据失败", 500)
-			return
-		}
+	if err = s.saveCredentials(tx, id, slug, in.Credentials); err != nil {
+		jsonErr(w, 500, err)
+		return
 	}
 	n, err := scanNode(tx.QueryRow(nodeQuery+" WHERE id=?", id))
 	if err != nil || tx.Commit() != nil {
@@ -380,4 +354,36 @@ func (s *Server) reservePort(id int64, port int) (net.Listener, int, error) {
 		return nil, 409, fmt.Errorf("端口 %d 已被系统占用或无法监听", port)
 	}
 	return ln, 0, nil
+}
+
+func (s *Server) saveCredentials(tx *sql.Tx, id int64, slug string, c *credentials) error {
+	// Omitted keeps the old secret. An explicitly empty pair clears it.
+	if c != nil {
+		var blob []byte
+		if c.Username != "" || c.Password != "" {
+			var count int
+			if err := tx.QueryRow("SELECT COUNT(*) FROM node_entries WHERE secret IS NOT NULL").Scan(&count); err != nil {
+				return errors.New("无法读取密钥状态")
+			}
+			aead, err := s.vault(count == 0)
+			if err != nil {
+				return errors.New("无法打开凭据密钥，请检查数据目录")
+			}
+			plain, _ := json.Marshal(c)
+			blob = aead.Seal(nil, nil, plain, []byte(slug))
+		}
+		if _, err := tx.Exec("UPDATE node_entries SET secret=? WHERE node_id=?", blob, id); err != nil {
+			return errors.New("保存凭据失败")
+		}
+	}
+	return nil
+}
+
+func (s *Server) preparePort(in *nodeInput, old Node) (net.Listener, int, error) {
+	if in.Ingress != "port" {
+		in.PublicPort, _ = strconv.Atoi(s.proxyPort())
+	} else if old.Ingress != "port" || old.PublicPort != in.PublicPort {
+		return s.reservePort(old.ID, in.PublicPort)
+	}
+	return nil, 0, nil
 }

@@ -72,18 +72,19 @@ func compactTraffic(db *sql.DB, pressure bool) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	cutoff := "datetime('now','-90 days')"
+	days := -90
 	if pressure {
-		cutoff = "datetime('now','+1 day')"
+		days = 1
 	}
-	batch := "SELECT id FROM traffic_events WHERE created_at < " + cutoff + " ORDER BY created_at,id LIMIT 1000"
+	bound := time.Now().UTC().AddDate(0, 0, days).Format("2006-01-02 15:04:05")
+	batch := "SELECT id FROM traffic_events WHERE created_at < ? ORDER BY created_at,id LIMIT 1000"
 	_, err = tx.Exec(`INSERT INTO traffic_daily SELECT node_id,date(created_at),SUM(bytes),COUNT(*) FROM traffic_events
- WHERE id IN (` + batch + `) GROUP BY node_id,date(created_at)
- ON CONFLICT(node_id,day) DO UPDATE SET bytes=bytes+excluded.bytes,requests=requests+excluded.requests`)
+ WHERE id IN (`+batch+`) GROUP BY node_id,date(created_at)
+ ON CONFLICT(node_id,day) DO UPDATE SET bytes=bytes+excluded.bytes,requests=requests+excluded.requests`, bound)
 	if err != nil {
 		return 0, err
 	}
-	res, err := tx.Exec("DELETE FROM traffic_events WHERE id IN (" + batch + ")")
+	res, err := tx.Exec("DELETE FROM traffic_events WHERE id IN ("+batch+")", bound)
 	if err != nil {
 		return 0, err
 	}
@@ -123,9 +124,9 @@ func (rt *router) clean(ctx context.Context) error {
 		}
 	}
 	for _, q := range []string{
-		"DELETE FROM traffic_daily WHERE day<date('now','-180 days')",
+		"DELETE FROM traffic_daily WHERE day<date('now','-179 days')",
 		"DELETE FROM playback_attempts WHERE at<unixepoch('now','-30 days')",
-		"DELETE FROM route_days WHERE day<unixepoch('now','-180 days')/86400",
+		"DELETE FROM route_days WHERE day<(unixepoch('now')+28800)/86400-179",
 		"DELETE FROM route_state WHERE updated<unixepoch('now','-180 days')",
 	} {
 		parts, cond, _ := strings.Cut(q, " WHERE ")

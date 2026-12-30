@@ -131,7 +131,7 @@ func (a *attempt) current() summary {
 	}
 	return v
 }
-func (rt *router) find(id identity, now time.Time) *attempt {
+func (rt *router) find(id identity, source string, now time.Time) *attempt {
 	var match *attempt
 	for _, a := range rt.active {
 		if a.Node != id.Node || id.Device != "" && a.Device != "" && id.Device != a.Device || id.Item != "" && a.id.Item != "" && id.Item != a.id.Item {
@@ -143,7 +143,10 @@ func (rt *router) find(id identity, now time.Time) *attempt {
 			}
 			continue
 		}
-		if id.Device != "" && id.Item != "" && a.Device == id.Device && a.id.Item == id.Item && now.Sub(a.last) <= 30*time.Second {
+		if !now.Before(a.locked) || source != "" && a.Source != "" && source != a.Source || id.Variant != "" && a.id.Variant != "" && id.Variant != a.id.Variant {
+			continue
+		}
+		if id.Device != "" && id.Item != "" && a.Device == id.Device && a.id.Item == id.Item {
 			if match != nil {
 				return nil
 			}
@@ -200,7 +203,7 @@ func (rt *router) report(id identity, e observation, t time.Time) {
 	if e.kind == "start" {
 		rt.closeIdle(id, t)
 	}
-	a := rt.find(id, t)
+	a := rt.find(id, "", t)
 	if a == nil {
 		if e.kind != "start" || id.Session == "" && (id.Device == "" || id.Item == "") {
 			return
@@ -225,10 +228,11 @@ func (rt *router) report(id identity, e observation, t time.Time) {
 }
 
 type policyState struct {
-	ProbeAfter, LastBad, LastGood, Recovered, BothUntil int64
-	Failures, Backoff, Total, Days                      int
-	Risk                                                bool
-	Decayed, Weight                                     float64
+	ProbeAfter, LastBad, LastGood, BothUntil int64
+	Recovered                                [12]bool
+	Failures, Backoff, Total, Days           int
+	Risk                                     bool
+	Decayed, Weight                          float64
 }
 
 func (rt *router) load(k string) policyState {
@@ -240,7 +244,12 @@ func (rt *router) load(k string) policyState {
 	return st
 }
 func (rt *router) stateKey(a *attempt) string {
-	return rt.hash(fmt.Sprint(a.Node), a.Source, a.Device, a.Band, fmt.Sprint(a.Slot))
+	return rt.hash(fmt.Sprint(a.Node), a.Source, a.Device, a.Band)
+}
+
+// Transient outages cross clock boundaries. Long-term risk stays per slot.
+func (a *attempt) historyKey() string {
+	return fmt.Sprintf("%s/%d", a.key, a.Slot)
 }
 func (rt *router) pick(m mediaContext, source string, mode strategy, rules bandRules, t time.Time) (*attempt, bool) {
 	rt.mu.Lock()
@@ -249,7 +258,7 @@ func (rt *router) pick(m mediaContext, source string, mode strategy, rules bandR
 		return nil, false
 	}
 	rt.closeIdle(m.identity, t)
-	a := rt.find(m.identity, t)
+	a := rt.find(m.identity, source, t)
 	// A new play session supersedes the old attempt even when Stop was lost.
 	if (a == nil || a.Route == "") && m.Device != "" && m.Item != "" && m.Session != "" {
 		for _, prev := range rt.active {
@@ -260,14 +269,8 @@ func (rt *router) pick(m mediaContext, source string, mode strategy, rules bandR
 		}
 	}
 	if a != nil && a.Route != "" {
-		sameSession := m.Session != "" && a.id.Session == m.Session
-		sameVariant := m.Variant == "" || a.id.Variant == "" || m.Variant == a.id.Variant
-		if sameSession || t.Before(a.locked) && sameVariant && a.Source == source {
-			rt.touch(a, m.identity, t)
-			return a, a.Route == "vps"
-		}
-		rt.finish(a, a.last)
-		a = nil
+		rt.touch(a, m.identity, t)
+		return a, a.Route == "vps"
 	}
 	if a == nil {
 		a = rt.open(m, t)
@@ -290,11 +293,17 @@ func (rt *router) pick(m mediaContext, source string, mode strategy, rules bandR
 	}
 	a.key = rt.stateKey(a)
 	st := rt.load(a.key)
-	if err := st.refresh(rt.db, a.key, localDay(t)); err != nil {
+	if err := st.refresh(rt.db, a.historyKey(), localDay(t)); err != nil {
 		rt.writeError.Store(true)
 		st = policyState{}
 	}
-	if !st.Risk && st.ProbeAfter > 0 && t.Unix()-st.LastBad > 7200 && t.Unix() >= st.ProbeAfter {
+	if st.Recovered[a.Slot/2] {
+		st.Risk = false
+	}
+	if st.Risk && st.ProbeAfter == 0 {
+		st.ProbeAfter = t.Unix()
+	}
+	if !st.Risk && st.ProbeAfter > 0 && t.Unix()-st.ProbeAfter > 7200 {
 		st.ProbeAfter = 0
 	}
 	a.Total, a.Days, a.ProbeAfter, a.Risk = st.Total, st.Days, st.ProbeAfter, st.Risk

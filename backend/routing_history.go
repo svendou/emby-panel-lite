@@ -38,9 +38,6 @@ func (st *policyState) refresh(db dayReader, key string, day int64) error {
 		return err
 	}
 	st.Risk = st.Total >= 5 && st.Days >= 2 && badDays >= 2 && st.Decayed > .15*st.Weight
-	if st.Recovered > st.LastBad {
-		st.Risk = false
-	}
 	return nil
 }
 func (s *policyState) update(a *attempt, v summary, bad bool, t time.Time) {
@@ -62,6 +59,7 @@ func (s *policyState) update(a *attempt, v summary, bad bool, t time.Time) {
 		if now-s.LastBad > 600 {
 			s.Failures = 0
 		}
+		s.Recovered[a.Slot/2] = false
 		s.LastBad = now
 		s.Failures++
 		if a.probe || s.Failures >= 2 || s.Risk {
@@ -74,7 +72,7 @@ func (s *policyState) update(a *attempt, v summary, bad bool, t time.Time) {
 		// Inconclusive probes neither count as failures nor consume the next play.
 		s.ProbeAfter = now + 900
 	} else if v.Status == "healthy" {
-		s.Recovered = now
+		s.Recovered[a.Slot/2] = true
 		s.BothUntil = 0
 		s.Failures = 0
 		s.Backoff = 0
@@ -97,15 +95,18 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil
 	}
+	day := localDay(time.Unix(a.At, 0))
 	if a.Route == "direct" && (bad || v.Status == "healthy" || v.Status == "observe") {
-		day := localDay(time.Unix(a.At, 0))
-		_, err = tx.Exec(`INSERT INTO route_days VALUES(?,?,?,?,1,?) ON CONFLICT(k,day) DO UPDATE SET total=total+1,failed=failed+excluded.failed`, a.key, day, a.Node, a.Device, bad)
+		_, err = tx.Exec(`INSERT INTO route_days VALUES(?,?,?,?,1,?) ON CONFLICT(k,day) DO UPDATE SET total=total+1,failed=failed+excluded.failed`, a.historyKey(), day, a.Node, a.Device, bad)
 		if err != nil {
 			return err
 		}
-		if err = st.refresh(tx, a.key, day); err != nil {
-			return err
-		}
+	}
+	if err = st.refresh(tx, a.historyKey(), day); err != nil {
+		return err
+	}
+	if st.Recovered[a.Slot/2] && !(a.Route == "direct" && bad) {
+		st.Risk = false
 	}
 	st.update(a, v, bad, t)
 	if st.Risk && st.ProbeAfter == 0 {

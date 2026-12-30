@@ -1,4 +1,14 @@
-export function useDashboard({api,auth,view,nodes,working,refreshing,traffic,settings,health,host,last,error,flash}) {
+import {ref} from 'vue'
+
+export function useDashboard({api,auth,view,working,flash}) {
+  const nodes = ref([])
+  const refreshing = ref(false)
+  const traffic = ref({})
+  const settings = ref({})
+  const health = ref({})
+  const host = ref('')
+  const last = ref('')
+  const error = ref('')
   let pollTimer, generation=0, attempts=0
   function resetAttempts(){attempts=0}
   function cancelRefresh(){
@@ -41,5 +51,5 @@ export function useDashboard({api,auth,view,nodes,working,refreshing,traffic,set
       if(token===generation){ refreshing.value=false; schedule() }
     }
   }
-  return {schedule,refresh,cancelRefresh,resetAttempts}
+  return {schedule,refresh,cancelRefresh,resetAttempts,nodes,refreshing,traffic,settings,health,host,last,error}
 }

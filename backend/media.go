@@ -328,6 +328,8 @@ func (p *playback) RoundTrip(req *http.Request) (*http.Response, error) {
 	req.Trailer = nil
 	req.Header.Del("Upgrade")
 	req.Header.Del("Connection")
+	hasRange, span := byteSpan(req.Header.Get("Range"), "")
+	probeOnly := req.Method == http.MethodHead || hasRange && span == 0
 	seen := make(map[string]bool)
 	for hop := 0; hop <= maxRedirects; hop++ {
 		if seen[req.URL.String()] {
@@ -336,7 +338,7 @@ func (p *playback) RoundTrip(req *http.Request) (*http.Response, error) {
 		seen[req.URL.String()] = true
 		rt := http.DefaultTransport
 		if !p.same(req.URL) {
-			if p.routing != nil && p.routing.redirect(req.URL, req.Method == http.MethodHead) {
+			if p.routing != nil && p.routing.redirect(req.URL, probeOnly) {
 				h := make(http.Header)
 				h.Set("Location", req.URL.String())
 				h.Set("Cache-Control", "no-store, no-cache, must-revalidate")
