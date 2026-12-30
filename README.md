@@ -108,3 +108,50 @@ echo "$GITHUB_TOKEN" | docker login ghcr.io -u svendou --password-stdin
 ```
 
 之后更新只需要执行 `docker compose pull && docker compose up -d`。Docker 会复用没有变化的层。
+
+### 可直接使用的 docker-compose.yml 模板
+
+把下面内容保存为 `docker-compose.yml`。首次创建数据目录时，需要让容器用户 `100:101` 拥有写权限：
+
+```yaml
+services:
+  relay-desk:
+    image: ghcr.io/svendou/emby-panel-lite:latest
+    container_name: relay-desk
+    restart: unless-stopped
+    environment:
+      DATA_DIR: /data
+      LISTEN_ADDR: 0.0.0.0:8788
+      PROXY_ADDR: 0.0.0.0:58443
+      PUBLIC_BASE_URL: http://你的服务器IP:58443
+    ports:
+      - "127.0.0.1:8788:8788"
+      - "58443:58443"
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8788/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+```
+
+启动命令：
+
+```bash
+mkdir -p data
+sudo chown -R 100:101 data
+docker compose pull
+docker compose up -d
+docker compose ps
+```
+
+以后更新只需要：
+
+```bash
+docker compose pull
+docker compose up -d --remove-orphans
+```
+
+如果需要从源码本地构建，把 `image:` 换成 `build: .`，然后执行 `docker compose up -d --build`。
