@@ -1,0 +1,198 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"log"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type storageHealth struct {
+	traffic      sync.Mutex
+	trafficError atomic.Bool
+	Next         atomic.Int64
+	Last         atomic.Int64
+	Failed       atomic.Bool
+}
+
+func migrateRouting(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for name, definition := range map[string]string{"policy": "TEXT NOT NULL DEFAULT ''", "threshold": "INTEGER NOT NULL DEFAULT 85"} {
+		var present bool
+		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('node_entries') WHERE name=?)", name).Scan(&present); err != nil {
+			return err
+		}
+		if !present {
+			if _, err = tx.Exec("ALTER TABLE node_entries ADD COLUMN " + name + " " + definition); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = tx.Exec(`
+ CREATE TABLE IF NOT EXISTS traffic_daily(node_id INTEGER,day TEXT,bytes INTEGER,requests INTEGER,PRIMARY KEY(node_id,day));
+ CREATE INDEX IF NOT EXISTS traffic_by_day ON traffic_daily(day);
+ CREATE TABLE IF NOT EXISTS traffic_size(id INTEGER PRIMARY KEY,n INTEGER);
+ INSERT OR REPLACE INTO traffic_size SELECT 1,count(*) FROM traffic_events;
+ CREATE TRIGGER IF NOT EXISTS traffic_limit BEFORE INSERT ON traffic_events WHEN (SELECT n FROM traffic_size WHERE id=1)>=200000
+ BEGIN
+ INSERT INTO traffic_daily VALUES(new.node_id,date(new.created_at),new.bytes,1)
+ ON CONFLICT(node_id,day) DO UPDATE SET bytes=bytes+excluded.bytes,requests=requests+1;
+ SELECT RAISE(IGNORE);
+ END;
+ CREATE TRIGGER IF NOT EXISTS traffic_add AFTER INSERT ON traffic_events BEGIN UPDATE traffic_size SET n=n+1 WHERE id=1; END;
+ CREATE TRIGGER IF NOT EXISTS traffic_sub AFTER DELETE ON traffic_events BEGIN UPDATE traffic_size SET n=n-1 WHERE id=1; END;
+ CREATE TABLE IF NOT EXISTS playback_attempts(id INTEGER PRIMARY KEY,node INTEGER,device TEXT,at INTEGER,summary TEXT);
+ CREATE INDEX IF NOT EXISTS attempt_time ON playback_attempts(at);
+ CREATE INDEX IF NOT EXISTS attempt_node ON playback_attempts(node,device);
+ CREATE TABLE IF NOT EXISTS route_state(k TEXT PRIMARY KEY,node INTEGER,device TEXT,updated INTEGER,state TEXT);
+ CREATE INDEX IF NOT EXISTS state_time ON route_state(updated);
+ CREATE INDEX IF NOT EXISTS state_node ON route_state(node,device);
+ CREATE TABLE IF NOT EXISTS route_days(k TEXT,day INTEGER,node INTEGER,device TEXT,total INTEGER,failed INTEGER,PRIMARY KEY(k,day));
+ CREATE INDEX IF NOT EXISTS day_time ON route_days(day);
+ CREATE INDEX IF NOT EXISTS day_node ON route_days(node,device);
+ CREATE TRIGGER IF NOT EXISTS cleanup_node AFTER DELETE ON nodes BEGIN
+ DELETE FROM traffic_daily WHERE node_id=old.id;
+ DELETE FROM traffic_events WHERE node_id=old.id;
+ DELETE FROM playback_attempts WHERE node=old.id;
+ DELETE FROM route_state WHERE node=old.id;
+ DELETE FROM route_days WHERE node=old.id;
+ END;
+ CREATE TRIGGER IF NOT EXISTS reset_source AFTER UPDATE OF target_url ON nodes WHEN old.target_url<>new.target_url BEGIN
+ DELETE FROM playback_attempts WHERE node=old.id;
+ DELETE FROM route_state WHERE node=old.id;
+ DELETE FROM route_days WHERE node=old.id;
+ END;`)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// A single writer transaction moves exactly one indexed prefix, including ties.
+func compactTraffic(db *sql.DB, pressure bool) (int64, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	cutoff := "datetime('now','-90 days')"
+	if pressure {
+		cutoff = "datetime('now','+1 day')"
+	}
+	batch := "SELECT id FROM traffic_events WHERE created_at < " + cutoff + " ORDER BY created_at,id LIMIT 1000"
+	_, err = tx.Exec(`INSERT INTO traffic_daily SELECT node_id,date(created_at),SUM(bytes),COUNT(*) FROM traffic_events
+ WHERE id IN (` + batch + `) GROUP BY node_id,date(created_at)
+ ON CONFLICT(node_id,day) DO UPDATE SET bytes=bytes+excluded.bytes,requests=requests+excluded.requests`)
+	if err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec("DELETE FROM traffic_events WHERE id IN (" + batch + ")")
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
+}
+func databaseSize(db *sql.DB) (size, used int64, err error) {
+	err = db.QueryRow("SELECT page_size*page_count,page_size*(page_count-freelist_count) FROM pragma_page_size,pragma_page_count,pragma_freelist_count").Scan(&size, &used)
+	return
+}
+func (rt *router) clean(ctx context.Context) error {
+	_, used, err := databaseSize(rt.db)
+	if err != nil {
+		return err
+	}
+	for {
+		var n int
+		if err = rt.db.QueryRow("SELECT n FROM traffic_size WHERE id=1").Scan(&n); err != nil {
+			return err
+		}
+		rt.health.traffic.Lock()
+		moved, err := compactTraffic(rt.db, n > 180000 || used >= 256<<20 && n > 10000)
+		rt.health.traffic.Unlock()
+		if err != nil {
+			return err
+		}
+		if moved < 1000 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	for _, q := range []string{
+		"DELETE FROM traffic_daily WHERE day<date('now','-180 days')",
+		"DELETE FROM playback_attempts WHERE at<unixepoch('now','-30 days')",
+		"DELETE FROM route_days WHERE day<unixepoch('now','-180 days')/86400",
+		"DELETE FROM route_state WHERE updated<unixepoch('now','-180 days')",
+	} {
+		parts, cond, _ := strings.Cut(q, " WHERE ")
+		table := strings.TrimPrefix(parts, "DELETE FROM ")
+		for {
+			res, err := rt.db.ExecContext(ctx, parts+" WHERE rowid IN (SELECT rowid FROM "+table+" WHERE "+cond+" LIMIT 1000)")
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n < 1000 {
+				break
+			}
+		}
+	}
+	if _, err = rt.db.Exec("PRAGMA wal_checkpoint(PASSIVE)"); err != nil {
+		return err
+	}
+	rt.health.Last.Store(time.Now().Unix())
+	return nil
+}
+func nextClean(t time.Time) time.Time {
+	t = t.In(viewZone)
+	next := time.Date(t.Year(), t.Month(), t.Day(), 3, 0, 0, 0, viewZone)
+	if !next.After(t) {
+		next = next.AddDate(0, 0, 1)
+	}
+	return next
+}
+func (rt *router) run(ctx context.Context) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	var due time.Time
+	for {
+		now := time.Now()
+		if !now.Before(due) {
+			err := rt.clean(ctx)
+			rt.health.Failed.Store(err != nil)
+			due = nextClean(time.Now())
+			if err != nil {
+				log.Print("SQLite maintenance failed, retrying in 15 minutes")
+				due = now.Add(15 * time.Minute)
+			}
+		}
+		rt.health.Next.Store(due.Unix())
+		select {
+		case <-ctx.Done():
+			return
+		case t := <-ticker.C:
+			rt.expire(t)
+			if t.Minute()%10 == 0 && t.Second() < 15 && !rt.health.Failed.Load() {
+				var n int
+				err := rt.db.QueryRow("SELECT n FROM traffic_size WHERE id=1").Scan(&n)
+				_, used, e := databaseSize(rt.db)
+				if err == nil && e == nil && (n >= 195000 || used >= 256<<20) {
+					due = t
+				}
+			}
+		}
+	}
+}

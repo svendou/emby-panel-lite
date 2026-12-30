@@ -18,12 +18,12 @@ import (
 	"strings"
 )
 
-const nodeQuery = `SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at,short_id,secret IS NOT NULL,full_proxy,media_bytes,coalesce(node_domain,'')
+const nodeQuery = `SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at,short_id,secret IS NOT NULL,full_proxy,media_bytes,coalesce(node_domain,''),CASE WHEN policy<>'' THEN policy WHEN full_proxy THEN 'vps' ELSE 'direct' END,threshold
 FROM nodes JOIN node_entries ON node_id=id`
 
 func scanNode(row interface{ Scan(...any) error }) (Node, error) {
 	var n Node
-	err := row.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &n.Enabled, &n.Updated, &n.ShortID, &n.HasCredentials, &n.FullProxy, &n.MediaBytes, &n.NodeDomain)
+	err := row.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &n.Enabled, &n.Updated, &n.ShortID, &n.HasCredentials, &n.FullProxy, &n.MediaBytes, &n.NodeDomain, &n.Strategy, &n.Threshold)
 	return n, err
 }
 
@@ -110,21 +110,7 @@ func addEntry(tx *sql.Tx, id int64) error {
 			return nil
 		}
 	}
-	return errors.New("无法分配短地址")
-}
-
-func (s *Server) shortProxy(w http.ResponseWriter, r *http.Request) {
-	s.proxyShortEntry(w, r, strings.TrimPrefix(r.URL.Path, "/"), "/")
-}
-
-func (s *Server) proxyShortEntry(w http.ResponseWriter, r *http.Request, raw, prefix string) {
-	slug, rest, _ := strings.Cut(raw, "/")
-	var id int64
-	if len(slug) != 8 || s.db.QueryRow("SELECT node_id FROM node_entries WHERE short_id=?", slug).Scan(&id) != nil {
-		http.NotFound(w, r)
-		return
-	}
-	s.proxyForNode(w, r, id, rest, prefix+slug)
+	return errors.New("无法生成节点标识")
 }
 
 type credentials struct {
@@ -195,6 +181,8 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		Ingress       string
 		Enabled       bool
 		Credentials   *credentials
+		Strategy      string
+		Threshold     int
 		FullProxy     *bool
 		UseNodeDomain *bool
 		DomainLabel   string
@@ -227,6 +215,33 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 			return
 		}
 		in.Enabled = old.Enabled
+	}
+	if in.Strategy == "" {
+		in.Strategy = old.Strategy
+		if in.FullProxy != nil || old.ID == 0 {
+			in.Strategy = "vps"
+			if in.FullProxy != nil && !*in.FullProxy {
+				in.Strategy = "direct"
+			}
+		}
+	}
+	if in.Threshold == 0 {
+		in.Threshold = old.Threshold
+		if in.Threshold == 0 {
+			in.Threshold = 85
+		}
+	}
+	if (in.Strategy != "vps" && in.Strategy != "direct" && in.Strategy != "suggest" && in.Strategy != "smart") || (in.Threshold != 75 && in.Threshold != 85 && in.Threshold != 92) {
+		http.Error(w, "无效的分流配置", 400)
+		return
+	}
+	if in.Ingress == "root" && (in.UseNodeDomain == nil || !*in.UseNodeDomain || !s.domain()) {
+		http.Error(w, "请配置独立子域名或独立端口", 409)
+		return
+	}
+	if in.Ingress == "port" && (s.localOnly() || in.UseNodeDomain != nil && *in.UseNodeDomain) {
+		http.Error(w, "此模式需要独立子域名", 409)
+		return
 	}
 	var listener net.Listener
 	if in.Ingress == "port" {
@@ -303,11 +318,11 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		http.Error(w, "保存失败，请检查端口是否冲突", 409)
 		return
 	}
-	full := old.ID == 0 || old.FullProxy
-	if in.FullProxy != nil {
-		full = *in.FullProxy
+	policy := in.Strategy
+	if policy == "direct" || policy == "vps" {
+		policy = ""
 	}
-	if _, err = tx.Exec("UPDATE node_entries SET full_proxy=?,node_domain=? WHERE node_id=?", full, host, id); err != nil {
+	if _, err = tx.Exec("UPDATE node_entries SET full_proxy=?,node_domain=?,policy=?,threshold=? WHERE node_id=?", in.Strategy == "vps", host, policy, in.Threshold, id); err != nil {
 		http.Error(w, "无法保存节点入口", 409)
 		return
 	}
@@ -339,6 +354,9 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	undo = nil
+	if s.smart != nil && old.ID != 0 && (old.TargetURL != n.TargetURL || old.Strategy != n.Strategy || old.Threshold != n.Threshold) {
+		s.smart.drop(id, "")
+	}
 	if listener != nil && n.Enabled {
 		s.startPort(listener, n.PublicPort, id)
 		listener = nil
@@ -354,7 +372,7 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 func (s *Server) reservePort(id int64, port int) (net.Listener, int, error) {
 	p := strconv.Itoa(port)
 	if port < 1 || port > 65535 || p == panelPort() || p == os.Getenv("PANEL_PORT") || p == s.proxyPort() {
-		return nil, 400, errors.New("请使用 1 到 65535 之间的端口，避开面板和公共代理端口")
+		return nil, 400, errors.New("请使用 1 到 65535 之间的端口，避开面板和网关端口")
 	}
 	var name string
 	err := s.db.QueryRow("SELECT name FROM nodes WHERE ingress='port' AND public_port=? AND id<>? LIMIT 1", port, id).Scan(&name)

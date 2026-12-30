@@ -86,7 +86,11 @@ func accessSummary(dir string, compact bool) (string, error) {
 		if !n.Enabled {
 			name += "（已暂停）"
 		}
-		fmt.Fprintf(&b, "  %s  %s\n", name, terminalText(s.nodeShape(n).PublicURL))
+		addr := s.nodeShape(n).PublicURL
+		if addr == "" {
+			addr = "待配置入口"
+		}
+		fmt.Fprintf(&b, "  %s  %s\n", name, terminalText(addr))
 	}
 	return b.String(), nil
 }

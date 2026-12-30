@@ -69,7 +69,7 @@ func TestAccess(t *testing.T) {
 	}
 	for _, mode := range []string{"root", "port", "path"} {
 		n := s.nodeShape(Node{ShortID: "nabcdefg", Ingress: mode, PublicPort: 58100})
-		if n.PublicURL != "https://media.example.test:8443/nabcdefg" || n.Ingress == "path" {
+		if n.PublicURL != "" || n.Ingress == "path" {
 			t.Fatal(n)
 		}
 	}

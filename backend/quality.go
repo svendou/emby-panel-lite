@@ -1,0 +1,162 @@
+package main
+
+import (
+	"math"
+	"time"
+)
+
+type interval struct{ advance, expected float64 }
+type quality struct {
+	first, base, started, seekAt                              time.Time
+	position, rate, startup, seek, advance, expected, seconds float64
+	window                                                    [5]interval
+	samples, slow, recovered                                  int
+	stalled, positive, paused, failed                         bool
+}
+
+func (q *quality) update(e observation, t time.Time) {
+	if e.kind == "start" {
+		if !q.started.IsZero() {
+			return
+		}
+		q.started = t
+		if q.first.IsZero() {
+			q.first = t
+		}
+	}
+	if q.started.IsZero() {
+		return
+	}
+	if e.paused || !e.valid || e.skip && !e.seek {
+		q.base = time.Time{}
+		q.seekAt = time.Time{}
+		q.slow = 0
+		q.paused = e.paused
+		if e.paused || e.skip {
+			q.first = time.Time{}
+		}
+		return
+	}
+	q.paused = false
+	dt := t.Sub(q.base).Seconds()
+	delta := e.position - q.position
+	expected := dt * e.rate
+	gap := q.base.IsZero() || dt > 90 || q.rate != e.rate
+	if !gap && dt < 3 && !e.seek {
+		return
+	}
+	q.position, q.rate, q.base = e.position, e.rate, t
+	if e.seek || !gap && (delta < -2 || delta > expected+math.Max(3, expected*.35)) {
+		q.seekAt = t
+		q.first = time.Time{}
+		q.slow = 0
+		return
+	}
+	if gap || delta < 0 {
+		q.slow = 0
+		return
+	}
+	if !q.seekAt.IsZero() {
+		if delta > 0 {
+			q.seek = math.Max(q.seek, t.Sub(q.seekAt).Seconds())
+			q.seekAt = time.Time{}
+		}
+		return
+	}
+	if delta > 0 && !q.positive {
+		q.positive = true
+		if !q.first.IsZero() {
+			q.startup = t.Sub(q.first).Seconds()
+		}
+	}
+	q.window[q.samples%len(q.window)] = interval{delta, expected}
+	q.advance += delta
+	q.expected += expected
+	q.samples++
+	q.seconds += dt
+	if delta < expected*.7 {
+		q.slow++
+		q.recovered = 0
+		if q.slow >= 2 {
+			q.stalled = true
+		}
+	} else {
+		q.slow = 0
+		if delta >= expected*.9 {
+			q.recovered++
+			if q.recovered >= 2 {
+				q.stalled = false
+			}
+		} else {
+			q.recovered = 0
+		}
+	}
+}
+func (q quality) smooth() float64 {
+	if q.expected <= 0 {
+		return 0
+	}
+	var a, b float64
+	for _, v := range q.window {
+		a += v.advance
+		b += v.expected
+	}
+	return .6*math.Min(1, a/b) + .4*math.Min(1, q.advance/q.expected)
+}
+
+type estimate struct {
+	Status, Confidence            string
+	Score, Samples                int
+	Ratio, Startup, Seek, Seconds float64
+}
+
+func grade(value float64, levels ...float64) float64 {
+	for i := 0; i < len(levels); i += 2 {
+		if value >= levels[i] {
+			return levels[i+1]
+		}
+	}
+	return 0
+}
+func (q quality) assess(band string, threshold int) estimate {
+	out := estimate{Status: "unknown", Confidence: "low", Score: -1, Ratio: q.smooth(), Samples: q.samples, Startup: q.startup, Seek: q.seek, Seconds: q.seconds}
+	n, seconds, minRatio := 3, 30., .9
+	switch band {
+	case "high":
+		n, seconds, minRatio = 6, 60, .95
+	case "medium":
+		n, seconds, minRatio = 4, 40, .92
+	}
+	if q.failed {
+		out.Status = "failed"
+		out.Score = 0
+		out.Confidence = "high"
+		return out
+	}
+	if !q.positive || q.samples < n || q.seconds < seconds {
+		return out
+	}
+	out.Confidence = "medium"
+	if q.samples >= n*2 {
+		out.Confidence = "high"
+	}
+	total := 40 + .3*grade(out.Ratio, .98, 100, .95, 90, .9, 75, .8, 50, .6, 25)
+	weight := .7
+	if q.startup > 0 {
+		total += .2 * grade(-q.startup, -3, 100, -5, 90, -10, 70, -15, 40, -30, 20)
+		weight += .2
+	}
+	if q.seek > 0 {
+		total += .1 * grade(-q.seek, -3, 100, -5, 90, -10, 70, -20, 40, -math.MaxFloat64, 10)
+		weight += .1
+	}
+	out.Score = int(math.Round(total / weight))
+	out.Status = "healthy"
+	if out.Score < threshold || q.seek > 10 || q.startup > 10 || out.Ratio < minRatio {
+		out.Status = "observe"
+	}
+	if q.stalled || out.Ratio < .7 || q.startup > 30 {
+		out.Status = "degraded"
+	}
+	return out
+}

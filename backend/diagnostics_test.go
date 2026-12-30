@@ -66,7 +66,7 @@ func TestDiagnosticsObserveEmby(t *testing.T) {
 			r.Header.Set("Range", span)
 		}
 		w := httptest.NewRecorder()
-		s.shortProxy(w, r)
+		s.fixtureMedia(w, r)
 		return w
 	}
 	path := "/nabcdef1/emby/Videos/42/stream?api_key=secret-token"

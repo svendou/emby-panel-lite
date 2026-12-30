@@ -29,7 +29,9 @@ func TestNodeDomainLifecycle(t *testing.T) {
 	request(t, s.nodes, "POST", nodes, body(""), 409)
 	c.Mode = "custom"
 	s.access.active.Store(&c)
-	request(t, s.nodes, "POST", nodes, body(""), 409)
+	if c.nodeSuffix() != "example.test" {
+		t.Fatal("custom domain suffix")
+	}
 	c.Mode = "managed"
 	routes := map[string]bool{}
 	s.access.helper = func(req gatewayRequest) (string, error) {
@@ -86,7 +88,8 @@ func TestNodeDomainLifecycle(t *testing.T) {
 	}
 	_, err = s.db.Exec("DROP TRIGGER reject_change")
 	mustOK(t, err)
-	request(t, s.nodeAction, "PUT", nodes+"/1", strings.Replace(body(""), "true", "false", 1), 200)
+	request(t, s.nodeAction, "PUT", nodes+"/1", strings.Replace(body(""), "true", "false", 1), 409)
+	request(t, s.nodeAction, "DELETE", nodes+"/1", "", 200)
 	request(t, s.nodeAction, "DELETE", nodes+"/2", "", 200)
 	if len(routes) != 0 {
 		t.Fatal(routes)
@@ -115,7 +118,7 @@ func TestNodeDomainRouting(t *testing.T) {
 		r.RemoteAddr = peer + ":1"
 		r.Header.Set("X-Forwarded-Proto", "https")
 		w := httptest.NewRecorder()
-		s.enforceProtocol(http.HandlerFunc(s.shortProxy), ":58443", panel).ServeHTTP(w, r)
+		s.enforceProtocol(http.NotFoundHandler(), ":58443", panel).ServeHTTP(w, r)
 		if w.Code != status {
 			t.Fatalf("%s %s: %d %s", host, path, w.Code, w.Body)
 		}
@@ -135,8 +138,8 @@ func TestNodeDomainRouting(t *testing.T) {
 	if get(one, "/proxy/2/test", local, false, 200) != "1" {
 		t.Fatal("cross-node routing")
 	}
-	if !strings.Contains(get("media.example.test", "/nabcdef1"+path, local, false, 200), "https://media.example.test/nabcdef1") {
-		t.Fatal("old URL")
+	for _, prefix := range []string{"/nabcdef1", "/proxy/1", "/wfc/1", "/wfc/nabcdef1"} {
+		get("media.example.test", prefix+path, local, false, 404)
 	}
 	playlist := get(one, "/emby/Videos/1/master.m3u8", local, false, 200)
 	_, link, ok := strings.Cut(strings.TrimSpace(playlist), "https://"+one)

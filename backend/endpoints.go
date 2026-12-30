@@ -19,7 +19,7 @@ type endpoint struct {
 
 func (e *endpoint) bind(s *Server, local bool) error {
 	addr := e.addr
-	if local {
+	if local || !e.panel {
 		_, port, err := net.SplitHostPort(addr)
 		if err != nil {
 			return err

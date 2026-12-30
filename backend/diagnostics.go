@@ -180,15 +180,15 @@ func (d *playbackDiagnostics) forget(id int64) {
 }
 
 type observation struct {
-	generation                    uint64
-	node                          int64
-	full                          bool
-	kind, client                  string
-	session, device, item, source uint64
-	hasRange                      bool
-	span                          uint64
-	paused, skip, seek, valid     bool
-	position, rate                float64
+	generation                        uint64
+	node                              int64
+	full                              bool
+	kind, client                      string
+	session, device, item, source     uint64
+	hasRange                          bool
+	span                              uint64
+	failed, paused, skip, seek, valid bool
+	position, rate                    float64
 }
 
 // Do not guess from an IP address, user agent or title. An exact play session

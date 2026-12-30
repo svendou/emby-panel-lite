@@ -55,6 +55,16 @@ func mediaPanel(t *testing.T, h http.HandlerFunc, external http.HandlerFunc) *Se
 	return s
 }
 
+// Test-only mount points exercise media URL rewriting without opening a listener.
+func (s *Server) fixtureMedia(w http.ResponseWriter, r *http.Request) {
+	mount, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	var id int64
+	if s.db.QueryRow("SELECT node_id FROM node_entries WHERE short_id=?", mount).Scan(&id) != nil {
+		http.NotFound(w, r)
+		return
+	}
+	s.proxyForNode(w, r, id, rest, "/"+mount)
+}
 func getMedia(t *testing.T, s *Server, link, span string, status int) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest("GET", link, nil)
@@ -68,11 +78,7 @@ func getMedia(t *testing.T, s *Server, link, span string, status int) *httptest.
 		r.Header.Set("If-Range", "tag")
 	}
 	w := httptest.NewRecorder()
-	if strings.HasPrefix(r.URL.Path, "/wfc/") || strings.HasPrefix(r.URL.Path, "/proxy/") {
-		s.proxy(w, r)
-	} else {
-		s.shortProxy(w, r)
-	}
+	s.fixtureMedia(w, r)
 	if w.Code != status || status != 302 && (w.Header().Get("Location") != "" || w.Header().Get("Set-Cookie") != "") {
 		t.Fatalf("unexpected response %d %v %s", w.Code, w.Header(), w.Body)
 	}
@@ -102,7 +108,8 @@ func TestMediaRedirectSeekAndTraffic(t *testing.T) {
 			t.Fatal(r.URL)
 		}
 	})
-	for _, entry := range []string{"/nabcdef1", "/wfc/nabcdef1", "/proxy/1", "/wfc/1"} {
+	for range 4 {
+		entry := "/nabcdef1"
 		w := getMedia(t, s, entry+"/emby/Videos/1/stream.mkv", "bytes=2-5", 206)
 		if w.Body.String() != "2345" || w.Header().Get("Content-Range") != "bytes 2-5/9" {
 			t.Fatal(w.Body)
@@ -145,7 +152,7 @@ func TestMediaPlaylistAndPlaybackInfo(t *testing.T) {
 			t.Fatal(r.URL)
 		}
 	})
-	body := request(t, s.shortProxy, "POST", "/nabcdef1/emby/Items/1/PlaybackInfo", "{}", 200)
+	body := request(t, s.fixtureMedia, "POST", "/nabcdef1/emby/Items/1/PlaybackInfo", "{}", 200)
 	if strings.Contains(body, "secret") || !strings.Contains(body, "99999999999999999") || !strings.Contains(body, "/mnt/library.mkv") {
 		t.Fatal(body)
 	}
@@ -241,8 +248,9 @@ func TestMediaMigration(t *testing.T) {
 	if old.FullProxy {
 		t.Fatal("unexpected opt-in")
 	}
-	body := `{"name":"node","targetUrl":"https://old.test","enabled":false}`
+	body := fmt.Sprintf(`{"ingress":"port","publicPort":%s,"name":"node","targetUrl":"https://old.test","enabled":false}`, freePort(t))
 	request(t, s.nodes, "POST", "/api/nodes", body, 200)
+	body = fmt.Sprintf(`{"ingress":"port","publicPort":%s,"name":"node","targetUrl":"https://old.test","enabled":false}`, freePort(t))
 	request(t, s.nodeAction, "PUT", "/api/nodes/1", strings.TrimSuffix(body, "}")+`,"fullProxy":true}`, 200)
 	request(t, s.nodeAction, "PUT", "/api/nodes/1", body, 200)
 	mustOK(t, migrate(s.db))
@@ -277,9 +285,9 @@ func TestMediaStreamingWithoutWholeFileBuffer(t *testing.T) {
 			t.Error(r.URL.Path)
 		}
 	}, func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected external request") })
-	panel := httptest.NewServer(http.HandlerFunc(s.shortProxy))
+	panel := httptest.NewServer(http.HandlerFunc(s.fixtureMedia))
 	defer panel.Close()
-	out := request(t, s.shortProxy, "GET", "/nabcdef1/emby/Items/9/PlaybackInfo", "", 200)
+	out := request(t, s.fixtureMedia, "GET", "/nabcdef1/emby/Items/9/PlaybackInfo", "", 200)
 	var info struct{ DirectStreamURL string }
 	mustOK(t, json.Unmarshal([]byte(out), &info))
 	link, err := url.Parse(info.DirectStreamURL)

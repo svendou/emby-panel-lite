@@ -68,12 +68,12 @@ onUnmounted(()=>{closed=true;clearTimeout(timer)})
         <div class="pair">
           <label>面板域名<input v-model.trim="panel" :disabled="busy" placeholder="panel.example.com" autocapitalize="off" spellcheck="false" @input="clear">
             <small>转发至 http://127.0.0.1:{{settings.panelPort}}</small></label>
-          <label>影视域名<input v-model.trim="media" :disabled="busy" placeholder="emby.example.com" autocapitalize="off" spellcheck="false" @input="clear">
+          <label>网关验证域名<input v-model.trim="media" :disabled="busy" placeholder="emby.example.com" autocapitalize="off" spellcheck="false" @input="clear">
             <small>转发至 http://127.0.0.1:{{settings.proxyPort}}</small></label>
         </div>
         <p v-if="managed && state.helper===false" class="warning">未连接托管助手，请用新版安装脚本更新服务。自定义反代无需助手。</p>
         <label v-if="managed" class="choice"><input type="checkbox" v-model="install" :disabled="busy">允许在缺少依赖时通过系统软件源安装 Nginx 和 Certbot</label>
-        <label class="choice"><input type="checkbox" v-model="agree" :disabled="busy"><span>我管理这两个域名，<template v-if="managed">同意 <a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener noreferrer">Let's Encrypt 条款</a> 并授权配置本机 Nginx，</template>确认切换后仅监听本机，原独立端口节点改用共享短地址。</span></label>
+        <label class="choice"><input type="checkbox" v-model="agree" :disabled="busy"><span>我管理这两个域名，<template v-if="managed">同意 <a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener noreferrer">Let's Encrypt 条款</a> 并授权配置本机 Nginx，</template>确认切换后仅监听本机，请逐个设置独立子域名后再播放。</span></label>
         <div class="tools">
           <button class="soft" :disabled="busy||!panel||!media" @click="update('check')">检查环境</button>
           <button class="primary" :disabled="busy||!panel||!media||!agree||(managed&&!state.helper)" @click="update('prepare')">{{managed?'配置并验证':'验证反代'}}</button>
@@ -83,7 +83,6 @@ onUnmounted(()=>{closed=true;clearTimeout(timer)})
     <template v-if="active || trial">
       <dl>
         <div><dt>面板入口</dt><dd>https://{{panel}}</dd></div>
-        <div><dt>影视入口</dt><dd>https://{{media}}</dd></div>
         <div v-if="state.expires"><dt>面板与影视证书最早到期</dt><dd>{{fmt(state.expires)}}</dd></div>
         <div v-if="active"><dt>证书续期</dt><dd>{{managed?(state.managedCert?'Certbot · 每天检查两次':'复用证书 · 原任务续期'):'由外部反代负责'}}</dd></div>
         <div v-if="active && managed"><dt>最近检查</dt><dd :class="{offline:state.renewal?.failed}">{{state.renewal?fmt(state.renewal.time)+(state.renewal.failed?' · 失败，1 小时后重试':' · 正常'):'等待首次定时检查'}}</dd></div>
@@ -102,7 +101,7 @@ onUnmounted(()=>{closed=true;clearTimeout(timer)})
     </template>
     <template v-if="active">
       <p>后台仅监听 127.0.0.1，端口 {{settings.panelPort}} 和 {{settings.proxyPort}} 无需对公网开放。请保留 SSH 恢复通道。</p>
-      <p v-if="restore" class="warning">恢复后将重新监听原面板、影视和已启用的独立端口。{{managed?'将移除本项目托管的 Nginx 站点，并清除节点的子域名绑定。':''}}请确认防火墙和访问协议，尤其是 HTTP 明文风险。原面板地址为 {{state.directPanel}}。</p>
+      <p v-if="restore" class="warning">恢复后将重新监听原面板、影视和已启用的独立端口。{{managed?'将移除本项目托管的 Nginx 站点。':''}}子域名绑定将清除，请为节点设置独立端口。请确认防火墙和访问协议，尤其是 HTTP 明文风险。原面板地址为 {{state.directPanel}}。</p>
       <div class="tools" style="margin-top:auto">
         <button class="soft" @click="update()" :disabled="pending"><Icon name="refresh" :class="{spin:pending}"/>刷新</button>
         <button v-if="!restore" class="danger" @click="restore=true">恢复直连</button>

@@ -111,6 +111,9 @@ func (p *playback) playbackInfo(source *url.URL, body []byte) ([]byte, error) {
 	if dec.Decode(&data) != nil || data == nil || dec.Decode(new(any)) != io.EOF {
 		return nil, errMedia
 	}
+	if p.routing != nil {
+		p.routing.remember(data)
+	}
 	budget := maxRewritten - len(body)
 	var visit func(any, int) error
 	visit = func(item any, depth int) error {
@@ -125,6 +128,14 @@ func (p *playback) playbackInfo(source *url.URL, body []byte) ([]byte, error) {
 				}
 			}
 		case map[string]any:
+			if p.routing != nil {
+				if id, ok := x["Id"].(string); ok && depth == 2 {
+					original := p.routing.mediaContext
+					defer func() { p.routing.mediaContext = original }()
+					p.routing.Variant = p.routing.rt.hash(id)
+					p.routing.Band = bandFor(x)
+				}
+			}
 			for k, v := range x {
 				raw, ok := v.(string)
 				if !ok {

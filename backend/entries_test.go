@@ -42,9 +42,10 @@ func request(t *testing.T, fn http.HandlerFunc, method, path, body string, statu
 
 func TestCredentialLifecycle(t *testing.T) {
 	s := testPanel(t)
-	body := `{"name":"First","targetUrl":"https://example.test","enabled":false,"credentials":{"username":"example-user","password":"example-pass"}}`
-	a := request(t, s.nodes, "POST", "/api/nodes", body, 200)
-	b := request(t, s.nodes, "POST", "/api/nodes", body, 200)
+	body := `{"ingress":"port","publicPort":%s,"name":"First","targetUrl":"https://example.test","enabled":false,"credentials":{"username":"example-user","password":"example-pass"}}`
+	port := freePort(t)
+	a := request(t, s.nodes, "POST", "/api/nodes", fmt.Sprintf(body, port), 200)
+	b := request(t, s.nodes, "POST", "/api/nodes", fmt.Sprintf(body, freePort(t)), 200)
 	var first, second struct{ Node Node }
 	json.Unmarshal([]byte(a), &first)
 	json.Unmarshal([]byte(b), &second)
@@ -63,7 +64,7 @@ func TestCredentialLifecycle(t *testing.T) {
 	}
 	path := "/api/nodes/1"
 	request(t, s.withSessionAuth(http.HandlerFunc(s.nodeAction)).ServeHTTP, "POST", path+"/credentials", "", 401)
-	request(t, s.nodeAction, "PUT", path, `{"name":"edited","targetUrl":"https://new.example.test","enabled":true}`, 200)
+	request(t, s.nodeAction, "PUT", path, fmt.Sprintf(`{"ingress":"port","publicPort":%s,"name":"edited","targetUrl":"https://new.example.test","enabled":true}`, port), 200)
 	node, err := scanNode(s.db.QueryRow(nodeQuery + " WHERE id=1"))
 	if err != nil || node.ShortID != first.Node.ShortID || node.Enabled || node.Name != "edited" {
 		t.Fatal("edited node lost ID, name or paused state", err)
@@ -71,11 +72,11 @@ func TestCredentialLifecycle(t *testing.T) {
 	if !strings.Contains(request(t, s.nodeAction, "POST", path+"/credentials", "", 200), "example-pass") {
 		t.Fatal("credential lost")
 	}
-	request(t, s.nodeAction, "PUT", path, `{"name":"updated","targetUrl":"https://new.example.test","credentials":{"password":"replacement"}}`, 200)
+	request(t, s.nodeAction, "PUT", path, fmt.Sprintf(`{"ingress":"port","publicPort":%s,"name":"updated","targetUrl":"https://new.example.test","credentials":{"password":"replacement"}}`, port), 200)
 	if !strings.Contains(request(t, s.nodeAction, "POST", path+"/credentials", "", 200), "replacement") {
 		t.Fatal("replacement failed")
 	}
-	request(t, s.nodeAction, "PUT", path, `{"name":"updated","targetUrl":"https://new.example.test","credentials":{}}`, 200)
+	request(t, s.nodeAction, "PUT", path, fmt.Sprintf(`{"ingress":"port","publicPort":%s,"name":"updated","targetUrl":"https://new.example.test","credentials":{}}`, port), 200)
 	request(t, s.nodeAction, "POST", path+"/credentials", "", 404)
 	node, _ = scanNode(s.db.QueryRow(nodeQuery + " WHERE id=1"))
 	if node.HasCredentials {
@@ -121,28 +122,22 @@ func TestMigrationRefreshAndProxy(t *testing.T) {
 	if !strings.Contains(body, slug) || !strings.Contains(body, `"status":"online"`) || !strings.Contains(body, `"traffic":5`) {
 		t.Fatal(body)
 	}
-	for _, path := range []string{"/" + slug, "/proxy/1", "/wfc/1", "/wfc/" + slug} {
-		r := httptest.NewRequest("GET", path+"/emby/test?x=1", nil)
-		r.Header.Set("Range", "bytes=0-1")
-		r.Header.Set("Cookie", "other=yes; relay_session=not-for-emby")
-		w := httptest.NewRecorder()
-		if path == "/"+slug {
-			s.shortProxy(w, r)
-		} else {
-			s.proxy(w, r)
-		}
-		if w.Code != 206 || w.Body.String() != "ok" {
-			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
-		}
+	r := httptest.NewRequest("GET", "/emby/test?x=1", nil)
+	r.Header.Set("Range", "bytes=0-1")
+	r.Header.Set("Cookie", "other=yes; relay_session=not-for-emby")
+	w := httptest.NewRecorder()
+	s.proxyForNode(w, r, 1, "emby/test", "")
+	if w.Code != 206 || w.Body.String() != "ok" {
+		t.Fatal(w.Code)
 	}
 	var traffic struct {
 		Daily    []struct{ GB float64 }
 		Requests int
 	}
-	if err := json.Unmarshal([]byte(request(t, s.traffic, "GET", "/api/traffic", "", 200)), &traffic); err != nil || len(traffic.Daily) != 7 || traffic.Requests != 4 || traffic.Daily[6].GB != bytesToGB(8) {
+	if err := json.Unmarshal([]byte(request(t, s.traffic, "GET", "/api/traffic", "", 200)), &traffic); err != nil || len(traffic.Daily) != 7 || traffic.Requests != 1 || traffic.Daily[6].GB != bytesToGB(2) {
 		t.Fatal(traffic, err)
 	}
 	request(t, s.nodeAction, "POST", "/api/nodes/1/toggle", "", 200)
-	request(t, s.shortProxy, "GET", "/"+slug+"/emby/test", "", 503)
+	request(t, s.fixtureMedia, "GET", "/"+slug+"/emby/test", "", 503)
 	request(t, s.nodeAction, "PUT", "/api/nodes/1", `{"name":"test","targetUrl":"https://test.local","ingress":"port","publicPort":58443}`, 400)
 }

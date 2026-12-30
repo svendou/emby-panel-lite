@@ -15,22 +15,23 @@ import (
 
 // Use a sibling of the media host, or a child when media is the registrable domain.
 func (c routeConfig) nodeSuffix() string {
-	if c.Mode != "managed" {
+	if c.Mode != "managed" && c.Mode != "custom" {
 		return ""
 	}
-	root, err := publicsuffix.EffectiveTLDPlusOne(c.Media)
+	media, _, _ := strings.Cut(c.Media, ":")
+	root, err := publicsuffix.EffectiveTLDPlusOne(media)
 	if err != nil {
 		return ""
 	}
-	if c.Media == root {
+	if media == root {
 		return root
 	}
-	_, suffix, _ := strings.Cut(c.Media, ".")
+	_, suffix, _ := strings.Cut(media, ".")
 	return suffix
 }
 func (c routeConfig) allowsNode(host string) bool {
 	_, suffix, _ := strings.Cut(host, ".")
-	return validDomain(host) && suffix == c.nodeSuffix() && host != c.Panel && host != c.Media
+	return validDomain(host) && suffix == c.nodeSuffix() && host != strings.Split(c.Panel, ":")[0] && host != strings.Split(c.Media, ":")[0]
 }
 
 type verifiedHostKey struct{}
@@ -106,6 +107,9 @@ func (s *Server) changeDomain(from, to string, report func(string)) (func(), err
 	}
 	a := &s.access
 	c := a.active.Load()
+	if c != nil && c.Mode == "custom" {
+		return func() {}, nil
+	}
 	if c == nil || c.Mode != "managed" {
 		return nil, errors.New("当前未启用域名托管，请刷新")
 	}

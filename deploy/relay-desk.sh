@@ -183,7 +183,7 @@ choose_install_access() {
   esac
   say "后台只监听 127.0.0.1，无需放行 $PANEL_PORT、$PROXY_PORT。"
   printf '管理面板域名（例如 panel.example.com）: '; read -r PANEL_DOMAIN || return 1
-  printf '影视入口域名（例如 emby.example.com）: '; read -r MEDIA_DOMAIN || return 1
+  printf '网关验证域名（例如 emby.example.com）: '; read -r MEDIA_DOMAIN || return 1
   if [ "$ACCESS_CHOICE" = managed ]; then
     printf 'VPS 公网 IPv4 [%s]: ' "$PUBLIC_HOST"; read -r input_ip || return 1
     PUBLIC_HOST="${input_ip:-$PUBLIC_HOST}"

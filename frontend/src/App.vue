@@ -1,4 +1,5 @@
 <script setup>
+import RoutingPanel from "./components/RoutingPanel.vue"
 import {computed, nextTick, onMounted, onUnmounted, ref, watch} from 'vue'
 import NodeDialog from './components/NodeDialog.vue'
 import CertificatePanel from './components/CertificatePanel.vue'
@@ -302,6 +303,7 @@ onUnmounted(()=>{
       </div>
       <div v-if="error" role="alert" class="line">{{error}}<button class="soft" @click="refresh(false,true)">重新加载</button></div>
       <template v-if="last">
+        <RoutingPanel v-if="view==='diagnostics'" :api="api" :nodes="nodes"/>
         <PlaybackDiagnostics v-if="view==='diagnostics'" :api="api" :nodes="nodes" />
         <div v-if="view==='overview' && settings.certificateWarning" class="line" role="alert">
           <span>{{settings.certificateWarning}}</span>
@@ -323,22 +325,23 @@ onUnmounted(()=>{
           <article class="row" v-for="node in visible" :key="node.id">
             <div class="identity">
               <button class="name" :title="'编辑 '+node.name" @click="open('edit',node)">{{node.name}}</button>
-              <span>{{node.fullProxy?'全程代理':'普通代理'}}</span>
+              <span>{{({smart:'智能分流',suggest:'仅建议',vps:'全程代理',direct:'普通代理'})[node.strategy]}}</span>
             </div>
-            <div class="urls">
+            <div class="urls" v-if="node.publicUrl">
               <div class="copy-line">
                 <code>{{node.publicUrl}}</code>
                 <button class="icon" title="复制地址" :aria-label="'复制地址 '+node.name" @click="copy(node.publicUrl).then(flash)"><Icon name="copy"/></button>
               </div>
               <span>上游 <code>{{ node.targetUrl }}</code></span>
             </div>
+            <button class="link" v-else @click="open('edit',node)">待配置入口</button>
             <div class="usage"><span>累计流量</span>{{size(node.traffic)}}</div>
             <div class="state">
               <span :class="['badge',status(node)]"><i class="dot"></i>{{labels[status(node)]}}</span>
               <span v-if="status(node)==='online'">{{node.latency}} ms</span>
             </div>
             <div class="row-actions">
-              <button class="link" @click="open('client',node)">客户端配置</button>
+              <button class="link" :disabled="!node.publicUrl" @click="open('client',node)">客户端配置</button>
               <button @click="open('edit',node)">编辑</button>
               <template v-if="view==='nodes'">
                 <button :disabled="working" @click="toggle(node)">{{node.enabled?'暂停':'启用'}}</button>
@@ -386,8 +389,8 @@ onUnmounted(()=>{
           <form class="card profile" @submit.prevent="saveHost">
             <h2><Icon name="link"/>代理入口</h2>
             <label>公网 IP 或域名<input v-model="host" :readonly="hostLocked" required placeholder="填写主机，不含协议和端口"></label>
-            <dl><div><dt>面板端口</dt><dd>{{settings.panelPort}}</dd></div><div><dt>代理端口</dt><dd>{{settings.proxyPort}}</dd></div>
-              <div><dt>公共代理</dt><dd>{{settings.publicBase}}</dd></div></dl>
+            <dl><div><dt>面板端口</dt><dd>{{settings.panelPort}}</dd></div><div><dt>网关端口</dt><dd>{{settings.proxyPort}}</dd></div>
+              </dl>
             <p v-if="hostLocked">更换公网地址前，请先停用自动 HTTPS。</p>
             <button v-else class="primary" :disabled="working">保存公网地址</button>
           </form>
@@ -400,6 +403,7 @@ onUnmounted(()=>{
               <div><dt>面板版本</dt><dd>{{health.version}}</dd></div>
               <div><dt>节点数量</dt><dd>{{nodes.length}}</dd></div>
             </dl>
+            <RoutingPanel storage :api="api"/>
             <p>导出节点和面板设置为 JSON，不含账号密码。完整迁移请使用脚本备份数据库，并单独保存凭据密钥。</p>
             <button class="soft" @click="backup"><Icon name="download"/>导出配置</button>
           </article>

@@ -34,6 +34,7 @@ var webFS embed.FS
 var version = "dev"
 
 type Server struct {
+	smart       *router
 	diagnostics playbackDiagnostics
 	media       mediaRelay
 	guard       loginGuard
@@ -51,6 +52,8 @@ type Server struct {
 }
 
 type Node struct {
+	Strategy       string  `json:"strategy"`
+	Threshold      int     `json:"threshold"`
 	FullProxy      bool    `json:"fullProxy"`
 	MediaBytes     int64   `json:"mediaBytes"`
 	ShortID        string  `json:"shortId"`
@@ -185,6 +188,12 @@ func main() {
 		log.Fatal(err)
 	}
 
+	db.SetMaxOpenConns(8)
+	s.smart, err = newRouter(db)
+	if err != nil {
+		log.Fatal(err)
+	}
+	go s.smart.run(context.Background())
 	panelMux := http.NewServeMux()
 	panelMux.HandleFunc("/api/health", s.health)
 	panelMux.HandleFunc("/api/login", s.login)
@@ -195,6 +204,7 @@ func main() {
 	panelMux.HandleFunc("/api/nodes/refresh", s.refreshNodes)
 	panelMux.HandleFunc("/api/nodes/domain-progress", s.domainProgress)
 	panelMux.HandleFunc("/api/nodes/", s.nodeAction)
+	panelMux.HandleFunc("/api/routing", s.smart.api)
 	panelMux.HandleFunc("/api/traffic", s.traffic)
 	panelMux.HandleFunc("/api/diagnostics", s.diagnostics.api)
 	panelMux.HandleFunc("/api/settings", s.settings)
@@ -206,11 +216,7 @@ func main() {
 
 	proxyAddr := os.Getenv("PROXY_ADDR")
 	if proxyAddr != "" {
-		proxyMux := http.NewServeMux()
-		proxyMux.HandleFunc("/proxy/", s.proxy)
-		proxyMux.HandleFunc("/wfc/", s.proxy)
-		proxyMux.HandleFunc("/", s.shortProxy)
-		s.access.media = &endpoint{addr: proxyAddr, handler: proxyMux}
+		s.access.media = &endpoint{addr: proxyAddr, handler: http.NotFoundHandler()}
 	}
 	s.reconcilePortProxies()
 
@@ -292,7 +298,10 @@ INSERT OR IGNORE INTO settings(key,value) VALUES
 	if err != nil {
 		return err
 	}
-	return migrateEntries(db)
+	if err = migrateEntries(db); err != nil {
+		return err
+	}
+	return migrateRouting(db)
 }
 
 func ensurePanelAccount(db *sql.DB) (string, string, bool, error) {
@@ -435,7 +444,21 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "账号已更新，请重新登录", 401)
 		return
 	}
-	s.sessions[token] = time.Now().Add(24 * time.Hour)
+	now := time.Now()
+	var oldest string
+	for key, until := range s.sessions {
+		if !until.After(now) {
+			delete(s.sessions, key)
+			continue
+		}
+		if oldest == "" || until.Before(s.sessions[oldest]) {
+			oldest = key
+		}
+	}
+	if len(s.sessions) >= 128 {
+		delete(s.sessions, oldest)
+	}
+	s.sessions[token] = now.Add(24 * time.Hour)
 	s.authMu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: "relay_session", Value: token, Path: "/api/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 86400, Secure: s.viaHTTPS(r, true)})
 	// Only flag a successful interactive login. Session restoration never opens the reminder.
@@ -515,7 +538,7 @@ func boolInt(v bool) int {
 	return 0
 }
 func modeFor(ingress string) string {
-	return map[string]string{"root": "短地址", "port": "独立端口"}[ingress]
+	return map[string]string{"root": "独立域名", "port": "独立端口"}[ingress]
 }
 
 func (s *Server) setting(key, fallback string) string {
@@ -549,18 +572,16 @@ func (s *Server) publicBase() string {
 }
 
 func (s *Server) nodeShape(n Node) Node {
-	// Advertise one canonical shared URL. Existing /wfc/ bookmarks still route.
+	n.Mode = "待配置入口"
+	n.PublicURL = ""
 	if n.Ingress == "path" {
 		n.Ingress = "root"
-	}
-	n.Mode = modeFor(n.Ingress)
-	if n.Ingress == "port" && s.domain() {
-		n.Mode = "共享短地址"
 	}
 	if c := s.access.active.Load(); c != nil && c.allowsNode(n.NodeDomain) {
 		n.Mode = "独立域名"
 		n.PublicURL = "https://" + n.NodeDomain
-	} else if n.Ingress == "port" && !s.domain() {
+	} else if n.Ingress == "port" && !s.localOnly() {
+		n.Mode = "独立端口"
 		base, err := url.Parse(s.publicBase())
 		if err == nil {
 			base.Host = net.JoinHostPort(base.Hostname(), strconv.Itoa(n.PublicPort))
@@ -568,10 +589,6 @@ func (s *Server) nodeShape(n Node) Node {
 		} else {
 			n.PublicURL = fmt.Sprintf("%s:%d", s.publicBase(), n.PublicPort)
 		}
-	} else if n.ShortID != "" {
-		n.PublicURL = s.publicBase() + "/" + n.ShortID
-	} else {
-		n.PublicURL = fmt.Sprintf("%s/proxy/%d", s.publicBase(), n.ID)
 	}
 	return n
 }
@@ -805,8 +822,11 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, 500, err)
 			return
 		}
-		_, _ = s.db.Exec(`DELETE FROM traffic_events WHERE node_id=?`, id)
+
 		s.diagnostics.forget(id)
+		if s.smart != nil {
+			s.smart.drop(id, "")
+		}
 		s.reconcilePortProxies()
 		jsonOut(w, map[string]bool{"deleted": true})
 	default:
@@ -815,16 +835,14 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) traffic(w http.ResponseWriter, r *http.Request) {
-	var todayBytes, monthBytes int64
-	var todayRequests int64
-	_ = s.db.QueryRow(`SELECT COALESCE(SUM(bytes),0) FROM traffic_events WHERE created_at >= datetime('now','start of day')`).Scan(&todayBytes)
-	_ = s.db.QueryRow(`SELECT COALESCE(SUM(bytes),0) FROM traffic_events WHERE created_at >= datetime('now','start of month')`).Scan(&monthBytes)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM traffic_events WHERE created_at >= datetime('now','start of day')`).Scan(&todayRequests)
-	// Use the same UTC boundaries as the daily and monthly totals, including idle days.
+	var todayBytes, monthBytes, todayRequests int64
 	rows, err := s.db.Query(`WITH RECURSIVE days(day) AS (
-		SELECT date('now','-6 days') UNION ALL SELECT date(day,'+1 day') FROM days WHERE day < date('now')
-	) SELECT day, COALESCE(SUM(bytes),0) FROM days LEFT JOIN traffic_events
-	ON created_at >= day AND created_at < date(day,'+1 day') GROUP BY day ORDER BY day`)
+ SELECT min(date('now','start of month'), date('now','-6 days')) UNION ALL SELECT date(day,'+1 day') FROM days WHERE day<date('now')
+ ), totals AS (
+ SELECT date(created_at) day,sum(bytes) b,count(*) n FROM traffic_events WHERE created_at>=min(date('now','start of month'),date('now','-6 days')) GROUP BY date(created_at)
+ UNION ALL SELECT day,bytes,requests FROM traffic_daily WHERE day>=min(date('now','start of month'),date('now','-6 days')))
+ SELECT days.day,coalesce(sum(b),0),coalesce(sum(n),0),days.day>=date('now','start of month'),days.day>=date('now','-6 days')
+ FROM days LEFT JOIN totals USING(day) GROUP BY days.day ORDER BY days.day`)
 	if err != nil {
 		jsonErr(w, 500, err)
 		return
@@ -834,9 +852,17 @@ func (s *Server) traffic(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var day string
 		var bytes int64
-		if err := rows.Scan(&day, &bytes); err != nil {
+		var month, week bool
+		if err := rows.Scan(&day, &bytes, &todayRequests, &month, &week); err != nil {
 			jsonErr(w, 500, err)
 			return
+		}
+		if month {
+			monthBytes += bytes
+		}
+		todayBytes = bytes
+		if !week {
+			continue
 		}
 		daily = append(daily, map[string]any{"date": day, "gb": bytesToGB(bytes)})
 	}
@@ -1040,34 +1066,13 @@ func (s *Server) checkAllNodes() error {
 	return failure
 }
 
-func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
-	prefix := "/proxy/"
-	if strings.HasPrefix(r.URL.Path, "/wfc/") {
-		prefix = "/wfc/"
-	}
-	raw := strings.TrimPrefix(r.URL.Path, prefix)
-	parts := strings.SplitN(raw, "/", 2)
-	if prefix == "/wfc/" && len(parts[0]) == 8 && strings.HasPrefix(parts[0], "n") {
-		s.proxyShortEntry(w, r, raw, "/wfc/")
-		return
-	}
-	id, err := strconv.ParseInt(parts[0], 10, 64)
-	if err != nil {
-		http.Error(w, "invalid relay id", 400)
-		return
-	}
-	rest := ""
-	if len(parts) == 2 {
-		rest = parts[1]
-	}
-	s.proxyForNode(w, r, id, rest, strings.TrimSuffix(prefix, "/")+"/"+parts[0])
-}
-
 func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, rest, entry string) {
 	var target string
 	var enabled int
 	var full bool
-	if err := s.db.QueryRow(`SELECT target_url,enabled,coalesce(full_proxy,0) FROM nodes LEFT JOIN node_entries ON node_id=id WHERE id=?`, id).Scan(&target, &enabled, &full); err != nil {
+	var policy string
+	var threshold int
+	if err := s.db.QueryRow(`SELECT target_url,enabled,coalesce(full_proxy,0),coalesce(policy,''),coalesce(threshold,85) FROM nodes LEFT JOIN node_entries ON node_id=id WHERE id=?`, id).Scan(&target, &enabled, &full, &policy, &threshold); err != nil {
 		http.Error(w, "relay not found", 404)
 		return
 	}
@@ -1082,6 +1087,10 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 	}
 
 	play := newPlayback(s, id, upstream, rest, entry, r)
+	if s.smart != nil && policy != "" {
+		s.smart.attach(id, policy, threshold, rest, play, r)
+		full = true
+	}
 	if play.ticket != "" && (!full || !play.open(r)) {
 		http.Error(w, "invalid or expired media link", http.StatusForbidden)
 		return
@@ -1139,6 +1148,12 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 	}
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		play.success = resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent
+		if play.routing != nil && play.routing.direct {
+			if observed != nil {
+				s.diagnostics.redirect(observed)
+			}
+			return nil
+		}
 		if full && play.active() {
 			err := play.modify(resp)
 			play.success = play.success && err == nil
@@ -1153,6 +1168,9 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 			}
 		}
 		if location := resp.Header.Get("Location"); location != "" {
+			if play.stream {
+				resp.Header.Set("Cache-Control", "no-store, no-cache, must-revalidate")
+			}
 			if observed != nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
 				if u, err := upstream.Parse(location); err == nil && !play.same(u) && (u.Scheme == "https" || u.Scheme == "http") {
 					s.diagnostics.redirect(observed)
@@ -1189,23 +1207,33 @@ func (s *Server) recordTraffic(nodeID, bytes int64, media bool) {
 	if bytes <= 0 {
 		return
 	}
+	if s.smart != nil {
+		h := &s.smart.health
+		h.traffic.Lock()
+		defer h.traffic.Unlock()
+		h.trafficError.Store(s.writeTraffic(nodeID, bytes, media) != nil)
+		return
+	}
+	if err := s.writeTraffic(nodeID, bytes, media); err != nil {
+		log.Printf("traffic node=%d: write failed", nodeID)
+	}
+}
+func (s *Server) writeTraffic(nodeID, bytes int64, media bool) error {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return
+		return err
 	}
 	defer tx.Rollback()
 	if _, err = tx.Exec(`INSERT INTO traffic_events(node_id,bytes) SELECT id,? FROM nodes WHERE id=?`, bytes, nodeID); err != nil {
-		return
+		return err
 	}
 	if _, err = tx.Exec(`UPDATE nodes SET traffic_gb=traffic_gb+?,updated_at=CURRENT_TIMESTAMP WHERE id=?`, bytesToGB(bytes), nodeID); err != nil {
-		return
+		return err
 	}
 	if media {
 		if _, err = tx.Exec("UPDATE node_entries SET media_bytes=media_bytes+? WHERE node_id=?", bytes, nodeID); err != nil {
-			return
+			return err
 		}
 	}
-	if err = tx.Commit(); err != nil {
-		log.Printf("traffic node=%d: commit failed", nodeID)
-	}
+	return tx.Commit()
 }

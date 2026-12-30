@@ -288,3 +288,5 @@ dd code {white-space:pre-wrap}
 @media(prefers-reduced-motion:reduce) {
   *,*::before,*::after {animation:none!important;transition:none!important;scroll-behavior:auto!important}
 }
+
+.segments.strategy {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}

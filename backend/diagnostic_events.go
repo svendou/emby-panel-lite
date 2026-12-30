@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"io"
 	"math"
 	"net/http"
@@ -145,21 +144,7 @@ func (d *playbackDiagnostics) observe(node int64, full bool, rest string, p *pla
 		return d.record(e, time.Now())
 	}
 	finish := func(raw []byte) {
-		var values map[string]json.RawMessage
-		if len(raw) > 0 && json.Unmarshal(raw, &values) == nil {
-			for k, v := range values {
-				if len(v) > 512 || string(v) == "null" {
-					continue
-				}
-				val := string(v)
-				if len(v) > 0 && v[0] == '"' {
-					if json.Unmarshal(v, &val) != nil {
-						continue
-					}
-				}
-				reportField(fields, k, val)
-			}
-		}
+		parseReport(fields, raw)
 		e.identify(fields)
 		e.readProgress(fields)
 		d.record(e, time.Now())
@@ -175,7 +160,7 @@ func (d *playbackDiagnostics) observe(node int64, full bool, rest string, p *pla
 func reportField(fields map[string]string, key, value string) {
 	key = strings.ToLower(key)
 	switch key {
-	case "playsessionid", "deviceid", "itemid", "mediasourceid", "positionticks", "ispaused", "playbackrate", "eventname":
+	case "playsessionid", "deviceid", "itemid", "mediasourceid", "positionticks", "ispaused", "playbackrate", "eventname", "failed", "errorcode":
 		if len(value) <= 512 {
 			fields[key] = value
 		}
@@ -189,6 +174,7 @@ func (e *observation) identify(fields map[string]string) {
 }
 func (e *observation) readProgress(fields map[string]string) {
 	event := strings.ToLower(fields["eventname"])
+	e.failed = strings.EqualFold(fields["failed"], "true") || event == "playbackerror" || (fields["errorcode"] != "" && fields["errorcode"] != "0")
 	e.paused = strings.EqualFold(fields["ispaused"], "true") || fields["ispaused"] == "1" || event == "pause"
 	e.skip = event != "" && event != "timeupdate"
 	e.seek = strings.Contains(event, "seek")

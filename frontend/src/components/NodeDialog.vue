@@ -6,34 +6,36 @@ const props = defineProps(['kind','node','nodes','settings','api','copy','insecu
 const emit = defineEmits(['close','saved'])
 const dialog = ref()
 const n = props.node
-const form = ref({name:n?.name || '', targetUrl:n?.targetUrl || '', ingress:n?.ingress==='port' ? 'port' : 'root',
-  fullProxy:n ? !!n.fullProxy : true, port:n?.ingress === 'port' ? String(n.publicPort) : ''})
-const suffix = props.settings.accessMode==='managed' && props.settings.nodeSuffix
-const modes = suffix ? {root:'短地址',domain:'独立子域名'} : {root:'短地址',port:'独立端口'}
-const mode = ref(suffix ? (n?.nodeDomain || !n ? 'domain' : 'root') : form.value.ingress)
+const form = ref({name:n?.name || '', targetUrl:n?.targetUrl || '',
+  strategy:n?.strategy || 'vps', threshold:n?.threshold || 85, port:n?.ingress==='port'?String(n.publicPort):''})
+const suffix=props.settings.nodeSuffix
 const label = ref(n?.nodeDomain?.split('.')[0] || '')
 const prefix = computed(()=>label.value.trim().toLowerCase() || n?.shortId || '')
-const domain = computed(()=> (prefix.value || '短ID')+'.'+suffix)
+const domain = computed(()=> (prefix.value || '自动名称')+'.'+suffix)
 const conflict = computed(()=>{
   const port=Number(form.value.port)
   const others=props.nodes.filter(item=>item.id!==n?.id)
-  if(mode.value==='port' && !viaDomain && form.value.port){
+  if(!viaDomain && form.value.port){
     if(!/^\d{1,5}$/.test(form.value.port) || port<1 || port>65535) return '请输入 1 到 65535 之间的整数'
     if(port===Number(props.settings.panelPort))return '端口 '+port+' 已用于管理面板'
-    if(port===Number(props.settings.proxyPort))return '端口 '+port+' 已用于公共代理'
+    if(port===Number(props.settings.proxyPort))return '端口 '+port+' 已用于网关'
     const taken=others.find(item=>item.ingress==='port' && item.publicPort===port)
     if(taken)return '端口 '+port+' 已分配给「'+taken.name+'」，请更换端口'
   }
-  if(mode.value==='domain'){
+  if(suffix){
     if(prefix.value && !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(prefix.value))return '请使用英文字母、数字或中间的连字符'
-    if([props.settings.publicBase,props.settings.panelURL].includes('https://'+domain.value))return '此域名已用于面板或公共代理'
+    if([props.settings.publicBase,props.settings.panelURL].includes('https://'+domain.value))return '此域名已用于面板或网关'
     const taken=others.find(item=>item.nodeDomain===domain.value)
     if(taken)return '该域名已分配给「'+taken.name+'」'
   }
   return ''
 })
-const playback = [{full:true,label:'全程代理'},{full:false,label:'普通代理'}]
-const preview = computed(() => (props.settings.publicBase || '') + '/' + (n?.shortId || '短ID'))
+const playback = {
+  vps:['全程代理','VPS 跟随视频跳转并转发分片，消耗 VPS 流量。'],
+  direct:['普通代理','允许播放器直连第三方视频源。'],
+  suggest:['仅建议','按直连播放，在诊断页查看评分和线路建议。'],
+  smart:['智能分流','优先直连。根据码率、当前时段和重试情况，在新播放时选择线路。']
+}
 const viaDomain=props.settings.accessMode && props.settings.accessMode!=='direct'
 const title = props.kind === 'client' ? '客户端配置' : props.kind === 'delete' ? '删除节点' : n ? '编辑节点' : '添加节点'
 const endpoint = n ? '/api/nodes/' + n.id : '/api/nodes'
@@ -133,7 +135,7 @@ async function submit() {
     }
     if(conflict.value)return
     const {name,targetUrl,port} = form.value
-    const ingress=viaDomain ? form.value.ingress : mode.value
+    const ingress=viaDomain ? 'root' : 'port'
     if (!name.trim()) throw Error('请填写节点名称')
     let url
     try { url = new URL(targetUrl.trim()) } catch { throw Error('请输入完整的 HTTPS 上游地址') }
@@ -143,16 +145,16 @@ async function submit() {
     const publicPort = ingress === 'port' ? Number(port) : shared
     if (ingress === 'port') {
       if (!/^\d{1,5}$/.test(port) || publicPort < 1 || publicPort > 65535) throw Error('端口应为 1 到 65535 之间的整数')
-      if ([shared,Number(props.settings.panelPort)].includes(publicPort)) throw Error('独立端口不能占用面板或公共代理端口')
+      if ([shared,Number(props.settings.panelPort)].includes(publicPort)) throw Error('独立端口不能占用面板或网关端口')
     }
-    const data = {name:name.trim(), targetUrl:targetUrl.trim(), ingress, publicPort, fullProxy:form.value.fullProxy, enabled:n?.enabled ?? true}
+    const data = {name:name.trim(), targetUrl:targetUrl.trim(), ingress, publicPort, strategy:form.value.strategy, threshold:form.value.threshold, enabled:n?.enabled ?? true}
     if(suffix){
-      data.useNodeDomain=mode.value==='domain'
+      data.useNodeDomain=true
       data.domainLabel=label.value.trim()
     }
     if (remove.value) data.credentials = {username:'',password:''}
     else if (replace.value && (secret.value.username || secret.value.password)) data.credentials = secret.value
-    const changingDomain=suffix && (mode.value==='domain'?domain.value:'')!==(n?.nodeDomain || '')
+    const changingDomain=suffix && domain.value!==(n?.nodeDomain || '')
     const result = await props.api(endpoint,n ? 'PUT' : 'POST',data,changingDomain?trackProgress():{})
     emit('saved',result.node)
   } catch(e) {
@@ -199,35 +201,36 @@ async function submit() {
         <fieldset v-else class="node-fields" :disabled="busy">
           <label>节点名称<input v-model="form.name" autofocus maxlength="100" placeholder="例如：墨云阁" required></label>
           <label>上游 Emby 地址<input type="url" v-model="form.targetUrl" placeholder="https://media.example.com:443" required autocapitalize="off" spellcheck="false"></label>
-          <fieldset v-if="!viaDomain || suffix"><legend>入口地址格式</legend>
-            <div class="segments">
-              <label v-for="(label,key) in modes" :key="key">
-                <input type="radio" v-model="mode" name="mode" :value="key">
-                <span><Icon v-if="mode===key" name="check"/>{{ label }}</span>
-              </label>
-            </div>
-          </fieldset>
-          <template v-if="mode==='domain'">
-            <label>子域名 <span class="optional">选填</span>
-              <input v-model="label" type="text" maxlength="63" :placeholder="n?.shortId || '留空使用节点短 ID'" autocapitalize="off" spellcheck="false" :aria-invalid="!!conflict" aria-describedby="entry-help">
+          <template v-if="suffix">
+            <label>独立子域名 <span class="optional">选填</span>
+              <input v-model="label" type="text" maxlength="63" :placeholder="n?.shortId || '留空使用自动名称'" autocapitalize="off" spellcheck="false" :aria-invalid="!!conflict" aria-describedby="entry-help">
             </label>
-            <p class="mode-hint" id="entry-help"><code>https://{{domain}}</code> · 443 · 路径留空<br>请将 {{prefix?domain:'*.'+suffix}} 的 A 记录指向 VPS。保存时自动配置 Nginx 并申请证书。</p>
+            <p class="mode-hint" id="entry-help"><code>https://{{domain}}</code> · 443 · 路径留空<br>请将 {{prefix?domain:'*.'+suffix}} 的 A 记录指向 VPS。{{settings.accessMode==='managed'?'保存时自动配置 Nginx 并申请证书。':'请自行配置该子域名的 HTTPS 并转发到本机网关端口，保留 Host。'}}</p>
           </template>
-          <template v-else-if="!viaDomain && mode==='port'">
+          <template v-else-if="!viaDomain">
             <label>独立端口<input v-model="form.port" inputmode="numeric" type="text" maxlength="5" placeholder="例如 58444" :aria-invalid="!!conflict" aria-describedby="entry-help"></label>
             <p class="mode-hint" id="entry-help">每个节点使用不同的 TCP 端口，请在防火墙放行。客户端路径留空。</p>
           </template>
-          <p v-else class="mode-hint">地址预览 <code>{{ preview }}</code>{{form.ingress==='port' && viaDomain?'（独立端口仅在恢复直连后启用）':''}}</p>
+          <p v-else role="alert">请先完成域名配置。</p>
           <p v-if="conflict" role="alert">{{conflict}}</p>
           <fieldset><legend>播放方式</legend>
-            <div class="segments">
-              <label v-for="option in playback" :key="option.label">
-                <input type="radio" v-model="form.fullProxy" name="playback" :value="option.full">
-                <span><Icon v-if="form.fullProxy===option.full" name="check"/>{{option.label}}</span>
+            <div class="segments strategy">
+              <label v-for="([title],key) in playback" :key="key">
+                <input type="radio" v-model="form.strategy" name="playback" :value="key">
+                <span><Icon v-if="form.strategy===key" name="check"/>{{title}}</span>
               </label>
             </div>
           </fieldset>
-          <p class="mode-hint">{{form.fullProxy?'由 VPS 跟随视频跳转并转发分片，消耗 VPS 流量。':'允许播放器直连第三方视频源，部分线路可能无法播放。'}}</p>
+          <p class="mode-hint">{{playback[form.strategy][1]}}</p>
+          <fieldset v-if="['suggest','smart'].includes(form.strategy)">
+            <legend>观影达标线</legend>
+            <div class="segments">
+              <label v-for="(name,score) in {75:'省流',85:'平衡',92:'稳定'}" :key="score">
+                <input type="radio" v-model="form.threshold" name="threshold" :value="+score">
+                <span>{{name}} · {{score}}</span>
+              </label>
+            </div>
+          </fieldset>
           <div class="credentials">
             <div class="line"><h3>Emby 账号 <span>选填</span></h3>
               <template v-if="n?.hasCredentials">

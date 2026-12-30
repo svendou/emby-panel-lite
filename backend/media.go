@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -120,6 +121,7 @@ func dialMedia(ctx context.Context, network, address string) (net.Conn, error) {
 }
 
 type playback struct {
+	routing               *routeMedia
 	relay                 *mediaRelay
 	origin                *url.URL
 	base, ticket          string
@@ -217,6 +219,11 @@ func (p *playback) link(source *url.URL, raw string) (string, error) {
 	}
 	p.relay.init()
 	data := binary.BigEndian.AppendUint64(nil, uint64(time.Now().Add(ticketLife).Unix()))
+	if p.routing != nil && p.info {
+		meta, _ := json.Marshal(p.routing.mediaContext)
+		data = append(data, meta...)
+		data = append(data, 0)
+	}
 	data = append(data, u.String()...)
 	token := p.relay.seal.Seal(nil, nil, data, p.linkBinding(ext))
 	return p.base + "/" + mediaPrefix + base64.RawURLEncoding.EncodeToString(token) + ext, nil
@@ -227,7 +234,7 @@ func (p *playback) linkBinding(ext string) []byte {
 }
 
 func (p *playback) open(r *http.Request) bool {
-	if r.Method != "GET" && r.Method != "HEAD" || len(p.ticket) > 6000 || strings.Contains(p.ticket, "/") {
+	if r.Method != "GET" && r.Method != "HEAD" || len(p.ticket) > 6400 || strings.Contains(p.ticket, "/") {
 		return false
 	}
 	token, ext, ok := strings.Cut(p.ticket, ".")
@@ -243,7 +250,18 @@ func (p *playback) open(r *http.Request) bool {
 	if err != nil || len(raw) <= 8 || int64(binary.BigEndian.Uint64(raw)) <= time.Now().Unix() {
 		return false
 	}
-	u, err := url.Parse(string(raw[8:]))
+	link := string(raw[8:])
+	if meta, tail, ok := strings.Cut(link, "\x00"); ok {
+		if p.routing != nil {
+			if json.Unmarshal([]byte(meta), &p.routing.mediaContext) != nil {
+				return false
+			}
+		}
+		link = tail
+	} else {
+		p.routing = nil
+	}
+	u, err := url.Parse(link)
 	if err != nil || p.validate(u) != nil {
 		return false
 	}
@@ -314,11 +332,21 @@ func (p *playback) RoundTrip(req *http.Request) (*http.Response, error) {
 		seen[req.URL.String()] = true
 		rt := http.DefaultTransport
 		if !p.same(req.URL) {
+			if p.routing != nil && p.routing.redirect(req.URL) {
+				h := make(http.Header)
+				h.Set("Location", req.URL.String())
+				h.Set("Cache-Control", "no-store, no-cache, must-revalidate")
+				return &http.Response{Request: req, StatusCode: 302, Header: h, Body: http.NoBody}, nil
+			}
 			p.relay.init()
 			rt = p.relay.external
 			req = externalRequest(req)
 		}
+		start := time.Now()
 		resp, err := rt.RoundTrip(req)
+		if err == nil {
+			p.routing.response(resp.StatusCode, time.Since(start))
+		}
 		if err != nil {
 			return nil, err
 		}

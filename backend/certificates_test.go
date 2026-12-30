@@ -267,7 +267,7 @@ func TestLiveCertificate(t *testing.T) {
 	check("http", 307)
 	for _, mode := range []string{"root", "path", "port"} {
 		node := s.nodeShape(Node{Ingress: mode, ShortID: "nexample", PublicPort: 59000})
-		if !strings.HasPrefix(node.PublicURL, "https://"+testIP+":") {
+		if (mode == "port") != strings.HasPrefix(node.PublicURL, "https://"+testIP+":") {
 			t.Fatal(node)
 		}
 	}
