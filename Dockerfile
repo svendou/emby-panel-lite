@@ -23,7 +23,7 @@ USER relaydesk
 ENV DATA_DIR=/data \
     LISTEN_ADDR=0.0.0.0:8788 \
     PROXY_ADDR=0.0.0.0:58443
-EXPOSE 8788 58443
+EXPOSE 58442 58443
 VOLUME ["/data"]
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD wget -qO- http://127.0.0.1:8788/api/health || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD wget -qO- http://127.0.0.1:58442/api/health || exit 1
 ENTRYPOINT ["/app/relay-desk"]
