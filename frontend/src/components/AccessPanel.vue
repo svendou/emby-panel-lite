@@ -84,7 +84,7 @@ onUnmounted(()=>{closed=true;clearTimeout(timer)})
       <dl>
         <div><dt>面板入口</dt><dd>https://{{panel}}</dd></div>
         <div><dt>影视入口</dt><dd>https://{{media}}</dd></div>
-        <div v-if="state.expires"><dt>证书最早到期</dt><dd>{{fmt(state.expires)}}</dd></div>
+        <div v-if="state.expires"><dt>面板与影视证书最早到期</dt><dd>{{fmt(state.expires)}}</dd></div>
         <div v-if="active"><dt>证书续期</dt><dd>{{managed?(state.managedCert?'Certbot · 每天检查两次':'复用证书 · 原任务续期'):'由外部反代负责'}}</dd></div>
         <div v-if="active && managed"><dt>最近检查</dt><dd :class="{offline:state.renewal?.failed}">{{state.renewal?fmt(state.renewal.time)+(state.renewal.failed?' · 失败，1 小时后重试':' · 正常'):'等待首次定时检查'}}</dd></div>
         <div v-if="trial"><dt>确认期限</dt><dd>{{fmt(state.deadline)}}</dd></div>
@@ -102,7 +102,7 @@ onUnmounted(()=>{closed=true;clearTimeout(timer)})
     </template>
     <template v-if="active">
       <p>后台仅监听 127.0.0.1，端口 {{settings.panelPort}} 和 {{settings.proxyPort}} 无需对公网开放。请保留 SSH 恢复通道。</p>
-      <p v-if="restore" class="warning">恢复后将重新监听原面板、影视和已启用的独立端口。{{managed?'将移除本项目托管的 Nginx 站点。':''}}请确认防火墙和访问协议，尤其是 HTTP 明文风险。原面板地址为 {{state.directPanel}}。</p>
+      <p v-if="restore" class="warning">恢复后将重新监听原面板、影视和已启用的独立端口。{{managed?'将移除本项目托管的 Nginx 站点，并清除节点的子域名绑定。':''}}请确认防火墙和访问协议，尤其是 HTTP 明文风险。原面板地址为 {{state.directPanel}}。</p>
       <div class="tools" style="margin-top:auto">
         <button class="soft" @click="update()" :disabled="pending"><Icon name="refresh" :class="{spin:pending}"/>刷新</button>
         <button v-if="!restore" class="danger" @click="restore=true">恢复直连</button>

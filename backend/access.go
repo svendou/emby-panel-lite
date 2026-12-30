@@ -39,6 +39,7 @@ type accessManager struct {
 	active       atomic.Pointer[routeConfig]
 	pending      atomic.Pointer[trial]
 	health       atomic.Pointer[trial]
+	nodeTrial    atomic.Pointer[trial]
 	busy         bool
 	report       string
 	failure      string
@@ -129,6 +130,7 @@ func (c *routeConfig) validate() error {
 	return nil
 }
 func hostname(h string) string { name, _, _ := strings.Cut(h, ":"); return name }
+
 func (c routeConfig) host(panel bool) string {
 	if panel {
 		return c.Panel
@@ -143,7 +145,7 @@ func (c routeConfig) forwarded(r *http.Request, panel bool) bool {
 	return loopback(r) && strings.EqualFold(strings.TrimSuffix(r.Host, ":443"), c.host(panel)) && r.Header.Get("X-Forwarded-Proto") == "https"
 }
 func (s *Server) viaHTTPS(r *http.Request, panel bool) bool {
-	if r.TLS != nil {
+	if r.TLS != nil || (!panel && verifiedNodeHost(r) != "") {
 		return true
 	}
 	if c := s.access.active.Load(); c != nil && c.forwarded(r, panel) {
@@ -166,6 +168,9 @@ func (s *Server) domainRequest(w http.ResponseWriter, r *http.Request, panel boo
 		if t == nil {
 			t = s.access.health.Load()
 		}
+		if nt := s.access.nodeTrial.Load(); nt != nil && nt.forwarded(r, panel) && (t == nil || !t.forwarded(r, panel)) {
+			t = nt
+		}
 		if t != nil && t.forwarded(r, panel) && r.Method == "GET" {
 			fmt.Fprintf(w, "%s-%t", t.Token, panel)
 		} else {
@@ -176,6 +181,9 @@ func (s *Server) domainRequest(w http.ResponseWriter, r *http.Request, panel boo
 	c := s.access.active.Load()
 	if c == nil && !s.access.matchesTrial(r, panel) {
 		return false
+	}
+	if !panel && c != nil && !c.forwarded(r, false) && s.routeNodeHost(w, r, *c) {
+		return true
 	}
 	if (panel && isTunnel(r)) || (c != nil && c.forwarded(r, panel)) || (panel && s.access.matchesTrial(r, panel)) {
 		next.ServeHTTP(w, r)
@@ -459,15 +467,21 @@ func (s *Server) switchAccess(target *routeConfig) error {
 			return rollback(err)
 		}
 	} else {
-		if _, err := s.db.Exec("DELETE FROM access_state"); err != nil {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return rollback(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec("DELETE FROM access_state; UPDATE node_entries SET node_domain=''"); err != nil {
 			return rollback(err)
 		}
 		if old.Mode == "managed" {
 			if _, err := a.helper(gatewayRequest{Action: "remove", Config: *old}); err != nil {
-				raw, _ := json.Marshal(old)
-				_, dbErr := s.db.Exec("INSERT OR REPLACE INTO access_state(id,config) VALUES(1,?)", string(raw))
-				return rollback(errors.Join(err, dbErr))
+				return rollback(err)
 			}
+		}
+		if err := tx.Commit(); err != nil {
+			return rollback(err)
 		}
 		a.expires = time.Time{}
 	}

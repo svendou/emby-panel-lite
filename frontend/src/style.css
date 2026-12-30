@@ -173,7 +173,10 @@ dialog::backdrop {background:#03060bc7;backdrop-filter:blur(5px)}
 .dialog-inner {padding:24px 28px;display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
 dialog h2 {font-size:23px}
 dialog h3 {overflow-wrap:anywhere}
-.dialog-inner>form,.credentials {display:grid;gap:16px}
+.dialog-inner>form,.node-fields,.credentials {display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+.node-fields .optional {color:var(--muted)}
+.node-fields input[aria-invalid="true"] {border-color:var(--danger)}
+.node-fields [role="alert"] {overflow-wrap:anywhere}
 .dialog-inner>.line:first-child button {color:var(--muted);background:var(--subtle)}
 .dialog-inner .actions {justify-content:flex-end;position:sticky;bottom:-1px;background:var(--surface);padding:12px 0;box-shadow:0 12px var(--surface);margin-bottom:-10px}
 dialog {scroll-padding-bottom:86px}
@@ -250,7 +253,7 @@ dd code {white-space:pre-wrap}
   .dialog-inner {padding:16px;gap:14px}
   .profile .pair {grid-template-columns:minmax(0,1fr)}
   .credentials .pair {gap:10px}
-  .dialog-inner>form {gap:12px}
+  .dialog-inner>form,.node-fields {gap:12px}
   .credentials {padding-top:12px}
   .segments span {font-size:14px;gap:2px}
   .segments svg {width:15px}

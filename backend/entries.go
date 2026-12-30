@@ -7,21 +7,23 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
 
-const nodeQuery = `SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at,short_id,secret IS NOT NULL,full_proxy,media_bytes
+const nodeQuery = `SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at,short_id,secret IS NOT NULL,full_proxy,media_bytes,coalesce(node_domain,'')
 FROM nodes JOIN node_entries ON node_id=id`
 
 func scanNode(row interface{ Scan(...any) error }) (Node, error) {
 	var n Node
-	err := row.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &n.Enabled, &n.Updated, &n.ShortID, &n.HasCredentials, &n.FullProxy, &n.MediaBytes)
+	err := row.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &n.Enabled, &n.Updated, &n.ShortID, &n.HasCredentials, &n.FullProxy, &n.MediaBytes, &n.NodeDomain)
 	return n, err
 }
 
@@ -49,6 +51,28 @@ func migrateEntries(db *sql.DB) error {
 				return err
 			}
 		}
+	}
+	var present bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('node_entries') WHERE name='node_domain')").Scan(&present); err != nil {
+		return err
+	}
+	if !present {
+		if _, err = tx.Exec("ALTER TABLE node_entries ADD COLUMN node_domain TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_node_entries_domain ON node_entries(node_domain) WHERE node_domain <> ''"); err != nil {
+		return err
+	}
+	// Older databases may contain duplicate paused ports. Keep them editable while preventing new collisions.
+	if _, err = tx.Exec(`CREATE TRIGGER IF NOT EXISTS reserve_port_insert BEFORE INSERT ON nodes
+    WHEN NEW.ingress='port' AND EXISTS(SELECT 1 FROM nodes WHERE ingress='port' AND public_port=NEW.public_port)
+    BEGIN SELECT RAISE(ABORT,'port in use'); END;
+    CREATE TRIGGER IF NOT EXISTS reserve_port_update BEFORE UPDATE OF ingress,public_port ON nodes
+    WHEN NEW.ingress='port' AND (OLD.ingress<>'port' OR OLD.public_port<>NEW.public_port)
+      AND EXISTS(SELECT 1 FROM nodes WHERE ingress='port' AND public_port=NEW.public_port AND id<>NEW.id)
+    BEGIN SELECT RAISE(ABORT,'port in use'); END;`); err != nil {
+		return err
 	}
 	rows, err := tx.Query("SELECT id FROM nodes WHERE id NOT IN (SELECT node_id FROM node_entries)")
 	if err != nil {
@@ -165,13 +189,15 @@ func (s *Server) showCredentials(w http.ResponseWriter, r *http.Request, id int6
 
 func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 	var in struct {
-		Name        string
-		TargetURL   string
-		PublicPort  int
-		Ingress     string
-		Enabled     bool
-		Credentials *credentials
-		FullProxy   *bool
+		Name          string
+		TargetURL     string
+		PublicPort    int
+		Ingress       string
+		Enabled       bool
+		Credentials   *credentials
+		FullProxy     *bool
+		UseNodeDomain *bool
+		DomainLabel   string
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&in) != nil {
 		http.Error(w, "节点格式有误", 400)
@@ -202,29 +228,49 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		}
 		in.Enabled = old.Enabled
 	}
+	var listener net.Listener
 	if in.Ingress == "port" {
-		if s.localOnly() && (old.Ingress != "port" || in.PublicPort != old.PublicPort) {
-			http.Error(w, "域名模式统一使用影视入口", 409)
+		changed := old.Ingress != "port" || old.PublicPort != in.PublicPort
+		if s.localOnly() && changed {
+			http.Error(w, "域名模式下不能新增独立端口", 409)
 			return
 		}
-		port := strconv.Itoa(in.PublicPort)
-		_, panel, _ := net.SplitHostPort(os.Getenv("LISTEN_ADDR"))
-		if in.PublicPort < 1 || in.PublicPort > 65535 || port == panel || port == os.Getenv("PANEL_PORT") || port == s.proxyPort() {
-			http.Error(w, "请使用 1 到 65535 之间的端口，避开面板和公共代理端口", 400)
-			return
-		}
-		if !s.domain() && in.Enabled && (old.Ingress != "port" || old.PublicPort != in.PublicPort) {
-			listener, err := net.Listen("tcp", ":"+port)
+		if changed {
+			var code int
+			listener, code, err = s.reservePort(id, in.PublicPort)
 			if err != nil {
-				http.Error(w, "端口已被占用或无法监听", 409)
+				jsonErr(w, code, err)
 				return
 			}
-			listener.Close()
+			defer func() {
+				if listener != nil {
+					listener.Close()
+				}
+			}()
 		}
 	} else {
 		in.PublicPort, _ = strconv.Atoi(s.proxyPort())
 	}
 
+	slug := old.ShortID
+	if id == 0 {
+		slug = "n" + strings.ToLower(rand.Text()[:7])
+	}
+	host, err := s.chooseDomain(old, slug, in.UseNodeDomain, in.DomainLabel)
+	if err != nil {
+		jsonErr(w, 409, err)
+		return
+	}
+	undo, err := s.changeDomain(old.NodeDomain, host)
+	if err != nil {
+		jsonErr(w, 409, err)
+		return
+	}
+	defer func() {
+		if undo != nil {
+			undo()
+		}
+	}()
 	tx, err := s.db.Begin()
 	if err != nil {
 		http.Error(w, "无法写入数据库", 500)
@@ -242,7 +288,7 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 			id, err = res.LastInsertId()
 		}
 		if err == nil {
-			err = addEntry(tx, id)
+			_, err = tx.Exec("INSERT INTO node_entries(node_id,short_id) VALUES(?,?)", id, slug)
 		}
 	} else {
 		_, err = tx.Exec(`UPDATE nodes SET name=?,target_url=?,public_port=?,ingress=?,status=?,latency=0,updated_at=CURRENT_TIMESTAMP WHERE id=?`, in.Name, in.TargetURL, in.PublicPort, in.Ingress, status, id)
@@ -255,9 +301,8 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 	if in.FullProxy != nil {
 		full = *in.FullProxy
 	}
-	var slug string
-	if err = tx.QueryRow("UPDATE node_entries SET full_proxy=? WHERE node_id=? RETURNING short_id", full, id).Scan(&slug); err != nil {
-		http.Error(w, "无法读取短地址", 500)
+	if _, err = tx.Exec("UPDATE node_entries SET full_proxy=?,node_domain=? WHERE node_id=?", full, host, id); err != nil {
+		http.Error(w, "无法保存节点入口", 409)
 		return
 	}
 	// Omitted keeps the old secret. An explicitly empty pair clears it.
@@ -287,9 +332,43 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		http.Error(w, "节点保存失败", 500)
 		return
 	}
+	undo = nil
+	if listener != nil && n.Enabled {
+		s.startPort(listener, n.PublicPort, id)
+		listener = nil
+	}
 	s.reconcilePortProxies()
 	if n.Enabled {
 		go s.checkNode(id)
 	}
 	jsonOut(w, map[string]any{"node": s.nodeShape(n)})
+}
+
+// Hold the actual socket until the transaction commits and transfer it to the server.
+func (s *Server) reservePort(id int64, port int) (net.Listener, int, error) {
+	p := strconv.Itoa(port)
+	if port < 1 || port > 65535 || p == panelPort() || p == os.Getenv("PANEL_PORT") || p == s.proxyPort() {
+		return nil, 400, errors.New("请使用 1 到 65535 之间的端口，避开面板和公共代理端口")
+	}
+	var name string
+	err := s.db.QueryRow("SELECT name FROM nodes WHERE ingress='port' AND public_port=? AND id<>? LIMIT 1", port, id).Scan(&name)
+	if err == nil {
+		return nil, 409, fmt.Errorf("端口 %d 已分配给「%s」，请更换端口", port, name)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, 500, errors.New("无法检查端口分配")
+	}
+	// Winsock can allow a wildcard listener alongside a listener bound only to loopback.
+	if runtime.GOOS == "windows" {
+		probe, e := net.Listen("tcp4", "127.0.0.1:"+p)
+		if e != nil {
+			return nil, 409, fmt.Errorf("端口 %d 已被系统占用或无法监听", port)
+		}
+		probe.Close()
+	}
+	ln, err := net.Listen("tcp", "0.0.0.0:"+p)
+	if err != nil {
+		return nil, 409, fmt.Errorf("端口 %d 已被系统占用或无法监听", port)
+	}
+	return ln, 0, nil
 }

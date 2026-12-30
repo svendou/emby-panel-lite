@@ -2,13 +2,36 @@
 import {computed, onMounted, onUnmounted, ref} from 'vue'
 import Icon from './Icon.vue'
 
-const props = defineProps(['kind','node','settings','api','copy','insecure'])
+const props = defineProps(['kind','node','nodes','settings','api','copy','insecure'])
 const emit = defineEmits(['close','saved'])
 const dialog = ref()
 const n = props.node
 const form = ref({name:n?.name || '', targetUrl:n?.targetUrl || '', ingress:n?.ingress==='port' ? 'port' : 'root',
   fullProxy:n ? !!n.fullProxy : true, port:n?.ingress === 'port' ? String(n.publicPort) : ''})
-const modes = {root:'短地址', port:'独立端口'}
+const suffix = props.settings.accessMode==='managed' && props.settings.nodeSuffix
+const modes = suffix ? {root:'短地址',domain:'独立子域名'} : {root:'短地址',port:'独立端口'}
+const mode = ref(suffix ? (n?.nodeDomain || !n ? 'domain' : 'root') : form.value.ingress)
+const label = ref(n?.nodeDomain?.split('.')[0] || '')
+const prefix = computed(()=>label.value.trim().toLowerCase() || n?.shortId || '')
+const domain = computed(()=> (prefix.value || '短ID')+'.'+suffix)
+const conflict = computed(()=>{
+  const port=Number(form.value.port)
+  const others=props.nodes.filter(item=>item.id!==n?.id)
+  if(mode.value==='port' && !viaDomain && form.value.port){
+    if(!/^\d{1,5}$/.test(form.value.port) || port<1 || port>65535) return '请输入 1 到 65535 之间的整数'
+    if(port===Number(props.settings.panelPort))return '端口 '+port+' 已用于管理面板'
+    if(port===Number(props.settings.proxyPort))return '端口 '+port+' 已用于公共代理'
+    const taken=others.find(item=>item.ingress==='port' && item.publicPort===port)
+    if(taken)return '端口 '+port+' 已分配给「'+taken.name+'」，请更换端口'
+  }
+  if(mode.value==='domain'){
+    if(prefix.value && !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(prefix.value))return '请使用英文字母、数字或中间的连字符'
+    if([props.settings.publicBase,props.settings.panelURL].includes('https://'+domain.value))return '此域名已用于面板或公共代理'
+    const taken=others.find(item=>item.nodeDomain===domain.value)
+    if(taken)return '该域名已分配给「'+taken.name+'」'
+  }
+  return ''
+})
 const playback = [{full:true,label:'全程代理'},{full:false,label:'普通代理'}]
 const preview = computed(() => (props.settings.publicBase || '') + '/' + (n?.shortId || '短ID'))
 const viaDomain=props.settings.accessMode && props.settings.accessMode!=='direct'
@@ -18,7 +41,7 @@ const entry = computed(() => {
   try {
     const u = new URL(n.publicUrl)
     const tls = u.protocol === 'https:'
-    return {'主机':u.hostname, '路径':u.pathname, '端口':u.port || (tls ? '443' : '80'), HTTPS:tls ? '开启' : '关闭'}
+    return {'主机':u.hostname, '路径':u.pathname==='/'?'留空':u.pathname, '端口':u.port || (tls ? '443' : '80'), HTTPS:tls ? '开启' : '关闭'}
   } catch { return null }
 })
 const busy = ref(false)
@@ -80,7 +103,9 @@ async function submit() {
       emit('saved', null)
       return
     }
-    const {name,targetUrl,ingress,port} = form.value
+    if(conflict.value)return
+    const {name,targetUrl,port} = form.value
+    const ingress=viaDomain ? form.value.ingress : mode.value
     if (!name.trim()) throw Error('请填写节点名称')
     let url
     try { url = new URL(targetUrl.trim()) } catch { throw Error('请输入完整的 HTTPS 上游地址') }
@@ -93,6 +118,10 @@ async function submit() {
       if ([shared,Number(props.settings.panelPort)].includes(publicPort)) throw Error('独立端口不能占用面板或公共代理端口')
     }
     const data = {name:name.trim(), targetUrl:targetUrl.trim(), ingress, publicPort, fullProxy:form.value.fullProxy, enabled:n?.enabled ?? true}
+    if(suffix){
+      data.useNodeDomain=mode.value==='domain'
+      data.domainLabel=label.value.trim()
+    }
     if (remove.value) data.credentials = {username:'',password:''}
     else if (replace.value && (secret.value.username || secret.value.password)) data.credentials = secret.value
     const result = await props.api(endpoint,n ? 'PUT' : 'POST',data)
@@ -118,7 +147,7 @@ async function submit() {
         <div class="copy-line"><code>{{ n.publicUrl }}</code><button class="soft" @click="copyValue(n.publicUrl,'地址')"><Icon name="copy"/>复制地址</button></div>
         <dl v-if="entry">
           <div v-for="(value,key) in entry" :key="key"><dt>{{ key }}</dt><dd>{{ value }}
-            <button v-if="key !== 'HTTPS'" class="icon" :aria-label="'复制'+key" @click="copyValue(value,key)"><Icon name="copy"/></button></dd></div>
+            <button v-if="key !== 'HTTPS' && value !== '留空'" class="icon" :aria-label="'复制'+key" @click="copyValue(value,key)"><Icon name="copy"/></button></dd></div>
         </dl>
         <p v-if="entry?.HTTPS === '关闭'" class="warning">该入口使用 HTTP，公网登录会明文传输凭据。</p>
         <div class="line"><h3>客户端入口</h3><button class="soft" :disabled="checking||!n.enabled" @click="checkEntry">{{checking?'检测中…':'检测入口'}}</button></div>
@@ -138,19 +167,29 @@ async function submit() {
       </template>
       <form v-else @submit.prevent="submit" novalidate autocomplete="off">
         <p v-if="kind === 'delete'">确定删除「{{ n.name }}」？该节点的入口、账号密码和流量记录将一起删除，无法恢复。</p>
-        <template v-else>
+        <fieldset v-else class="node-fields" :disabled="busy">
           <label>节点名称<input v-model="form.name" autofocus maxlength="100" placeholder="例如：墨云阁" required></label>
           <label>上游 Emby 地址<input type="url" v-model="form.targetUrl" placeholder="https://media.example.com:443" required autocapitalize="off" spellcheck="false"></label>
-          <fieldset v-if="!viaDomain"><legend>入口地址格式</legend>
+          <fieldset v-if="!viaDomain || suffix"><legend>入口地址格式</legend>
             <div class="segments">
               <label v-for="(label,key) in modes" :key="key">
-                <input type="radio" v-model="form.ingress" name="mode" :value="key">
-                <span><Icon v-if="form.ingress===key" name="check"/>{{ label }}</span>
+                <input type="radio" v-model="mode" name="mode" :value="key">
+                <span><Icon v-if="mode===key" name="check"/>{{ label }}</span>
               </label>
             </div>
           </fieldset>
-          <label v-if="!viaDomain && form.ingress==='port'">独立端口<input v-model="form.port" inputmode="numeric" type="text" maxlength="5" placeholder="1 – 65535"></label>
-          <p v-else class="mode-hint">地址预览 <code>{{ preview }}</code>{{form.ingress==='port'?'（独立端口仅在恢复直连后启用）':''}}</p>
+          <template v-if="mode==='domain'">
+            <label>子域名 <span class="optional">选填</span>
+              <input v-model="label" type="text" maxlength="63" :placeholder="n?.shortId || '留空使用节点短 ID'" autocapitalize="off" spellcheck="false" :aria-invalid="!!conflict" aria-describedby="entry-help">
+            </label>
+            <p class="mode-hint" id="entry-help"><code>https://{{domain}}</code> · 443 · 路径留空<br>请将 {{prefix?domain:'*.'+suffix}} 的 A 记录指向 VPS。保存时自动配置 Nginx 并申请证书。</p>
+          </template>
+          <template v-else-if="!viaDomain && mode==='port'">
+            <label>独立端口<input v-model="form.port" inputmode="numeric" type="text" maxlength="5" placeholder="例如 58444" :aria-invalid="!!conflict" aria-describedby="entry-help"></label>
+            <p class="mode-hint" id="entry-help">每个节点使用不同的 TCP 端口，请在防火墙放行。客户端路径留空。</p>
+          </template>
+          <p v-else class="mode-hint">地址预览 <code>{{ preview }}</code>{{form.ingress==='port' && viaDomain?'（独立端口仅在恢复直连后启用）':''}}</p>
+          <p v-if="conflict" role="alert">{{conflict}}</p>
           <fieldset><legend>播放方式</legend>
             <div class="segments">
               <label v-for="option in playback" :key="option.label">
@@ -174,11 +213,12 @@ async function submit() {
             <p v-else>{{ remove ? '保存后将清除已存账号和密码' : '已加密保存，未替换时保留原凭据' }}</p>
             <p class="warning" v-if="replace && insecure">面板使用 HTTP，请通过 HTTPS 或 SSH 隧道保存凭据。</p>
           </div>
-        </template>
-        <p v-if="error" role="alert">{{ error }}</p>
+        </fieldset>
+        <p v-if="busy && mode==='domain' && kind!=='delete'" role="status">正在配置 HTTPS，签发证书可能需要几分钟。</p>
+        <p v-if="error && !conflict" role="alert">{{ error }}</p>
         <div class="actions">
           <button type="button" class="soft" @click="close" :disabled="busy">取消</button>
-          <button :class="kind==='delete'?'destructive':'primary'" :disabled="busy">{{ busy ? '处理中…' : kind==='delete' ? '确认删除' : n ? '保存修改' : '保存节点' }}</button>
+          <button :class="kind==='delete'?'destructive':'primary'" :disabled="busy || (kind!=='delete' && !!conflict)">{{ busy ? (mode==='domain' && kind!=='delete'?'配置中…':'处理中…') : kind==='delete' ? '确认删除' : n ? '保存修改' : '保存节点' }}</button>
         </div>
       </form>
     </div>

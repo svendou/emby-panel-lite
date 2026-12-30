@@ -65,6 +65,7 @@ type Node struct {
 	Latency        int     `json:"latency"`
 	Traffic        float64 `json:"traffic"`
 	Mode           string  `json:"mode"`
+	NodeDomain     string  `json:"nodeDomain"`
 	Updated        string  `json:"updated"`
 	Enabled        bool    `json:"enabled"`
 }
@@ -523,7 +524,10 @@ func (s *Server) nodeShape(n Node) Node {
 	if n.Ingress == "port" && s.domain() {
 		n.Mode = "共享短地址"
 	}
-	if n.Ingress == "port" && !s.domain() {
+	if c := s.access.active.Load(); c != nil && c.allowsNode(n.NodeDomain) {
+		n.Mode = "独立域名"
+		n.PublicURL = "https://" + n.NodeDomain
+	} else if n.Ingress == "port" && !s.domain() {
 		base, err := url.Parse(s.publicBase())
 		if err == nil {
 			base.Host = net.JoinHostPort(base.Hostname(), strconv.Itoa(n.PublicPort))
@@ -585,19 +589,37 @@ func (s *Server) reconcilePortProxies() {
 		if _, ok := s.portServers[port]; ok {
 			continue
 		}
-		addr := fmt.Sprintf("0.0.0.0:%d", port)
-		nodeID := id
-		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			s.proxyForNode(w, r, nodeID, strings.TrimPrefix(r.URL.Path, "/"), "")
-		})
-		srv := &http.Server{Addr: addr, Handler: handler}
-		s.portServers[port] = srv
-		go func(port int, server *http.Server) {
-			if err := s.serve(server, false); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Printf("port proxy %d stopped: %v", port, err)
-			}
-		}(port, srv)
+		ln, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", port))
+		if err != nil {
+			log.Printf("port proxy %d: %v", port, err)
+			continue
+		}
+		s.startPortLocked(ln, port, id)
 	}
+}
+func (s *Server) startPort(ln net.Listener, port int, id int64) {
+	s.portMu.Lock()
+	defer s.portMu.Unlock()
+	s.startPortLocked(ln, port, id)
+}
+func (s *Server) startPortLocked(ln net.Listener, port int, id int64) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.proxyForNode(w, r, id, strings.TrimPrefix(r.URL.Path, "/"), "")
+	})
+	addr := fmt.Sprintf("0.0.0.0:%d", port)
+	srv := &http.Server{Addr: addr, Handler: s.enforceProtocol(handler, addr, false), ReadHeaderTimeout: 12 * time.Second, IdleTimeout: 2 * time.Minute}
+	s.portServers[port] = srv
+	pl := s.certs.listener(ln)
+	go func() {
+		if err := srv.Serve(pl); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("port proxy %d stopped: %v", port, err)
+		}
+		s.portMu.Lock()
+		defer s.portMu.Unlock()
+		if s.portServers[port] == srv {
+			delete(s.portServers, port)
+		}
+	}()
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
@@ -706,16 +728,12 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		nextEnabled := enabled == 0
+		var listener net.Listener
 		if nextEnabled && ingress == "port" && !s.localOnly() {
-			listener, err := net.Listen("tcp", ":"+strconv.Itoa(publicPort))
+			var code int
+			listener, code, err = s.reservePort(id, publicPort)
 			if err != nil {
-				http.Error(w, "端口已被占用或无法监听", 409)
-				return
-			}
-			listener.Close()
-			var existing int
-			if err := s.db.QueryRow(`SELECT COUNT(*) FROM nodes WHERE ingress='port' AND public_port=? AND enabled=1 AND id<>?`, publicPort, id).Scan(&existing); err == nil && existing > 0 {
-				jsonErr(w, http.StatusConflict, errors.New("独立端口已经被其他节点使用"))
+				jsonErr(w, code, err)
 				return
 			}
 		}
@@ -724,16 +742,33 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 			nextStatus = "checking"
 		}
 		if _, err := s.db.Exec(`UPDATE nodes SET status=?,enabled=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`, nextStatus, boolInt(nextEnabled), id); err != nil {
+			if listener != nil {
+				listener.Close()
+			}
 			jsonErr(w, 500, err)
 			return
 		}
 		if nextEnabled {
+			if listener != nil {
+				s.startPort(listener, publicPort, id)
+			}
 			go s.checkNode(id)
 		}
 		s.reconcilePortProxies()
 		jsonOut(w, map[string]any{"status": nextStatus, "enabled": nextEnabled})
 	case http.MethodDelete:
+		var host string
+		if err := s.db.QueryRow("SELECT node_domain FROM node_entries WHERE node_id=?", id).Scan(&host); err != nil {
+			http.Error(w, "节点不存在，请刷新", 404)
+			return
+		}
+		undo, err := s.changeDomain(host, "")
+		if err != nil {
+			jsonErr(w, 409, err)
+			return
+		}
 		if _, err := s.db.Exec(`DELETE FROM nodes WHERE id=?`, id); err != nil {
+			undo()
 			jsonErr(w, 500, err)
 			return
 		}
@@ -804,11 +839,13 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		out["publicBase"] = s.publicBase()
 		out["panelURL"] = s.displayPanel()
 		out["accessMode"] = "direct"
+		out["nodeSuffix"] = ""
 		if s.access.local.Load() {
 			out["localOnly"] = "true"
 		}
 		if c := s.access.active.Load(); c != nil {
 			out["accessMode"] = c.Mode
+			out["nodeSuffix"] = c.nodeSuffix()
 			out["certificateWarning"] = s.domainWarning()
 		} else {
 			out["certificateWarning"] = s.certs.warning()

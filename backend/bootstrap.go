@@ -56,7 +56,7 @@ func (s *Server) bootstrapCommand(args []string) error {
 				return err
 			}
 		}
-		if _, err := s.db.Exec("DELETE FROM access_state"); err != nil {
+		if _, err := s.db.Exec("BEGIN; DELETE FROM access_state; UPDATE node_entries SET node_domain=''; COMMIT"); err != nil {
 			return err
 		}
 		for _, suffix := range []string{"request", "result", "local"} {
@@ -125,6 +125,11 @@ func (s *Server) startBootstrap() {
 			e := errors.Join(err, s.cancelTrial(""))
 			s.setupResult("失败：" + e.Error())
 			return
+		}
+		if req.Config.Mode == "managed" {
+			if _, err := s.db.Exec("INSERT OR REPLACE INTO settings(key,value) VALUES('publicHost',?)", req.IP); err != nil {
+				log.Printf("保存托管公网地址失败: %v", err)
+			}
 		}
 		s.setupResult("完成")
 	}()

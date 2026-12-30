@@ -173,7 +173,9 @@ func TestGuard(t *testing.T) {
 }
 
 func testChain(t *testing.T, dir string, c routeConfig) *x509.CertPool {
-	ca := newTestAuthority(t)
+	return testChainWithAuthority(t, dir, c, newTestAuthority(t))
+}
+func testChainWithAuthority(t *testing.T, dir string, c routeConfig, ca *testAuthority) *x509.CertPool {
 	mustOK(t, os.MkdirAll(dir, 0700))
 	key, k, err := generateKey()
 	mustOK(t, err)

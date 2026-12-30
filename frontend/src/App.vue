@@ -68,7 +68,8 @@ function reset() {
 }
 async function api(path,method='GET',body,headers={}) {
   const controller = new AbortController()
-  const timer=setTimeout(()=>controller.abort(),path.endsWith('refresh')||path==='/api/access'?90000:15000)
+  const nodeWrite = /^\/api\/nodes(?:\/\d+)?$/.test(path) && method!=='GET'
+  const timer=setTimeout(()=>controller.abort(),nodeWrite?780000:path.endsWith('refresh')||path==='/api/access'?90000:15000)
   try {
     const res=await fetch(path,{method,cache:'no-store',credentials:'same-origin',signal:controller.signal,
       headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)})
@@ -382,7 +383,7 @@ onUnmounted(()=>{
         </section>
       </template>
     </main>
-    <NodeDialog v-if="modal" v-bind="modal" :settings="settings" :api="api" :copy="copy" :insecure="insecure" @close="modal=null" @saved="saved"/>
+    <NodeDialog v-if="modal" v-bind="modal" :nodes="nodes" :settings="settings" :api="api" :copy="copy" :insecure="insecure" @close="modal=null" @saved="saved"/>
     <div v-if="notice" class="toast" role="status">{{notice}}</div>
   </template>
 </template>

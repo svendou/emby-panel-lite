@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"crypto/tls"
 	"errors"
-	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -142,16 +141,4 @@ func (s *Server) enforceProtocol(next http.Handler, addr string, panel bool) htt
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-func (s *Server) serve(srv *http.Server, panel bool) error {
-	ln, err := net.Listen("tcp", srv.Addr)
-	if err != nil {
-		return err
-	}
-	srv.Handler = s.enforceProtocol(srv.Handler, srv.Addr, panel)
-	srv.ReadHeaderTimeout = 12 * time.Second
-	srv.IdleTimeout = 2 * time.Minute
-	log.Printf("listening on %s, TLS=%t", srv.Addr, s.certs.current.Load() != nil)
-	return srv.Serve(s.certs.listener(ln))
 }

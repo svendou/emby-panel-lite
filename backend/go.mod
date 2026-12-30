@@ -7,6 +7,7 @@ toolchain go1.26.12
 require (
 	github.com/pquerna/otp v1.5.0
 	golang.org/x/crypto v0.62.0
+	golang.org/x/net v0.65.0
 	modernc.org/sqlite v1.39.1
 )
 

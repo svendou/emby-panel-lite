@@ -22,6 +22,9 @@ func discoveryPath(rest string) (bool, bool) {
 // never determine where an Emby client will subsequently send credentials.
 func (s *Server) advertisedAddress(r *http.Request, entry string) string {
 	base := s.publicBase()
+	if host := verifiedNodeHost(r); host != "" {
+		return "https://" + host
+	}
 	if entry == "" && !s.domain() {
 		addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
 		u, err := url.Parse(base)

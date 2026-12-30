@@ -36,10 +36,11 @@ const lineage = certRoot + "/live/emby-panel-lite"
 const managedLabel = "# Managed by emby-panel-lite. Do not edit.\n"
 
 type gatewayRequest struct {
-	Action  string
-	Config  routeConfig
-	Install bool
-	IP      string
+	Action   string
+	NodeHost string
+	Config   routeConfig
+	Install  bool
+	IP       string
 }
 type gatewayReply struct{ Message, Error string }
 
@@ -130,6 +131,7 @@ type ownership struct {
 	Hash     string
 	Local    bool
 	CertHash string
+	Nodes    []string `json:",omitempty"`
 }
 
 var certFiles = regexp.MustCompile(`(?m)^    ssl_certificate ([^;]+);`)
@@ -162,11 +164,11 @@ func (g *gateway) owned() (*ownership, []byte, error) {
 	}
 	return &owner, body, nil
 }
-func (g *gateway) write(c routeConfig, body string, local bool) error {
+func (g *gateway) write(c routeConfig, body string, local bool, hosts ...string) error {
 	if _, _, err := g.owned(); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(ownership{c, hashConfig([]byte(body)), local, chainHash([]byte(body))})
+	raw, err := json.Marshal(ownership{Config: c, Hash: hashConfig([]byte(body)), Local: local, CertHash: chainHash([]byte(body)), Nodes: hosts})
 	if err != nil {
 		return err
 	}
@@ -270,7 +272,12 @@ func nginxConfig(c routeConfig, panelPort, mediaPort string, dirs [2]string, loc
 			continue
 		}
 		port := []string{panelPort, mediaPort}[i]
-		fmt.Fprintf(&b, `server {
+		writeTLSHost(&b, host, dirs[i], port)
+	}
+	return b.String(), nil
+}
+func writeTLSHost(b *strings.Builder, host, dir, port string) {
+	fmt.Fprintf(b, `server {
     listen 443 ssl;
     server_name %s;
     ssl_certificate %s/fullchain.pem;
@@ -294,9 +301,7 @@ func nginxConfig(c routeConfig, panelPort, mediaPort string, dirs [2]string, loc
         proxy_send_timeout 3600s;
     }
 }
-`, host, dirs[i], dirs[i], port)
-	}
-	return b.String(), nil
+`, host, dir, dir, port)
 }
 
 var namesDirective = regexp.MustCompile(`(?m)\bserver_name\s+([^;]+);`)
@@ -360,6 +365,20 @@ func (g *gateway) handle(req gatewayRequest) (msg string, err error) {
 	if c.validate() != nil || c.Mode != "managed" {
 		return "", errors.New("托管域名无效")
 	}
+	switch req.Action {
+	case "add-node", "drop-node", "restore-node":
+		if !c.allowsNode(req.NodeHost) {
+			return "", errors.New("无效的节点域名")
+		}
+		if req.Action == "add-node" {
+			check := c
+			check.Media = req.NodeHost
+			if err := checkDNS(check, req.IP); err != nil {
+				return "", err
+			}
+		}
+		return "", g.nodeSite(req)
+	}
 	if req.Action == "remove" {
 		return "", g.remove(&c)
 	}
@@ -383,6 +402,9 @@ func (g *gateway) configure(c routeConfig, apply, install bool) (msg string, err
 	}
 	if owner != nil && owner.Config != c {
 		return "", errors.New("存在其他托管配置，请先用脚本检查并清理本项目的旧入口")
+	}
+	if owner != nil && len(owner.Nodes) > 0 {
+		return "", errors.New("当前托管入口已有独立子域名，请从节点管理中修改")
 	}
 	dirs, reuse := g.findPair(c)
 	if err = g.dependencies(apply && install, !reuse); err != nil {
@@ -477,9 +499,20 @@ func (g *gateway) renew() error {
 	if err != nil || owner == nil {
 		return err
 	}
+	var renewErr error
+	var names []string
 	if owner.Local {
-		if _, err = g.run("certbot", certbotArgs("renew", "--cert-name", "emby-panel-lite", "--quiet")...); err != nil {
-			return err
+		names = append(names, "emby-panel-lite")
+	}
+	for _, host := range owner.Nodes {
+		if !owner.Config.allowsNode(host) {
+			return errors.New("节点域名配置异常")
+		}
+		names = append(names, nodeCertName(host))
+	}
+	for _, name := range names {
+		if _, e := g.run("certbot", certbotArgs("renew", "--cert-name", name, "--quiet", "--no-random-sleep-on-renew")...); e != nil {
+			renewErr = errors.Join(renewErr, fmt.Errorf("%s: %w", name, e))
 		}
 	}
 	hash := chainHash(body)
@@ -487,13 +520,14 @@ func (g *gateway) renew() error {
 		return errors.New("读取域名证书失败")
 	}
 	if owner.CertHash == hash {
-		return nil
+		return renewErr
 	}
 	files := certFiles.FindAllSubmatch(body, -1)
-	if len(files) != 2 {
+	hosts := append([]string{owner.Config.Panel, owner.Config.Media}, owner.Nodes...)
+	if len(files) != len(hosts) {
 		return errors.New("托管站点证书配置异常")
 	}
-	for i, host := range []string{owner.Config.Panel, owner.Config.Media} {
+	for i, host := range hosts {
 		if !g.certificate(filepath.Dir(string(files[i][1])), host) {
 			return errors.New("续期证书或私钥校验失败，Nginx 继续使用原有证书")
 		}
@@ -506,5 +540,5 @@ func (g *gateway) renew() error {
 	if err != nil {
 		return err
 	}
-	return writePrivate(g.state, raw)
+	return errors.Join(renewErr, writePrivate(g.state, raw))
 }
