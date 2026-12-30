@@ -84,9 +84,23 @@ func (s *Server) chooseDomain(old Node, slug string, use *bool, label string) (s
 	return host, nil
 }
 
+type domainProgress struct{ key, stage string }
+
+func (s *Server) domainProgress(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "仅支持 GET", 405)
+		return
+	}
+	stage := ""
+	if p := s.access.nodeProgress.Load(); p != nil && p.key == r.Header.Get("X-Node-Task") {
+		stage = p.stage
+	}
+	jsonOut(w, map[string]string{"stage": stage})
+}
+
 // Serialize with access switches and node edits. No SQLite transaction is held during ACME.
 // Stage and verify the new vhost before retiring the previous one.
-func (s *Server) changeDomain(from, to string) (func(), error) {
+func (s *Server) changeDomain(from, to string, report func(string)) (func(), error) {
 	if from == to {
 		return func() {}, nil
 	}
@@ -100,7 +114,7 @@ func (s *Server) changeDomain(from, to string) (func(), error) {
 		if host == "" {
 			return nil
 		}
-		_, err := a.helper(gatewayRequest{Action: action, Config: *c, IP: ip, NodeHost: host})
+		_, err := a.helper(gatewayRequest{Action: action, Config: *c, IP: ip, NodeHost: host, progress: report})
 		return err
 	}
 	if to != "" {
@@ -108,7 +122,11 @@ func (s *Server) changeDomain(from, to string) (func(), error) {
 			return nil, err
 		}
 		trialConfig := *c
+		trialConfig.Panel = ""
 		trialConfig.Media = to
+		if report != nil {
+			report("正在验证新入口的 HTTPS 证书和转发")
+		}
 		t := &trial{routeConfig: trialConfig, Token: rand.Text()}
 		a.nodeTrial.Store(t)
 		var err error

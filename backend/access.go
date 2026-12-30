@@ -40,6 +40,7 @@ type accessManager struct {
 	pending      atomic.Pointer[trial]
 	health       atomic.Pointer[trial]
 	nodeTrial    atomic.Pointer[trial]
+	nodeProgress atomic.Pointer[domainProgress]
 	busy         bool
 	report       string
 	failure      string
@@ -61,6 +62,10 @@ func (s *Server) loadAccess() error {
 	if _, err := s.db.Exec("CREATE TABLE IF NOT EXISTS access_state (id INTEGER PRIMARY KEY CHECK(id=1), config TEXT NOT NULL)"); err != nil {
 		return err
 	}
+	return s.readAccess()
+}
+
+func (s *Server) readAccess() error {
 	var raw string
 	err := s.db.QueryRow("SELECT config FROM access_state WHERE id=1").Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -73,7 +78,7 @@ func (s *Server) loadAccess() error {
 	if json.Unmarshal([]byte(raw), &c) != nil || c.validate() != nil {
 		return errors.New("入口配置损坏，拒绝降级至公网监听")
 	}
-	a.active.Store(&c)
+	s.access.active.Store(&c)
 	return nil
 }
 
@@ -201,6 +206,10 @@ func probeWithRoots(t *trial, roots *x509.CertPool) (time.Time, error) {
 	var earliest time.Time
 	for _, panel := range []bool{true, false} {
 		host := t.host(panel)
+		// A node change only adds a media host. The panel is already active.
+		if panel && host == "" {
+			continue
+		}
 		// Pin connections to the local reverse proxy. Never let a submitted name select a remote target.
 		tr := &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {

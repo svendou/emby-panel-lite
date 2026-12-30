@@ -41,8 +41,10 @@ type gatewayRequest struct {
 	Config   routeConfig
 	Install  bool
 	IP       string
+	Track    bool
+	progress func(string)
 }
-type gatewayReply struct{ Message, Error string }
+type gatewayReply struct{ Message, Error, Stage string }
 
 func gatewayCall(req gatewayRequest) (string, error) {
 	conn, err := net.DialTimeout("unix", gatewaySocket, 3*time.Second)
@@ -51,17 +53,30 @@ func gatewayCall(req gatewayRequest) (string, error) {
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(12 * time.Minute))
+	req.Track = req.progress != nil
 	if err = json.NewEncoder(conn).Encode(req); err != nil {
 		return "", err
 	}
-	var result gatewayReply
-	if err = json.NewDecoder(io.LimitReader(conn, 8192)).Decode(&result); err != nil {
-		return "", errors.New("托管服务未响应，请查看 systemd 日志")
+	return readGatewayReply(conn, req.progress)
+}
+
+func readGatewayReply(r io.Reader, progress func(string)) (string, error) {
+	dec := json.NewDecoder(io.LimitReader(r, 16384))
+	for {
+		var result gatewayReply
+		if err := dec.Decode(&result); err != nil {
+			return "", errors.New("托管服务未响应，请查看 systemd 日志")
+		}
+		if result.Error != "" {
+			return "", errors.New(result.Error)
+		}
+		if result.Stage == "" {
+			return result.Message, nil
+		}
+		if progress != nil {
+			progress(result.Stage)
+		}
 	}
-	if result.Error != "" {
-		return "", errors.New(result.Error)
-	}
-	return result.Message, nil
 }
 
 func gatewayMain(action string) error {
@@ -88,11 +103,15 @@ func gatewayMain(action string) error {
 	if json.NewDecoder(io.LimitReader(os.Stdin, 4096)).Decode(&in) != nil {
 		return errors.New("无效的托管请求")
 	}
+	enc := json.NewEncoder(os.Stdout)
+	if in.Track {
+		in.progress = func(stage string) { _ = enc.Encode(gatewayReply{Stage: stage}) }
+	}
 	out.Message, err = g.handle(in)
 	if err != nil {
 		out.Error = err.Error()
 	}
-	return json.NewEncoder(os.Stdout).Encode(out)
+	return enc.Encode(out)
 }
 
 type gateway struct {
@@ -371,6 +390,9 @@ func (g *gateway) handle(req gatewayRequest) (msg string, err error) {
 			return "", errors.New("无效的节点域名")
 		}
 		if req.Action == "add-node" {
+			if req.progress != nil {
+				req.progress("正在检查 DNS 解析")
+			}
 			check := c
 			check.Media = req.NodeHost
 			if err := checkDNS(check, req.IP); err != nil {

@@ -261,7 +261,13 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		jsonErr(w, 409, err)
 		return
 	}
-	undo, err := s.changeDomain(old.NodeDomain, host)
+	var report func(string)
+	if key := r.Header.Get("X-Node-Task"); key != "" && len(key) <= 64 && old.NodeDomain != host {
+		defer s.access.nodeProgress.Store(nil)
+		report = func(stage string) { s.access.nodeProgress.Store(&domainProgress{key, stage}) }
+		report("正在等待托管服务")
+	}
+	undo, err := s.changeDomain(old.NodeDomain, host, report)
 	if err != nil {
 		jsonErr(w, 409, err)
 		return

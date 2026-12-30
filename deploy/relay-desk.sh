@@ -297,17 +297,20 @@ update_service() {
 }
 
 show_urls() {
-  local version="${1:-}" urls address="" scheme=http
+  local version="${1:-}" urls address="" scheme=http detail="${2:-all}"
   # Older binaries start the web service when given an unknown flag.
   case "$version" in
     v0.[0-5].*|旧版本|已安装) ;;
     *)
-      if ! urls="$(DATA_DIR="$DATA_DIR" timeout 2s "$BINARY" --access-status 2>/dev/null)"; then
+      if ! urls="$(DATA_DIR="$DATA_DIR" LISTEN_ADDR="0.0.0.0:$PANEL_PORT" PROXY_ADDR="0.0.0.0:$PROXY_PORT" \
+        PUBLIC_BASE_URL="$PUBLIC_BASE_URL" TLS_CERT_FILE="${TLS_CERT_FILE:-}" TLS_KEY_FILE="${TLS_KEY_FILE:-}" \
+        timeout 2s "$BINARY" --access-status "$detail" 2>/dev/null)"; then
         printf '入口地址: 暂时无法读取\n'
         return
       fi
       if [ -n "$urls" ]; then
-        printf '%s\n' "${urls/公共代理:/影视入口:}"
+        # Old releases print the shared base without a node path. It cannot be used for login.
+        printf '%s\n' "$urls" | sed '/^公共代理: /d'
         return
       fi ;;
   esac
@@ -321,7 +324,7 @@ show_urls() {
     *) address="$(DATA_DIR="$DATA_DIR" timeout 2s "$BINARY" --public-host 2>/dev/null || true)" ;;
   esac
   address="${address:-$PUBLIC_HOST}"
-  printf '管理面板: %s://%s:%s\n影视入口: %s://%s:%s\n' "$scheme" "$address" "$PANEL_PORT" "$scheme" "$address" "$PROXY_PORT"
+  printf '管理面板: %s://%s:%s\n' "$scheme" "$address" "$PANEL_PORT"
 }
 
 access_menu() {
@@ -595,7 +598,7 @@ interactive_menu() {
     title="主菜单  |  状态: $service_state  |  版本: $app_version"
     # Resolve once per visit. Arrow-key redraws must not query SQLite again.
     if [ -x "$BINARY" ] && [ -s "$DATA_DIR/emby-panel.db" ]; then
-      title+=$'\n'"$(show_urls "$app_version")"
+      title+=$'\n'"$(show_urls "$app_version" summary)"
     fi
     choose_menu "$title" '服务管理' '账号管理' '数据管理' '入口管理' '卸载管理' '退出'
     case "$MENU_RESULT" in

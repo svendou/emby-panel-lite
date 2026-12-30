@@ -45,6 +45,34 @@ const entry = computed(() => {
   } catch { return null }
 })
 const busy = ref(false)
+const stage=ref(''), elapsed=ref(0)
+let clock, poll, activeTask
+function stopProgress(){
+  clearInterval(clock)
+  clearTimeout(poll)
+  activeTask=null
+  stage.value=''
+}
+function trackProgress(){
+  const task=Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
+  activeTask=task
+  const headers={'X-Node-Task':task}
+  const start=Date.now()
+  elapsed.value=0
+  stage.value='正在提交入口配置'
+  clock=setInterval(()=>{elapsed.value=Math.floor((Date.now()-start)/1000)},1000)
+  async function update(){
+    try{
+      const result=await props.api('/api/nodes/domain-progress','GET',undefined,headers)
+      if(activeTask===task && result.stage)stage.value=result.stage
+    }catch{
+      if(activeTask===task)stage.value='暂时无法获取进度，仍在等待保存结果'
+    }
+    if(activeTask===task)poll=setTimeout(update,2000)
+  }
+  poll=setTimeout(update,650)
+  return headers
+}
 const error = ref('')
 const notice = ref('')
 const shown = ref(false)
@@ -72,7 +100,7 @@ const replace = ref(!n?.hasCredentials)
 const remove = ref(false)
 let timer
 onMounted(() => dialog.value.showModal())
-onUnmounted(() => {clearTimeout(timer); secret.value = {}})
+onUnmounted(() => {stopProgress();clearTimeout(timer); secret.value = {}})
 function close() {
   if (!busy.value) dialog.value.close()
 }
@@ -124,13 +152,14 @@ async function submit() {
     }
     if (remove.value) data.credentials = {username:'',password:''}
     else if (replace.value && (secret.value.username || secret.value.password)) data.credentials = secret.value
-    const result = await props.api(endpoint,n ? 'PUT' : 'POST',data)
+    const changingDomain=suffix && (mode.value==='domain'?domain.value:'')!==(n?.nodeDomain || '')
+    const result = await props.api(endpoint,n ? 'PUT' : 'POST',data,changingDomain?trackProgress():{})
     emit('saved',result.node)
   } catch(e) {
     error.value = e.message
     requestAnimationFrame(()=>dialog.value?.querySelector('[role="alert"]')?.scrollIntoView({block:'nearest'}))
   }
-  finally { busy.value = false }
+  finally { stopProgress(); busy.value = false }
 }
 </script>
 
@@ -214,11 +243,11 @@ async function submit() {
             <p class="warning" v-if="replace && insecure">面板使用 HTTP，请通过 HTTPS 或 SSH 隧道保存凭据。</p>
           </div>
         </fieldset>
-        <p v-if="busy && mode==='domain' && kind!=='delete'" role="status">正在配置 HTTPS，签发证书可能需要几分钟。</p>
         <p v-if="error && !conflict" role="alert">{{ error }}</p>
-        <div class="actions">
+        <div class="actions" :class="{'has-progress':stage}">
+          <div v-if="stage" class="domain-progress"><span role="status">{{stage}}</span><span>{{elapsed}} 秒</span></div>
           <button type="button" class="soft" @click="close" :disabled="busy">取消</button>
-          <button :class="kind==='delete'?'destructive':'primary'" :disabled="busy || (kind!=='delete' && !!conflict)">{{ busy ? (mode==='domain' && kind!=='delete'?'配置中…':'处理中…') : kind==='delete' ? '确认删除' : n ? '保存修改' : '保存节点' }}</button>
+          <button :class="kind==='delete'?'destructive':'primary'" :disabled="busy || (kind!=='delete' && !!conflict)">{{ busy ? (stage?'配置中…':'处理中…') : kind==='delete' ? '确认删除' : n ? '保存修改' : '保存节点' }}</button>
         </div>
       </form>
     </div>

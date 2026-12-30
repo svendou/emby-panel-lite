@@ -19,6 +19,11 @@ func (g *gateway) nodeDir(host string) string {
 }
 
 func (g *gateway) nodeSite(req gatewayRequest) (err error) {
+	stage := req.progress
+	if stage == nil {
+		stage = func(string) {}
+	}
+	stage("正在检查 Nginx 站点")
 	owner, body, err := g.owned()
 	if err != nil {
 		return err
@@ -68,6 +73,7 @@ func (g *gateway) nodeSite(req gatewayRequest) (err error) {
 		if err == nil || !changed {
 			return
 		}
+		stage("正在恢复原有站点")
 		// Undo only our own last write, leaving unrelated Nginx files untouched.
 		if e := errors.Join(writePrivate(g.conf, body), writePrivate(g.state, raw)); e != nil {
 			err = errors.Join(err, e)
@@ -111,10 +117,12 @@ func (g *gateway) nodeSite(req gatewayRequest) (err error) {
 		if err = os.MkdirAll(root, 0755); err != nil {
 			return err
 		}
+		stage("正在配置域名验证入口")
 		if err = publish(true); err != nil {
 			return err
 		}
 		args := certbotArgs("certonly", "--webroot", "-w", root, "--cert-name", nodeCertName(host), "--agree-tos", "--register-unsafely-without-email", "-d", host)
+		stage("正在通过 Certbot 申请证书")
 		if _, err = g.run("certbot", args...); err != nil {
 			return fmt.Errorf("%s 签发失败，请检查 DNS、TCP 80、CAA 和 Certbot 日志", host)
 		}
@@ -122,5 +130,6 @@ func (g *gateway) nodeSite(req gatewayRequest) (err error) {
 			return errors.New("节点证书未通过信任校验")
 		}
 	}
+	stage("正在加载 Nginx 配置")
 	return publish(false)
 }

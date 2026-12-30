@@ -109,6 +109,15 @@ func main() {
 	if dataDir == "" {
 		dataDir = "../data"
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--access-status" {
+		summary := len(os.Args) > 2 && os.Args[2] == "summary"
+		out, err := accessSummary(dataDir, summary)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Print(out)
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--diagnostics" {
 		if err := diagnosticsCommand(dataDir, os.Args[2:]); err != nil {
 			log.Fatal(err)
@@ -144,14 +153,6 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) > 1 && os.Args[1] == "--access-status" {
-		if s.domain() {
-			fmt.Printf("管理面板: %s\n公共代理: %s\n", s.displayPanel(), s.publicBase())
-		} else if s.localOnly() {
-			fmt.Println("当前仅本机监听，请使用 SSH 隧道或在脚本中重试域名配置")
-		}
-		return
-	}
 	if len(os.Args) > 1 && os.Args[1] == "--reset-security" {
 		if _, err := db.Exec("UPDATE panel_security SET secret=NULL,last_step=0,allowlist='' WHERE id=1"); err != nil {
 			log.Fatal(err)
@@ -177,6 +178,7 @@ func main() {
 	panelMux.HandleFunc("/api/account", s.account)
 	panelMux.HandleFunc("/api/nodes", s.nodes)
 	panelMux.HandleFunc("/api/nodes/refresh", s.refreshNodes)
+	panelMux.HandleFunc("/api/nodes/domain-progress", s.domainProgress)
 	panelMux.HandleFunc("/api/nodes/", s.nodeAction)
 	panelMux.HandleFunc("/api/traffic", s.traffic)
 	panelMux.HandleFunc("/api/diagnostics", s.diagnostics.api)
@@ -762,7 +764,7 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "节点不存在，请刷新", 404)
 			return
 		}
-		undo, err := s.changeDomain(host, "")
+		undo, err := s.changeDomain(host, "", nil)
 		if err != nil {
 			jsonErr(w, 409, err)
 			return

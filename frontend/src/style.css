@@ -180,6 +180,9 @@ dialog h3 {overflow-wrap:anywhere}
 .dialog-inner>.line:first-child button {color:var(--muted);background:var(--subtle)}
 .dialog-inner .actions {justify-content:flex-end;position:sticky;bottom:-1px;background:var(--surface);padding:12px 0;box-shadow:0 12px var(--surface);margin-bottom:-10px}
 dialog {scroll-padding-bottom:86px}
+.dialog-inner .actions.has-progress {flex-wrap:wrap;row-gap:10px}
+.domain-progress {display:flex;align-items:center;justify-content:space-between;gap:12px;flex:1 0 100%;font-size:14px;color:var(--gold)}
+.domain-progress span:last-child {color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 dialog.delete {width:min(440px,calc(100% - 28px))}
 legend {margin-bottom:8px}
 .segments {display:flex;gap:4px;padding:4px;background:var(--field);border-radius:13px;border:1px solid var(--line)}
