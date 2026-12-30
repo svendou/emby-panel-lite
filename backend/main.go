@@ -181,7 +181,11 @@ CREATE INDEX IF NOT EXISTS idx_traffic_events_node ON traffic_events(node_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_enabled_port_nodes ON nodes(public_port) WHERE ingress='port' AND enabled=1;
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 INSERT OR IGNORE INTO settings(key,value) VALUES
- ('publicHost','117.72.32.123'),('publicPort','58443'),('panelPort','58442'),('proxyPort','58443'),('upstream','wfc.vban.xyz');`)
+ ('publicPort','58443'),('panelPort','58442'),('proxyPort','58443'),('upstream','wfc.vban.xyz');`)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(`INSERT OR IGNORE INTO settings(key,value) VALUES('publicHost',?)`, os.Getenv("PUBLIC_HOST"))
 	return err
 }
 
