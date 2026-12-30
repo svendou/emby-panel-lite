@@ -35,10 +35,19 @@ cat > "$INSTALL_DIR/release" <<'EOF'
 #!/bin/bash
 case "$1" in
   --version) echo vOld ;;
-  --access-status) echo https://panel.example.com ;;
+  --access-status)
+    echo check >> "$INSTALL_DIR/checks"
+    case "${MODE:-domain}" in
+      domain) printf '管理面板: https://panel.example.com\n公共代理: https://media.example.com:8443\n' ;;
+      local) echo '当前仅本机监听，请使用 SSH 隧道或在脚本中重试域名配置' ;;
+      failed) exit 1 ;;
+    esac ;;
+  --public-host) echo 203.0.113.17 ;;
   --init-domain) echo unexpected >> "$INSTALL_DIR/events"; exit 1 ;;
 esac
 EOF
+printf '6' | bash "$root/run" > "$root/empty"
+! grep -Eq '管理面板:|影视入口:|入口地址:' "$root/empty" || exit 1
 bash "$root/run" install </dev/null > "$root/install-log"
 echo original > "$INSTALL_DIR/data/emby-panel.db"
 echo original > "$INSTALL_DIR/data/access-local"
@@ -60,4 +69,24 @@ grep -q '2) 更新$' "$root/menu"
 ! grep -Eq '部署入口|管理面板域名|初始登录密码' "$root/menu" || exit 1
 ! grep -q unexpected "$INSTALL_DIR/events" || exit 1
 [[ $before == "$(sha256sum "$CONFIG_DIR/relay-desk.env" "$root"/units/* "$INSTALL_DIR"/data/*)" ]]
+rm "$INSTALL_DIR/data/access-local"
+: > "$INSTALL_DIR/checks"
+printf '\033[B\033[A6' | timeout 8 bash "$root/run" > "$root/home"
+[[ $(wc -l < "$INSTALL_DIR/checks") == 1 ]]
+[[ $(grep -c '^管理面板: https://panel.example.com$' "$root/home") == 3 ]]
+grep -q '^影视入口: https://media.example.com:8443$' "$root/home"
+printf '6' | MODE=local bash "$root/run" > "$root/local"
+grep -q '仅本机' "$root/local"
+printf '6' | MODE=failed bash "$root/run" > "$root/failed"
+grep -q '暂时无法读取' "$root/failed"
+! grep -Eq 'https?://' "$root/local" "$root/failed" || exit 1
+printf 'PANEL_PORT=59001\nPROXY_PORT=59002\n' >> "$CONFIG_DIR/relay-desk.env"
+printf '6' | MODE=direct bash "$root/run" > "$root/direct"
+grep -q '^管理面板: http://203.0.113.17:59001$' "$root/direct"
+grep -q '^影视入口: http://203.0.113.17:59002$' "$root/direct"
+mkdir -p "$INSTALL_DIR/data/managed-tls"
+echo enabled > "$INSTALL_DIR/data/managed-tls/shared"
+printf '6' | MODE=direct bash "$root/run" > "$root/tls"
+grep -q '^管理面板: https://203.0.113.17:59001$' "$root/tls"
+grep -q '^影视入口: https://203.0.113.17:59002$' "$root/tls"
 echo "Installer tests passed"

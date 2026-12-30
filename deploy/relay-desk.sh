@@ -297,15 +297,31 @@ update_service() {
 }
 
 show_urls() {
-  urls="$(DATA_DIR="$DATA_DIR" timeout 4s "$BINARY" --access-status 2>/dev/null || true)"
-  if [ -n "$urls" ]; then printf '%s\n' "$urls"; return; fi
-  scheme=http
+  local version="${1:-}" urls address="" scheme=http
+  # Older binaries start the web service when given an unknown flag.
+  case "$version" in
+    v0.[0-5].*|旧版本|已安装) ;;
+    *)
+      if ! urls="$(DATA_DIR="$DATA_DIR" timeout 2s "$BINARY" --access-status 2>/dev/null)"; then
+        printf '入口地址: 暂时无法读取\n'
+        return
+      fi
+      if [ -n "$urls" ]; then
+        printf '%s\n' "${urls/公共代理:/影视入口:}"
+        return
+      fi ;;
+  esac
+  if [ -f "$DATA_DIR/access-local" ]; then
+    printf '当前仅本机监听，请使用 SSH 隧道访问面板\n'
+    return
+  fi
   if [ -s "$DATA_DIR/managed-tls/active.pem" ] || [ -s "$DATA_DIR/managed-tls/shared" ] || { [ -n "${TLS_CERT_FILE:-}" ] && [ -n "${TLS_KEY_FILE:-}" ]; }; then scheme=https; fi
-  address="$(DATA_DIR="$DATA_DIR" timeout 3s "$BINARY" --public-host 2>/dev/null || true)"
+  case "$version" in
+    v0.[0-4].*|旧版本|已安装) ;;
+    *) address="$(DATA_DIR="$DATA_DIR" timeout 2s "$BINARY" --public-host 2>/dev/null || true)" ;;
+  esac
   address="${address:-$PUBLIC_HOST}"
-  say "管理面板: $scheme://$address:$PANEL_PORT"
-  say "公共代理: $scheme://$address:$PROXY_PORT"
-  say "请在账号管理中修改面板账号和密码"
+  printf '管理面板: %s://%s:%s\n影视入口: %s://%s:%s\n' "$scheme" "$address" "$PANEL_PORT" "$scheme" "$address" "$PROXY_PORT"
 }
 
 access_menu() {
@@ -313,7 +329,7 @@ access_menu() {
   [ -x "$BINARY" ] && [ -f "$UNIT_DIR/$GATEWAY.socket" ] || { say "请先到「服务管理」选择「安装」或「更新」"; return 1; }
   choose_menu '入口管理' '查看当前入口' '配置域名入口' '恢复 IP 直连' '仅保留本机访问（SSH 恢复）' '检查域名证书续期' '返回上一级'
   case "$MENU_RESULT" in
-    0) show_urls ;;
+    0) show_urls "${app_version:-}" ;;
     4)
       [ -s /var/lib/emby-panel-lite-gateway/owner.json ] || { say '当前没有托管站点'; return 0; }
       systemctl list-timers "$GATEWAY-renew.timer" --no-pager
@@ -571,11 +587,17 @@ uninstall_menu() {
 }
 
 interactive_menu() {
+  local title
   while :; do
     if command -v systemctl >/dev/null 2>&1; then service_state="$(systemctl is-active "$APP_NAME.service" 2>/dev/null || true)"; else service_state="未知"; fi
     [ -n "$service_state" ] || service_state="未安装"
     if [ -x "$BINARY" ] && command -v timeout >/dev/null 2>&1; then app_version="$(timeout 2s "$BINARY" --version 2>/dev/null || printf '旧版本')"; elif [ -x "$BINARY" ]; then app_version="已安装"; else app_version="未安装"; fi
-    choose_menu "主菜单  |  状态: $service_state  |  版本: $app_version" '服务管理' '账号管理' '数据管理' '入口管理' '卸载管理' '退出'
+    title="主菜单  |  状态: $service_state  |  版本: $app_version"
+    # Resolve once per visit. Arrow-key redraws must not query SQLite again.
+    if [ -x "$BINARY" ] && [ -s "$DATA_DIR/emby-panel.db" ]; then
+      title+=$'\n'"$(show_urls "$app_version")"
+    fi
+    choose_menu "$title" '服务管理' '账号管理' '数据管理' '入口管理' '卸载管理' '退出'
     case "$MENU_RESULT" in
       0) service_menu ;;
       1) account_menu ;;
