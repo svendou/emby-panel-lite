@@ -191,8 +191,15 @@ func TestCrossSlotCooldown(t *testing.T) {
 	if a := pick(181); a.Route != "vps" {
 		t.Fatal("lost 2 hour backoff", a)
 	}
-	if !pick(182).probe {
+	a := pick(182)
+	if !a.probe {
 		t.Fatal("missing final probe")
+	}
+	a.q.failed = true
+	failed := a.last.Add(time.Second)
+	rt.finish(a, failed)
+	if rt.load(a.key).ProbeAfter != failed.Unix()+7200 {
+		t.Fatal("shortened repeated backoff")
 	}
 }
 func TestRiskAfterRecovery(t *testing.T) {
@@ -223,8 +230,10 @@ func TestSourceLockAndLateReport(t *testing.T) {
 		a, _ := rt.pick(m, source, smart, testScores.rules(m.Band), at.Add(time.Duration(sec)*time.Second))
 		return a
 	}
+	m.Variant = "original"
 	first := pick("A", 0)
 	first.q.failed = true
+	m.Variant = "refreshed"
 	pick("B", 1)
 	if first != pick("A", 2) || len(rt.active) != 2 {
 		t.Fatal("lost first lock")
@@ -243,5 +252,37 @@ func TestSparseHealthyProgress(t *testing.T) {
 	}
 	if got := q.assess(testScores.rules("low")); got.Status != "healthy" || got.Startup != 0 {
 		t.Fatal(got)
+	}
+}
+
+func TestProbeRangesBeforeManifestRewrite(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"bytes=0-1": true, "bytes=0-1022": true, "bytes=0-1023": false,
+		"bytes=-1023": true, "bytes=-1048576": false, "bytes=0-": false,
+		"bytes=0-500, 600-700": true, "bytes=0-500,600-2000": false,
+	} {
+		if tinyRange(raw) != want {
+			t.Errorf("wrong probe decision for %s", raw)
+		}
+	}
+	s := mediaPanel(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "" {
+			t.Error("playlist Range was not normalized")
+		}
+		http.Redirect(w, r, "https://cdn.example.org/master.m3u8", 302)
+	}, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(403) })
+	var err error
+	s.smart, err = newRouter(s.db)
+	mustOK(t, err)
+	_, err = s.db.Exec("UPDATE node_entries SET policy='smart',full_proxy=0")
+	mustOK(t, err)
+	link := "https://nabcdef1.example.test/Videos/7/master.m3u8?DeviceId=d&PlaySessionId=id"
+	getMedia(t, s, link, "bytes=0-1", 403)
+	if len(s.smart.active) != 0 {
+		t.Fatal("manifest probe learned")
+	}
+	getMedia(t, s, link, "bytes=-1048576", 302)
+	if len(s.smart.active) != 1 {
+		t.Fatal("lost suffix range")
 	}
 }

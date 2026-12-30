@@ -37,7 +37,7 @@ function accountError(text){
   else flash(text)
 }
 const api=useApi({needCode,reset,message})
-const {schedule,refresh,cancelRefresh,resetAttempts,nodes,refreshing,traffic,settings,health,host,last,error}=useDashboard({api,auth,view,working,flash})
+const {schedule,refresh,cancelRefresh,clearDashboard,resetAttempts,nodes,refreshing,traffic,settings,health,host,last,error}=useDashboard({api,auth,view,working,flash})
 const insecure = !window.isSecureContext
 const enabled = computed(() => nodes.value.filter(n=>n.enabled))
 const online = computed(() => enabled.value.filter(n=>n.status==='online').length)
@@ -60,7 +60,7 @@ function flash(text) {
   toastTimer=setTimeout(()=>notice.value='',3000)
 }
 function reset() {
-  cancelRefresh()
+  clearDashboard()
   modal.value=null
   showPasswordReminder.value=false
   passwordError.value=''
@@ -69,13 +69,8 @@ function reset() {
   login.value.code=''
   login.value.password=''
   account.value={username:'',password:'',confirm:''}
-  nodes.value=[]
-  settings.value={}
-  traffic.value={}
-  health.value={}
-  last.value=''
   view.value='overview'
-  error.value=notice.value=''
+  notice.value=''
 }
 async function enter(user) {
   needCode.value=false

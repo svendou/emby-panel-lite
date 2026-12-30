@@ -123,10 +123,10 @@ func (a *attempt) override() overrideKey {
 func (a *attempt) current() summary {
 	v := a.summary
 	v.estimate = a.q.assess(a.rules)
-	if a.Route == "vps" && (v.Status == "failed" || v.Status == "degraded") {
+	if a.Route == "vps" && v.bad() {
 		v.Recommendation = "both_failed"
 	}
-	if a.Route == "direct" && (v.Status == "degraded" || v.Status == "failed") {
+	if a.Route == "direct" && v.bad() {
 		v.Recommendation = "vps"
 	}
 	return v
@@ -143,7 +143,7 @@ func (rt *router) find(id identity, source string, now time.Time) *attempt {
 			}
 			continue
 		}
-		if !now.Before(a.locked) || source != "" && a.Source != "" && source != a.Source || id.Variant != "" && a.id.Variant != "" && id.Variant != a.id.Variant {
+		if !now.Before(a.locked) || source != "" && a.Source != "" && source != a.Source {
 			continue
 		}
 		if id.Device != "" && id.Item != "" && a.Device == id.Device && a.id.Item == id.Item {
@@ -262,7 +262,7 @@ func (rt *router) pick(m mediaContext, source string, mode strategy, rules bandR
 	// A new play session supersedes the old attempt even when Stop was lost.
 	if (a == nil || a.Route == "") && m.Device != "" && m.Item != "" && m.Session != "" {
 		for _, prev := range rt.active {
-			if prev != a && prev.Node == m.Node && prev.Device == m.Device && prev.id.Item == m.Item && prev.id.Session != "" && prev.id.Session != m.Session && (prev.current().Status == "degraded" || prev.q.failed) {
+			if prev != a && prev.Node == m.Node && prev.Device == m.Device && prev.id.Item == m.Item && prev.id.Session != "" && prev.id.Session != m.Session && prev.current().bad() {
 				rt.finish(prev, prev.last)
 				break
 			}
@@ -279,7 +279,7 @@ func (rt *router) pick(m mediaContext, source string, mode strategy, rules bandR
 		}
 	}
 	rt.touch(a, m.identity, t)
-	a.id.Variant = m.Variant
+
 	a.Band = m.Band
 	if a.Band == "" {
 		a.Band = "unknown"
@@ -360,7 +360,7 @@ func (rt *router) finish(a *attempt, t time.Time) {
 		return
 	}
 	v := a.current()
-	bad := v.Status == "failed" || v.Status == "degraded"
+	bad := v.bad()
 	if v.Status == "unknown" && a.q.positive && t.Sub(a.q.started) < 3*time.Minute {
 		v.Status = "short_play_ignored"
 	}

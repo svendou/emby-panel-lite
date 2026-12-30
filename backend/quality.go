@@ -149,6 +149,8 @@ type estimate struct {
 	Ratio, Startup, Seek, Seconds float64
 }
 
+func (e estimate) bad() bool { return e.Status == "failed" || e.Status == "degraded" }
+
 func grade(value float64, levels ...float64) float64 {
 	for i := 0; i < len(levels); i += 2 {
 		if value >= levels[i] {

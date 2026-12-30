@@ -17,6 +17,15 @@ export function useDashboard({api,auth,view,working,flash}) {
     refreshing.value=false
     resetAttempts()
   }
+  function clearDashboard(){
+    cancelRefresh()
+    nodes.value=[]
+    settings.value={}
+    traffic.value={}
+    health.value={}
+    last.value=''
+    host.value=error.value=''
+  }
   function schedule(){
     clearTimeout(pollTimer)
     if (!auth.value || !['overview','nodes','traffic'].includes(view.value)) return
@@ -51,5 +60,5 @@ export function useDashboard({api,auth,view,working,flash}) {
       if(token===generation){ refreshing.value=false; schedule() }
     }
   }
-  return {schedule,refresh,cancelRefresh,resetAttempts,nodes,refreshing,traffic,settings,health,host,last,error}
+  return {schedule,refresh,cancelRefresh,clearDashboard,resetAttempts,nodes,refreshing,traffic,settings,health,host,last,error}
 }

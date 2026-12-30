@@ -53,7 +53,7 @@ func (s *policyState) update(a *attempt, v summary, bad bool, t time.Time) {
 		return
 	}
 	if bad {
-		if now-s.LastBad > 7200 {
+		if !a.probe && now-s.LastBad > 7200 {
 			s.Backoff = 0
 		}
 		if now-s.LastBad > 600 {

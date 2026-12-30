@@ -123,6 +123,7 @@ func dialMedia(ctx context.Context, network, address string) (net.Conn, error) {
 type playback struct {
 	acceptedReport        chan func()
 	path                  string
+	probeOnly             bool
 	routing               *routeMedia
 	relay                 *mediaRelay
 	origin                *url.URL
@@ -132,8 +133,41 @@ type playback struct {
 	stream, info, success bool
 }
 
+// Inspect the original header before playlist normalization removes it.
+// Only a known, finite total below 1 KiB is a small probe.
+func tinyRange(header string) bool {
+	unit, spec, ok := strings.Cut(strings.TrimSpace(header), "=")
+	if !ok || !strings.EqualFold(unit, "bytes") {
+		return false
+	}
+	var total uint64
+	for part := range strings.SplitSeq(spec, ",") {
+		first, last, ok := strings.Cut(strings.TrimSpace(part), "-")
+		if !ok || last == "" {
+			return false
+		}
+		end, err := strconv.ParseUint(last, 10, 63)
+		if err != nil {
+			return false
+		}
+		size := end
+		if first != "" {
+			start, err := strconv.ParseUint(first, 10, 63)
+			if err != nil || end < start {
+				return false
+			}
+			size = end - start + 1
+		}
+		if size == 0 || size >= 1024-total {
+			return false
+		}
+		total += size
+	}
+	return total > 0
+}
+
 func newPlayback(s *Server, id int64, origin *url.URL, rest string, r *http.Request) *playback {
-	p := &playback{path: rest, relay: &s.media, origin: origin}
+	p := &playback{probeOnly: r.Method == http.MethodHead || tinyRange(r.Header.Get("Range")), path: rest, relay: &s.media, origin: origin}
 	name := strings.ToLower(strings.Trim(rest, "/"))
 	name = strings.TrimPrefix(name, "emby/")
 	parts := strings.Split(name, "/")
@@ -328,8 +362,6 @@ func (p *playback) RoundTrip(req *http.Request) (*http.Response, error) {
 	req.Trailer = nil
 	req.Header.Del("Upgrade")
 	req.Header.Del("Connection")
-	hasRange, span := byteSpan(req.Header.Get("Range"), "")
-	probeOnly := req.Method == http.MethodHead || hasRange && span == 0
 	seen := make(map[string]bool)
 	for hop := 0; hop <= maxRedirects; hop++ {
 		if seen[req.URL.String()] {
@@ -338,7 +370,7 @@ func (p *playback) RoundTrip(req *http.Request) (*http.Response, error) {
 		seen[req.URL.String()] = true
 		rt := http.DefaultTransport
 		if !p.same(req.URL) {
-			if p.routing != nil && p.routing.redirect(req.URL, probeOnly) {
+			if p.routing != nil && p.routing.redirect(req.URL, p.probeOnly) {
 				h := make(http.Header)
 				h.Set("Location", req.URL.String())
 				h.Set("Cache-Control", "no-store, no-cache, must-revalidate")
