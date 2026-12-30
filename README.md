@@ -74,3 +74,29 @@ data/emby-panel.db-shm
 ```
 
 如果服务已经停止，只需要备份 `emby-panel.db`。
+## Docker 部署
+
+项目提供了 Docker 镜像和 Compose 配置。源码推送到 `main` 后，GitHub Actions 会自动构建并发布：
+
+```text
+ghcr.io/svendou/emby-panel-lite:latest
+```
+
+服务器不需要反复拉取整个 Git 项目，只拉取镜像中发生变化的层：
+
+```bash
+cd /opt/emby-panel-lite-docker
+mkdir -p data
+curl -fsSL https://raw.githubusercontent.com/svendou/emby-panel-lite/main/docker-compose.yml -o docker-compose.yml
+docker compose pull
+docker compose up -d
+```
+
+更新时执行：
+
+```bash
+docker compose pull
+docker compose up -d --remove-orphans
+```
+
+SQLite 数据保存在 `./data`，容器更新不会丢失。面板只映射到本机 `127.0.0.1:8788`，公共代理映射到 `58443`。云安全组需要放行 TCP `58443`。
