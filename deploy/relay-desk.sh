@@ -26,7 +26,7 @@ write_config() {
   mkdir -p "$CONFIG_DIR"
   if [ -f "$ENV_FILE" ]; then load_config; else
     PANEL_USER="${PANEL_USER:-admin}"
-    PANEL_PASSWORD="${PANEL_PASSWORD:-$(od -An -N18 -tx1 /dev/urandom | tr -d ' \n')}"
+    PANEL_PASSWORD="${PANEL_PASSWORD:-12345}"
     PUBLIC_HOST="${PUBLIC_HOST:-$(hostname -I 2>/dev/null | awk '{print $1}') }"; PUBLIC_HOST="$(printf '%s' "$PUBLIC_HOST" | awk '{print $1}')"; PUBLIC_HOST="${PUBLIC_HOST:-127.0.0.1}"
     PANEL_PORT="${PANEL_PORT:-$PANEL_PORT_DEFAULT}"; PROXY_PORT="${PROXY_PORT:-$PROXY_PORT_DEFAULT}"
     PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://$PUBLIC_HOST:$PROXY_PORT}"
@@ -244,6 +244,9 @@ install_service() {
   account_initialized=0; account_was_initialized && account_initialized=1 || true
   write_config; initial_panel_user="${PANEL_USER:-}"; initial_panel_password=""
   [ "$account_initialized" -eq 0 ] && initial_panel_password="${PANEL_PASSWORD:-}"
+  if [ "$initial_panel_password" = 12345 ]; then
+    say "警告：默认密码公开，能访问面板的人可能抢先登录。请立即修改密码。"
+  fi
   download_binary || return 1
   PUBLIC_HOST="$selected_ip"
   prepare_access || return 1
@@ -261,7 +264,11 @@ install_service() {
     say "管理账号已保存到 SQLite"
     say "初始登录账号: $initial_panel_user"
     say "初始登录密码: $initial_panel_password"
-    say "登录后可在账号管理中修改账号和密码"
+    if [ "$initial_panel_password" = 12345 ]; then
+      say "默认密码可重复使用，跳过修改后每次登录都会提醒。请尽快改密。"
+    else
+      say "登录后可在网页的账号管理中修改账号和密码"
+    fi
   fi
   say "服务已运行"
   wait_access
@@ -367,56 +374,28 @@ stop_service() { require_root; systemctl stop "$APP_NAME.service"; say "已停�
 restart_service() { require_root; systemctl restart "$APP_NAME.service"; say "已重启"; }
 status_service() { systemctl status "$APP_NAME.service" --no-pager; }
 logs_service() { journalctl -u "$APP_NAME.service" -n "${LINES:-100}" -f; }
-show_account_status() {
-  require_root
-  [ -x "$BINARY" ] || { say "程序尚未安装"; return 1; }
-  if command -v timeout >/dev/null 2>&1; then
-    DATA_DIR="$DATA_DIR" timeout 5s "$BINARY" --account-status || { say "当前版本不支持账号状态查询，请先执行服务管理中的「更新」"; return 1; }
-  else
-    say "请先执行服务管理中的「更新」，再查看账号状态"
-    return 1
-  fi
-}
 reset_account() {
-  require_root; require_command systemctl
-  new_user="${1:-${PANEL_USER:-admin}}"
-  new_password="${2:-$(od -An -N18 -tx1 /dev/urandom | tr -d ' \n')}"
-  dropin_dir="/run/systemd/system/$APP_NAME.service.d"
-  mkdir -p "$dropin_dir"
-  cat > "$dropin_dir/reset-account.conf" <<EOF
-[Service]
-Environment=PANEL_RESET_USER=$new_user
-Environment=PANEL_RESET_PASSWORD=$new_password
-EOF
-  chmod 0600 "$dropin_dir/reset-account.conf"
-  systemctl daemon-reload
-  systemctl restart "$APP_NAME.service"
-  rm -f "$dropin_dir/reset-account.conf"
-  systemctl daemon-reload
-  systemctl restart "$APP_NAME.service"
-  systemctl is-active --quiet "$APP_NAME.service" || die "服务重启失败"
-  say "管理账号已重置"
-  say "账号: $new_user"
-  say "密码: $new_password"
-}
-change_account() {
-  require_root
-  current_user="admin"
-  if [ -x "$BINARY" ] && command -v timeout >/dev/null 2>&1; then
-    current_user="$(DATA_DIR="$DATA_DIR" timeout 5s "$BINARY" --account-status 2>/dev/null | sed -n 's/^账号: //p' | head -n 1)"
+  require_root; require_command systemctl; require_command timeout
+  local new_user="${1:-admin}" new_password version
+  [ -x "$BINARY" ] && [ -s "$DATA_DIR/emby-panel.db" ] || { say '服务尚未安装'; return 1; }
+  version="$(timeout 2s "$BINARY" --version 2>/dev/null)" || return 1
+  case "$version" in
+    v0.[0-8].*|v0.9.0|v0.9.1) say '请先在服务管理中更新到支持登录恢复的版本'; return 1 ;;
+    v[0-9]*.*.*) ;;
+    *) say '无法确认版本，请先更新'; return 1 ;;
+  esac
+  printf '将重置管理员账号为 %s，生成随机密码并重启服务。输入 RESET 确认: ' "$new_user"
+  read -r reset_confirm || return 1
+  [ "$reset_confirm" = RESET ] || { say '已取消'; return 0; }
+  # Keep the new secret out of command arguments, unit files and the journal.
+  if ! new_password="$(DATA_DIR="$DATA_DIR" timeout 10s "$BINARY" --reset-account "$new_user")" || [ -z "$new_password" ]; then
+    say "重置失败"; return 1
   fi
-  [ -n "$current_user" ] || current_user="admin"
-  printf '新账号 [%s]: ' "$current_user"
-  read -r new_user
-  [ -n "$new_user" ] || new_user="$current_user"
-  printf '新密码（至少 8 位）: '
-  if [ -n "${BASH_VERSION:-}" ]; then read -r -s new_password; else read -r new_password; fi
-  printf '\n再次输入新密码: '
-  if [ -n "${BASH_VERSION:-}" ]; then read -r -s confirm_password; else read -r confirm_password; fi
-  printf '\n'
-  [ "$new_password" = "$confirm_password" ] || { say "两次密码不一致"; return 1; }
-  [ "${#new_password}" -ge 8 ] || { say "密码至少需要 8 位"; return 1; }
-  reset_account "$new_user" "$new_password"
+  say "账号: $new_user"
+  say "新密码: $new_password"
+  systemctl restart "$APP_NAME.service" || { say "已重置，但服务重启失败"; return 1; }
+  systemctl is-active --quiet "$APP_NAME.service" || { say "请检查服务状态"; return 1; }
+  say "管理账号已重置，原有会话已退出"
 }
 
 backup_data() {
@@ -521,7 +500,7 @@ choose_menu() {
 
 service_menu() {
   while :; do
-    choose_menu '服务管理' '安装' '更新' '启动服务' '停止服务' '重启服务' '查看状态' '查看日志' '返回上一级'
+    choose_menu '服务管理' '安装' '更新' '启动服务' '停止服务' '重启服务' '查看状态' '查看日志' '恢复管理登录' '返回上一级'
     case "$MENU_RESULT" in
       0|1)
         set +e
@@ -534,7 +513,8 @@ service_menu() {
       4) restart_service || say '操作失败' ;;
       5) status_service || say '操作失败' ;;
       6) logs_service || say '操作失败' ;;
-      7|-1) return 0 ;;
+      7) recovery_menu; continue ;;
+      8|-1) return 0 ;;
     esac
     if [ "$MENU_RESULT" != 6 ]; then printf '\n按 Enter 返回菜单...'; read -r _; fi
   done
@@ -551,17 +531,22 @@ reset_security() {
   say "已恢复密码登录，请重新配置安全选项"
 }
 
-account_menu() {
+recovery_menu() {
+  require_root
+  if [ ! -x "$BINARY" ] || [ ! -s "$DATA_DIR/emby-panel.db" ]; then
+    say "服务尚未安装"
+    printf '\n按 Enter 返回菜单...'; read -r _
+    return 0
+  fi
   while :; do
-    choose_menu '账号管理' '查看账号状态' '修改账号和密码' '重置密码并显示新密码' '清除白名单和两步验证' '返回上一级'
+    choose_menu '服务管理 / 恢复管理登录' '重置管理员账号并生成随机密码' '清除白名单和两步验证' '返回上一级'
     case "$MENU_RESULT" in
-      0) show_account_status || say '操作失败' ;;
-      1) change_account || say '操作失败' ;;
-      2) reset_account || say '操作失败' ;;
-      3) reset_security || say '操作失败' ;;
-      4|-1) return 0 ;;
+      0) reset_account admin || say '操作失败' ;;
+      1) reset_security || say '操作失败' ;;
+      2|-1) return 0 ;;
+      *) continue ;;
     esac
-    printf '\n按 Enter 返回菜单...'; read _
+    printf '\n按 Enter 返回菜单...'; read -r _
   done
 }
 
@@ -600,14 +585,13 @@ interactive_menu() {
     if [ -x "$BINARY" ] && [ -s "$DATA_DIR/emby-panel.db" ]; then
       title+=$'\n'"$(show_urls "$app_version" summary)"
     fi
-    choose_menu "$title" '服务管理' '账号管理' '数据管理' '入口管理' '卸载管理' '退出'
+    choose_menu "$title" '服务管理' '数据管理' '入口管理' '卸载管理' '退出'
     case "$MENU_RESULT" in
       0) service_menu ;;
-      1) account_menu ;;
-      2) data_menu ;;
-      3) access_menu || say '入口操作失败'; printf '\n按 Enter 返回菜单...'; read -r _ ;;
-      4) uninstall_menu ;;
-      5|-1) return 0 ;;
+      1) data_menu ;;
+      2) access_menu || say '入口操作失败'; printf '\n按 Enter 返回菜单...'; read -r _ ;;
+      3) uninstall_menu ;;
+      4|-1) return 0 ;;
     esac
   done
 }
@@ -624,7 +608,7 @@ case "${1:-menu}" in
   logs) logs_service ;;
   backup) backup_data ;;
   restore) restore_data "${2:-}" ;;
-  reset-account) reset_account "${2:-}" "${3:-}" ;;
+  reset-account) reset_account "${2:-}" ;;
   uninstall) uninstall_service "${2:-}" ;;
   menu) interactive_menu ;;
   help|-h|--help) usage ;;

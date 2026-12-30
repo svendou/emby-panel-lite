@@ -153,7 +153,22 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) > 1 && os.Args[1] == "--reset-security" {
+	if len(os.Args) > 1 && (os.Args[1] == "--reset-security" || os.Args[1] == "--reset-account") {
+		if os.Geteuid() != 0 {
+			log.Fatal("登录恢复需要 root 权限")
+		}
+		if os.Args[1] == "--reset-account" {
+			user := "admin"
+			if len(os.Args) > 2 {
+				user = strings.TrimSpace(os.Args[2])
+			}
+			pass, err := recoverAccount(db, user)
+			if err != nil {
+				log.Fatal(err)
+			}
+			fmt.Println(pass)
+			return
+		}
 		if _, err := db.Exec("UPDATE panel_security SET secret=NULL,last_step=0,allowlist='' WHERE id=1"); err != nil {
 			log.Fatal(err)
 		}
@@ -283,38 +298,53 @@ INSERT OR IGNORE INTO settings(key,value) VALUES
 func ensurePanelAccount(db *sql.DB) (string, string, bool, error) {
 	user := os.Getenv("PANEL_USER")
 	pass := os.Getenv("PANEL_PASSWORD")
-	resetUser := os.Getenv("PANEL_RESET_USER")
-	resetPass := os.Getenv("PANEL_RESET_PASSWORD")
 	var storedUser, salt, digest string
-	_ = db.QueryRow(`SELECT value FROM settings WHERE key='panel_username'`).Scan(&storedUser)
-	_ = db.QueryRow(`SELECT value FROM settings WHERE key='panel_password_salt'`).Scan(&salt)
-	_ = db.QueryRow(`SELECT value FROM settings WHERE key='panel_password_hash'`).Scan(&digest)
-	if resetPass != "" {
-		if resetUser == "" {
-			resetUser = storedUser
-		}
-		user, pass = resetUser, resetPass
-	} else if storedUser != "" && salt != "" && digest != "" {
+	err := db.QueryRow(`SELECT
+         COALESCE((SELECT value FROM settings WHERE key='panel_username'),''),
+         COALESCE((SELECT value FROM settings WHERE key='panel_password_salt'),''),
+         COALESCE((SELECT value FROM settings WHERE key='panel_password_hash'),'')`).Scan(&storedUser, &salt, &digest)
+	if err != nil {
+		return "", "", false, err
+	}
+	if storedUser != "" && salt != "" && digest != "" {
 		return storedUser, "", false, nil
 	}
 	if user == "" {
 		user = "admin"
 	}
 	if pass == "" {
-		pass, _ = randomToken(12)
+		pass, err = randomToken(12)
+		if err != nil {
+			return "", "", false, err
+		}
 	}
-	salt, digest, err := passwordHash(pass)
+	err = writePanelAccount(db, user, pass)
+	return user, pass, err == nil, err
+}
+
+func recoverAccount(db *sql.DB, user string) (string, error) {
+	if user == "" || user != terminalText(user) {
+		return "", errors.New("请输入有效的管理账号")
+	}
+	pass, err := randomToken(18)
 	if err != nil {
-		return "", "", false, err
+		return "", err
 	}
-	_, err = db.Exec(`INSERT INTO settings(key,value) VALUES('panel_username',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, user)
-	if err == nil {
-		_, err = db.Exec(`INSERT INTO settings(key,value) VALUES('panel_password_salt',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, salt)
+	if err = writePanelAccount(db, user, pass); err != nil {
+		return "", err
 	}
-	if err == nil {
-		_, err = db.Exec(`INSERT INTO settings(key,value) VALUES('panel_password_hash',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, digest)
+	return pass, nil
+}
+
+func writePanelAccount(db *sql.DB, user, password string) error {
+	salt, digest, err := passwordHash(password)
+	if err != nil {
+		return err
 	}
-	return user, pass, true, err
+	_, err = db.Exec(`INSERT INTO settings(key,value) VALUES
+        ('panel_username',?),('panel_password_salt',?),('panel_password_hash',?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value`, user, salt, digest)
+	return err
 }
 
 func randomToken(bytes int) (string, error) {
@@ -399,10 +429,17 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.authMu.Lock()
+	// A concurrent password change must also revoke a login still verifying the old password.
+	if s.setting("panel_password_hash", "") != digest {
+		s.authMu.Unlock()
+		http.Error(w, "账号已更新，请重新登录", 401)
+		return
+	}
 	s.sessions[token] = time.Now().Add(24 * time.Hour)
 	s.authMu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: "relay_session", Value: token, Path: "/api/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 86400, Secure: s.viaHTTPS(r, true)})
-	jsonOut(w, map[string]any{"ok": true, "username": user})
+	// Only flag a successful interactive login. Session restoration never opens the reminder.
+	jsonOut(w, map[string]any{"ok": true, "username": user, "promptPasswordChange": input.Password == "12345"})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -438,25 +475,19 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, errors.New("用户名不能为空，密码至少 8 位"))
 		return
 	}
-	salt, digest, err := passwordHash(input.Password)
-	if err != nil {
-		jsonErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	_, err = s.db.Exec(`INSERT INTO settings(key,value) VALUES('panel_username',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, strings.TrimSpace(input.Username))
-	if err == nil {
-		_, err = s.db.Exec(`INSERT INTO settings(key,value) VALUES('panel_password_salt',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, salt)
-	}
-	if err == nil {
-		_, err = s.db.Exec(`INSERT INTO settings(key,value) VALUES('panel_password_hash',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, digest)
-	}
-	if err != nil {
-		jsonErr(w, http.StatusInternalServerError, err)
-		return
-	}
 	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	// Multiple tabs may submit the reminder together. Recheck under the same lock as session invalidation.
+	cookie, e := r.Cookie("relay_session")
+	if e != nil || !s.sessions[cookie.Value].After(time.Now()) {
+		http.Error(w, "登录已过期，请重新登录", 401)
+		return
+	}
+	if err := writePanelAccount(s.db, strings.TrimSpace(input.Username), input.Password); err != nil {
+		jsonErr(w, http.StatusInternalServerError, err)
+		return
+	}
 	s.sessions = map[string]time.Time{}
-	s.authMu.Unlock()
 	jsonOut(w, map[string]any{"username": strings.TrimSpace(input.Username), "passwordSet": true})
 }
 

@@ -53,7 +53,7 @@ onUnmounted(cancel)
         <label v-if="setup||action==='disable'">验证器动态码<input v-model="code" required inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="输入新的 6 位动态码"></label>
         <div class="tools"><button type="button" class="soft" :disabled="busy" @click="cancel">取消</button><button class="primary" :disabled="busy">{{({allow:'保存白名单',setup:'生成二维码',enable:'确认绑定',disable:'确认停用'})[action]}}</button></div>
       </form>
-      <p v-else>验证器丢失时，可在服务器管理脚本的「账号管理」中重置登录保护。</p>
+      <p v-else>验证器丢失时，可在服务器脚本的「服务管理 → 恢复管理登录」中重置登录保护。</p>
     </template>
     <div v-if="message" role="status" class="online">{{message}}</div>
     <div v-if="error" role="alert">{{error}}</div>

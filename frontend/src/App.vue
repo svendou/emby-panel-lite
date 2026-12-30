@@ -1,5 +1,5 @@
 <script setup>
-import {computed, onMounted, onUnmounted, ref, watch} from 'vue'
+import {computed, nextTick, onMounted, onUnmounted, ref, watch} from 'vue'
 import NodeDialog from './components/NodeDialog.vue'
 import CertificatePanel from './components/CertificatePanel.vue'
 import AccessPanel from './components/AccessPanel.vue'
@@ -28,6 +28,18 @@ const host = ref('')
 const hostLocked = ref(false)
 const last = ref('')
 const modal = ref(null)
+const passwordDialog = ref(null)
+const showPasswordReminder = ref(false)
+const passwordError = ref('')
+function clearPasswordForm(){
+  showPasswordReminder.value=false
+  passwordError.value=''
+  account.value={username:username.value,password:'',confirm:''}
+}
+function accountError(text){
+  if(passwordDialog.value?.open)passwordError.value=text
+  else flash(text)
+}
 const insecure = !window.isSecureContext
 const enabled = computed(() => nodes.value.filter(n=>n.enabled))
 const online = computed(() => enabled.value.filter(n=>n.status==='online').length)
@@ -53,6 +65,8 @@ function reset() {
   generation++
   clearTimeout(pollTimer)
   modal.value=null
+  showPasswordReminder.value=false
+  passwordError.value=''
   auth.value=false
   needCode.value=false
   login.value.code=''
@@ -140,7 +154,16 @@ async function enter(user) {
 async function signIn() {
   message.value=''
   working.value=true
-  try { await enter((await api('/api/login','POST',login.value)).username) }
+  try {
+    const result=await api('/api/login','POST',login.value)
+    await enter(result.username)
+    if(auth.value && result.promptPasswordChange){
+      working.value=false
+      showPasswordReminder.value=true
+      await nextTick()
+      passwordDialog.value?.showModal()
+    }
+  }
   catch(e){ message.value=e.message }
   finally{working.value=false}
 }
@@ -149,15 +172,16 @@ async function logout(){
 }
 async function saveAccount(){
   const a=account.value
-  if (!a.username.trim() || [...a.password].length<8) return flash('请输入账号和至少 8 位的新密码')
-  if (a.password!==a.confirm) return flash('两次输入的密码不一致')
+  passwordError.value=''
+  if (!a.username.trim() || [...a.password].length<8) return accountError('请输入账号和至少 8 位的新密码')
+  if (a.password!==a.confirm) return accountError('两次输入的密码不一致')
   working.value=true
   try {
     const saved=await api('/api/account','PUT',{username:a.username,password:a.password})
     login.value.username=saved.username
     reset()
     message.value='已保存，请使用新密码登录'
-  }catch(e){ flash(e.message) }
+  }catch(e){ accountError(e.message) }
   finally{working.value=false}
 }
 async function saveHost() {
@@ -383,6 +407,23 @@ onUnmounted(()=>{
         </section>
       </template>
     </main>
+    <dialog v-if="showPasswordReminder" ref="passwordDialog" aria-labelledby="password-title" aria-describedby="password-notice"
+            @close="clearPasswordForm" @cancel="working && $event.preventDefault()">
+      <div class="dialog-inner">
+        <h2 id="password-title">请修改默认密码</h2>
+        <p class="warning" id="password-notice">当前密码公开，其他人可能登录你的面板。选择稍后再说，下次登录时会再次提醒。</p>
+        <form @submit.prevent="saveAccount" novalidate>
+          <label>管理账号<input v-model="account.username" autocomplete="username" required :disabled="working"></label>
+          <label>新密码<input v-model="account.password" type="password" autocomplete="new-password" placeholder="至少 8 位" required :disabled="working" autofocus></label>
+          <label>确认新密码<input v-model="account.confirm" type="password" autocomplete="new-password" placeholder="再次输入新密码" required :disabled="working"></label>
+          <p v-if="passwordError" role="alert">{{passwordError}}</p>
+          <div class="actions">
+            <button type="button" class="soft" :disabled="working" @click="passwordDialog.close()">稍后再说</button>
+            <button class="primary" :disabled="working">{{ working ? '保存中…' : '保存并重新登录' }}</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
     <NodeDialog v-if="modal" v-bind="modal" :nodes="nodes" :settings="settings" :api="api" :copy="copy" :insecure="insecure" @close="modal=null" @saved="saved"/>
     <div v-if="notice" class="toast" role="status">{{notice}}</div>
   </template>

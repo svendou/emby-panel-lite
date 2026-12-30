@@ -35,6 +35,7 @@ cat > "$INSTALL_DIR/release" <<'EOF'
 #!/bin/bash
 case "$1" in
   --version) echo vOld ;;
+  --reset-account) echo "reset $2" >> "$INSTALL_DIR/events"; echo test-random ;;
   --access-status)
     echo check >> "$INSTALL_DIR/checks"
     case "${MODE:-domain}" in
@@ -49,9 +50,13 @@ case "$1" in
   --init-domain) echo unexpected >> "$INSTALL_DIR/events"; exit 1 ;;
 esac
 EOF
-printf '6' | bash "$root/run" > "$root/empty"
+printf '5' | bash "$root/run" > "$root/empty"
 ! grep -Eq '管理面板:|影视入口:|入口地址:' "$root/empty" || exit 1
 bash "$root/run" install </dev/null > "$root/install-log"
+grep -q '初始登录账号: admin$' "$root/install-log"
+grep -q '初始登录密码: 12345$' "$root/install-log"
+grep -q '默认密码公开' "$root/install-log"
+! grep -q '^PANEL_PASSWORD=' "$CONFIG_DIR/relay-desk.env" || exit 1
 echo original > "$INSTALL_DIR/data/emby-panel.db"
 echo original > "$INSTALL_DIR/data/access-local"
 echo original > "$root/units/custom"
@@ -65,37 +70,48 @@ sed -i 's/vNew/vNext/' "$INSTALL_DIR/release"
 touch "$INSTALL_DIR/fail"
 if bash "$root/run" update </dev/null; then exit 1; fi
 [[ $("$INSTALL_DIR/relay-desk" --version) == vNew ]]
-printf '12\n86' | timeout 8 bash "$root/run" > "$root/menu"
+printf '12\n95' | timeout 8 bash "$root/run" > "$root/menu"
 grep -q '1) 安装$' "$root/menu"
 grep -q '2) 更新$' "$root/menu"
+! grep -q ') 账号管理$' "$root/menu" || exit 1
+printf '18395' | timeout 8 bash "$root/run" > "$root/recovery"
+grep -q '8) 恢复管理登录$' "$root/recovery"
+grep -q '1) 重置管理员账号并生成随机密码$' "$root/recovery"
+grep -q '2) 清除白名单和两步验证$' "$root/recovery"
 [[ $("$INSTALL_DIR/relay-desk" --version) == vNext ]]
 ! grep -Eq '部署入口|管理面板域名|初始登录密码' "$root/menu" || exit 1
 ! grep -q unexpected "$INSTALL_DIR/events" || exit 1
 [[ $before == "$(sha256sum "$CONFIG_DIR/relay-desk.env" "$root"/units/* "$INSTALL_DIR"/data/*)" ]]
 rm "$INSTALL_DIR/data/access-local"
 : > "$INSTALL_DIR/checks"
-printf '\033[B\033[A6' | timeout 8 bash "$root/run" > "$root/home"
+printf '\033[B\033[A5' | timeout 8 bash "$root/run" > "$root/home"
 [[ $(wc -l < "$INSTALL_DIR/checks") == 1 ]]
 [[ $(grep -c '^管理面板: https://panel.example.com$' "$root/home") == 3 ]]
 ! grep -Eq '公共代理:|影视入口:' "$root/home" || exit 1
-printf '6' | MODE=nodes bash "$root/run" > "$root/nodes"
+printf '5' | MODE=nodes bash "$root/run" > "$root/nodes"
 grep -q '蘑菇  https://mogu.example.com' "$root/nodes"
 grep -q '墨云阁  https://media.example.com/nabcdefg' "$root/nodes"
 ! grep -q '其他 ' "$root/nodes" || exit 1
 printf '1' | MODE=nodes bash "$root/run" access > "$root/all"
 grep -q '其他  https://other.example.com' "$root/all"
-printf '6' | MODE=local bash "$root/run" > "$root/local"
+printf '5' | MODE=local bash "$root/run" > "$root/local"
 grep -q '仅本机' "$root/local"
-printf '6' | MODE=failed bash "$root/run" > "$root/failed"
+printf '5' | MODE=failed bash "$root/run" > "$root/failed"
 grep -q '暂时无法读取' "$root/failed"
 ! grep -Eq 'https?://' "$root/local" "$root/failed" || exit 1
 printf 'PANEL_PORT=59001\nPROXY_PORT=59002\n' >> "$CONFIG_DIR/relay-desk.env"
-printf '6' | MODE=direct bash "$root/run" > "$root/direct"
+printf '5' | MODE=direct bash "$root/run" > "$root/direct"
 grep -q '^管理面板: http://203.0.113.17:59001$' "$root/direct"
 ! grep -q '影视入口:' "$root/direct" || exit 1
 mkdir -p "$INSTALL_DIR/data/managed-tls"
 echo enabled > "$INSTALL_DIR/data/managed-tls/shared"
-printf '6' | MODE=direct bash "$root/run" > "$root/tls"
+printf '5' | MODE=direct bash "$root/run" > "$root/tls"
 grep -q '^管理面板: https://203.0.113.17:59001$' "$root/tls"
 ! grep -q '影视入口:' "$root/tls" || exit 1
+sed -i 's/vNext/v0.9.2/' "$INSTALL_DIR/relay-desk"
+printf 'NO\n' | bash "$root/run" reset-account > "$root/cancel"
+! grep -q '^reset ' "$INSTALL_DIR/events" || exit 1
+printf '181RESET\n\n395' | timeout 8 bash "$root/run" > "$root/recovered"
+grep -q '^reset admin$' "$INSTALL_DIR/events"
+grep -q '新密码: test-random' "$root/recovered"
 echo "Installer tests passed"
