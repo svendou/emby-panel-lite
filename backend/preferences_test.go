@@ -121,6 +121,12 @@ func TestFeedbackBoundsAndExpiry(t *testing.T) {
 			t.Fatal(tc, got)
 		}
 	}
+	if _, n := st.threshold(8, now.Add(30*24*time.Hour)); n != maxFeedback {
+		t.Fatal("premature expiry")
+	}
+	if _, n := st.threshold(8, now.Add(30*24*time.Hour+time.Nanosecond)); n != 0 {
+		t.Fatal("stale samples")
+	}
 	a := attempt{id: identity{Item: "x"}, summary: summary{Device: "d", Route: "direct", Slot: 12}}
 	v := summary{estimate: estimate{Status: "observe", Seconds: 600, Confidence: "high", Ratio: .85, Score: 77}}
 	st.learn(&a, v, now)
@@ -183,7 +189,7 @@ func TestPendingWatchesPreserveConfirmedHistory(t *testing.T) {
 }
 
 func TestBlockedRelayRevokesWatch(t *testing.T) {
-	s, rt := routingTest(t)
+	_, rt := routingTest(t)
 	at := time.Date(2026, 12, 28, 8, 0, 0, 0, viewZone)
 	m := mediaContext{identity{Node: 1, Device: "d", Item: "movie"}, "low"}
 	a := watchFor(rt, m, at, 600, .85)
@@ -192,10 +198,7 @@ func TestBlockedRelayRevokesWatch(t *testing.T) {
 		t.Fatal("missing pending watch")
 	}
 	st.ProbeAfter = at.Add(15 * time.Minute).Unix()
-	data, err := json.Marshal(st)
-	mustOK(t, err)
-	_, err = s.db.Exec("UPDATE route_state SET state=? WHERE k=?", string(data), a.key)
-	mustOK(t, err)
+	mustOK(t, rt.updateRouteState(a.key, st))
 	delete(rt.retry, a.override())
 	b, relay := rt.pick(m, "cdn", at.Add(11*time.Minute))
 	if !relay || b.Reason != "blocked" || len(rt.load(a.key).Pending) != 0 {
@@ -219,5 +222,35 @@ func TestMissingRelayStopProtectsRetry(t *testing.T) {
 	b, relay := rt.pick(m, "cdn", at.Add(3*time.Second))
 	if relay || b.Reason != "both_failed" || len(rt.active) != 1 {
 		t.Fatal(b)
+	}
+}
+
+func TestSettleMatchingSourceOnly(t *testing.T) {
+	_, rt := routingTest(t)
+	at := time.Now()
+	m := mediaContext{identity{Node: 1, Device: "d", Item: "movie", Session: "a"}, "low"}
+	other, _ := rt.pick(m, "other", at)
+	m.Session = "b"
+	failed, _ := rt.pick(m, "cdn", at.Add(time.Second))
+	other.q.failed = true
+	failed.Route = "vps"
+	failed.q.failed = true
+	m.Session = "c"
+	a, relay := rt.pick(m, "cdn", at.Add(2*time.Second))
+	if relay || a.Reason != "both_failed" || len(rt.active) != 2 || rt.active[0] != other {
+		t.Fatal("wrong source settled", a)
+	}
+}
+func TestReleasedRouteStateCompatibility(t *testing.T) {
+	s, rt := routingTest(t)
+	_, err := s.db.Exec(`INSERT INTO route_state VALUES('previous',1,'device',0,'{"ProbeAfter":98765,"Failures":2,"Backoff":1,"LastBad":96543}')`)
+	mustOK(t, err)
+	mustOK(t, migrate(s.db))
+	st := rt.load("previous")
+	if st.ProbeAfter != 98765 || st.Failures != 2 || st.Backoff != 1 || st.LastBad != 96543 {
+		t.Fatal(st)
+	}
+	if threshold, count := st.threshold(8, time.Now()); threshold != 85 || count != 0 {
+		t.Fatal(threshold, count)
 	}
 }

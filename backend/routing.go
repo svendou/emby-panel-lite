@@ -12,6 +12,7 @@ import (
 
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -264,15 +265,23 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 	if m.Session == "" && (m.Device == "" || m.Item == "") {
 		return nil, false
 	}
+	if m.Band == "" {
+		m.Band = "unknown"
+	}
 	rt.closeIdle(m.identity, t)
 	a := rt.find(m.identity, source, t)
 	// A new play session supersedes the old attempt even when Stop was lost.
 	if (a == nil || a.Route == "") && m.Device != "" && m.Item != "" && m.Session != "" {
+		var previous []*attempt
+		group := overrideKey{m.Node, m.Device, m.Item, source, m.Band}
 		for _, prev := range rt.active {
-			if prev != a && prev.Node == m.Node && prev.Device == m.Device && prev.id.Item == m.Item && prev.id.Session != "" && prev.id.Session != m.Session && prev.needsSettlement() {
-				rt.finish(prev, prev.last)
-				break
+			if prev != a && prev.override() == group && prev.id.Session != "" && prev.id.Session != m.Session && prev.needsSettlement() {
+				previous = append(previous, prev)
 			}
+		}
+		slices.SortStableFunc(previous, func(x, y *attempt) int { return x.last.Compare(y.last) })
+		for _, prev := range previous {
+			rt.finish(prev, prev.last)
 		}
 	}
 	if a != nil && a.Route != "" {
@@ -288,9 +297,7 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 	rt.touch(a, m.identity, t)
 
 	a.Band = m.Band
-	if a.Band == "" {
-		a.Band = "unknown"
-	}
+
 	a.Source = source
 
 	a.rules = rulesFor(a.Band)
@@ -341,7 +348,7 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 	}
 	a.Route = a.Recommendation
 	if a.Route == "vps" && st.withdraw(a.id.Item) {
-		if err := rt.persistWithdrawal(a.key, st); err != nil {
+		if err := rt.updateRouteState(a.key, st); err != nil {
 			rt.writeError.Store(true)
 		}
 	}
@@ -350,7 +357,7 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 	}
 	return a, a.Route == "vps"
 }
-func (rt *router) persistWithdrawal(key string, st policyState) error {
+func (rt *router) updateRouteState(key string, st policyState) error {
 	data, err := json.Marshal(st)
 	if err != nil {
 		return err
