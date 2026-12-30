@@ -150,7 +150,11 @@ func (d *playbackDiagnostics) observe(node int64, full bool, rest string, p *pla
 			if p.routing != nil {
 				id = p.routing.identity
 			}
-			p.recordStream = func(route string) { rt.recordUsage(id, p.mode, e, route, time.Now()) }
+			p.recordStream = func(route string, failed bool) {
+				event := e
+				event.failed = failed
+				rt.recordUsage(id, p.mode, event, route, time.Now())
+			}
 		}
 		if generation == 0 {
 			return nil

@@ -15,6 +15,7 @@ const (
 )
 
 type retryEvidence struct {
+	provisional bool
 	until       time.Time
 	slot, score int
 }
@@ -60,7 +61,7 @@ func (a *attempt) acceptedWatch(v summary) bool {
 
 func (a *attempt) improvedRetry(v summary) bool {
 	return a.Device != "" && a.Route == "vps" && a.Reason == "retry" &&
-		a.previous.score >= 70 && a.previous.score < maxThreshold && v.Status == "healthy" &&
+		!a.previous.provisional && a.previous.score >= 70 && a.previous.score < maxThreshold && v.Status == "healthy" &&
 		v.Seconds >= 180 && v.Score >= a.previous.score+5
 }
 

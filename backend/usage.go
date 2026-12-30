@@ -6,6 +6,18 @@ import (
 	"time"
 )
 
+const (
+	usageIdleSeconds   = 120
+	usageWindowSeconds = 24 * 60 * 60
+	usageSaveSeconds   = 60
+	usageRequest       = "request"
+	usagePlaying       = "playing"
+	usagePaused        = "paused"
+	usageStopped       = "stopped"
+	usageFailed        = "failed"
+	usageIdle          = "idle"
+)
+
 // Identifiers are used in memory only. The durable row contains no device,
 // session, account, item, IP, URL or raw header from the request.
 type usageRow struct {
@@ -28,7 +40,7 @@ func (u *usageTracker) match(id identity, mode strategy, now int64) *usageSessio
 	matches := 0
 	for i := range u.sessions {
 		s := &u.sessions[i]
-		if s.id.epoch != id.epoch || s.id.Node != id.Node || s.row.Mode != mode || now-s.row.Last > 120 || now-s.row.At >= 86400 {
+		if s.id.epoch != id.epoch || s.id.Node != id.Node || s.row.Mode != mode || now-s.row.Last > usageIdleSeconds || now-s.row.At >= usageWindowSeconds {
 			continue
 		}
 		if id.Device != "" && s.id.Device != "" && id.Device != s.id.Device || id.Item != "" && s.id.Item != "" && id.Item != s.id.Item {
@@ -51,25 +63,13 @@ func (u *usageTracker) match(id identity, mode strategy, now int64) *usageSessio
 	return nil
 }
 
-func (rt *router) recordUsage(id identity, mode strategy, e observation, route string, at time.Time) {
-	// Unlinked requests cannot be assigned safely to a viewer. An accepted
-	// playback report or stream with a session or device+item starts the row.
-	if id.Session == "" && (id.Device == "" || id.Item == "") {
-		return
-	}
-	u := &rt.usage
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if current, ok := rt.epochs.Load(id.Node); !ok || current != id.epoch {
-		return
-	}
-	now := at.Unix()
+func (u *usageTracker) session(id identity, mode strategy, kind string, now int64) *usageSession {
 	s := u.match(id, mode, now)
 	if s == nil {
-		if e.kind == "stop" {
-			return
+		if kind == "stop" {
+			return nil
 		}
-		entry := usageSession{id: id, row: usageRow{Node: id.Node, At: now, Mode: mode, State: "request"}}
+		entry := usageSession{id: id, row: usageRow{Node: id.Node, At: now, Mode: mode, State: usageRequest}}
 		if len(u.sessions) < maxActive {
 			u.sessions = append(u.sessions, entry)
 			s = &u.sessions[len(u.sessions)-1]
@@ -84,7 +84,7 @@ func (rt *router) recordUsage(id identity, mode strategy, e observation, route s
 		}
 	}
 	if s.row.Last > now {
-		return
+		return nil
 	}
 	if s.id.Device == "" {
 		s.id.Device = id.Device
@@ -95,6 +95,10 @@ func (rt *router) recordUsage(id identity, mode strategy, e observation, route s
 	if s.id.Item == "" {
 		s.id.Item = id.Item
 	}
+
+	return s
+}
+func (s *usageSession) update(e observation, route string, now int64) bool {
 	previous := s.row
 	row := &s.row
 	row.Last = max(now, row.Last)
@@ -106,19 +110,44 @@ func (rt *router) recordUsage(id identity, mode strategy, e observation, route s
 	}
 	switch e.kind {
 	case "start", "progress":
-		row.State = "playing"
+		row.State = usagePlaying
 	case "stop":
-		row.State = "stopped"
+		row.State = usageStopped
 	}
 	if e.paused && e.kind != "stop" {
-		row.State = "paused"
+		row.State = usagePaused
 	}
 	if e.failed {
-		row.State = "failed"
+		row.State = usageFailed
 	}
-	if row.ID != 0 && row.State == previous.State && row.Route == previous.Route && row.Client == previous.Client && now-s.saved < 60 {
+	if row.ID != 0 && row.State == previous.State && row.Route == previous.Route && row.Client == previous.Client && now-s.saved < usageSaveSeconds {
+		return false
+	}
+
+	return true
+}
+func (rt *router) recordUsage(id identity, mode strategy, e observation, route string, at time.Time) {
+	// Unlinked requests cannot be assigned safely to a viewer. An accepted
+	// playback report or stream with a session or device+item starts the row.
+	if id.Session == "" && (id.Device == "" || id.Item == "") {
 		return
 	}
+	u := &rt.usage
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if current, ok := rt.epochs.Load(id.Node); !ok || current != id.epoch {
+		return
+	}
+	now := at.Unix()
+	s := u.session(id, mode, e.kind, now)
+	if s == nil {
+		return
+	}
+	previous := s.row
+	if !s.update(e, route, now) {
+		return
+	}
+	row := &s.row
 	if row.ID == 0 {
 		res, err := rt.db.Exec("INSERT INTO playback_usage(node,at,last,mode,route,client,state) SELECT id,?,?,?,?,?,? FROM nodes WHERE id=? AND enabled=1", row.At, row.Last, row.Mode, row.Route, row.Client, row.State, id.Node)
 		if err != nil {
@@ -143,7 +172,7 @@ func (rt *router) recordUsage(id identity, mode strategy, e observation, route s
 	}
 	rt.health.usageError.Store(false)
 	s.saved = now
-	if e.kind == "stop" || e.failed {
+	if e.kind == "stop" {
 		s.id = identity{}
 	}
 }
@@ -154,23 +183,12 @@ func (rt *router) usageAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
-	node, ok := historyParam(r, "node")
-	before, valid := historyParam(r, "before")
-	if !ok || !valid {
-		http.Error(w, "无效的节点或分页参数", 400)
+	node, before, valid := playbackPage(w, r)
+	if !valid {
 		return
 	}
-	query := "SELECT u.id,u.node,n.name,u.at,u.last,u.mode,u.route,u.client,u.state FROM playback_usage u JOIN nodes n ON n.id=u.node WHERE u." + recentHistory
-	var args []any
-	if node > 0 {
-		query += " AND u.node=?"
-		args = append(args, node)
-	}
-	if before > 0 {
-		query += " AND u.id<?"
-		args = append(args, before)
-	}
-	rows, err := rt.db.Query(query+" ORDER BY u.id DESC LIMIT ?", append(args, historyPageSize+1)...)
+	query := "SELECT h.id,h.node,n.name,h.at,h.last,h.mode,h.route,h.client,h.state FROM playback_usage h JOIN nodes n ON n.id=h.node WHERE h." + recentHistory
+	rows, err := rt.historyRows(query, node, before)
 	if err != nil {
 		http.Error(w, "读取使用记录失败", 500)
 		return
@@ -189,8 +207,8 @@ func (rt *router) usageAPI(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "读取使用记录失败", 500)
 			return
 		}
-		if now-v.Last > 120 && (v.State == "playing" || v.State == "paused") {
-			v.State = "idle"
+		if now-v.Last > usageIdleSeconds && (v.State == usagePlaying || v.State == usagePaused) {
+			v.State = usageIdle
 		}
 		items = append(items, v)
 	}
@@ -198,5 +216,5 @@ func (rt *router) usageAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "读取使用记录失败", 500)
 		return
 	}
-	jsonOut(w, map[string]any{"items": items, "nextBefore": next, "failure": rt.health.usageError.Load()})
+	jsonOut(w, map[string]any{"serverTime": now, "items": items, "nextBefore": next, "failure": rt.health.usageError.Load()})
 }

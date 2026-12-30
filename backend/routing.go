@@ -59,6 +59,7 @@ type mediaContext struct {
 	Band string
 }
 type summary struct {
+	RecordedAt int64 `json:",omitempty"`
 	estimate
 	Node                                                int64
 	Device, Source, Band, Route, Reason, Recommendation string
@@ -137,6 +138,19 @@ func (a *attempt) override() overrideKey {
 }
 func (a *attempt) current() summary {
 	v := a.summary
+	if a.Route == "" {
+		v.estimate = a.q.assess(rulesFor("unknown"))
+		if v.Score < 0 {
+			v.Status = "pending"
+		} else if !a.q.failed {
+			v.Confidence = "low"
+			v.Provisional = true
+			if v.Status != "suspected_stall" {
+				v.Status = "unrouted"
+			}
+		}
+		return v
+	}
 	v.estimate = a.q.assess(a.rules)
 	if a.Route == "vps" && v.bad() {
 		v.Recommendation = "both_failed"
@@ -402,7 +416,13 @@ func (rt *router) finish(a *attempt, t time.Time) {
 			break
 		}
 	}
-	if a.Route == "" || a.Device == "" || a.q.started.IsZero() && !a.q.failed && !a.probe {
+	if a.Route == "" {
+		if a.Device != "" && a.q.samples > 0 {
+			rt.writeError.Store(rt.saveUnrouted(a.current(), t) != nil)
+		}
+		return
+	}
+	if a.Device == "" || a.q.started.IsZero() && !a.q.failed && !a.probe {
 		return
 	}
 	v := a.current()
@@ -416,7 +436,7 @@ func (rt *router) finish(a *attempt, t time.Time) {
 	if canRetry && a.wantsRetry(v) && a.id.Item != "" {
 		k := a.override()
 		if _, exists := rt.retry[k]; exists || len(rt.retry) < 256 {
-			rt.retry[k] = retryEvidence{until: t.Add(retryWindow), slot: a.Slot, score: v.Score}
+			rt.retry[k] = retryEvidence{until: t.Add(retryWindow), slot: a.Slot, score: v.Score, provisional: v.Provisional}
 		}
 	}
 	rt.writeError.Store(rt.save(a, v, t, bad) != nil)

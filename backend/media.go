@@ -124,7 +124,7 @@ type playback struct {
 	mode                  strategy
 	epoch                 *routeEpoch
 	acceptedReport        chan func()
-	recordStream          func(string)
+	recordStream          func(string, bool)
 	path                  string
 	probeOnly             bool
 	routing               *routeMedia

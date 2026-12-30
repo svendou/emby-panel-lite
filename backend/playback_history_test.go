@@ -219,3 +219,59 @@ func TestUsageModes(t *testing.T) {
 		})
 	}
 }
+
+func TestProvisionalRetryNeverTrainsThreshold(t *testing.T) {
+	_, rt := routingTest(t)
+	at := time.Now()
+	m := mediaContext{identity{Node: 1, Device: "d", Session: "first", Item: "item"}, "high"}
+	a, _ := rt.pick(m, "cdn", at)
+	rt.report(m.identity, observation{kind: "start", rate: 1, valid: true}, at)
+	rt.report(m.identity, observation{kind: "progress", rate: 1, valid: true, position: 45}, at.Add(45*time.Second))
+	rt.report(m.identity, observation{kind: "progress", rate: 1, valid: true, position: 48}, at.Add(time.Minute))
+	if v := a.current(); !v.Provisional || v.Score < 70 || !a.wantsRetry(v) {
+		t.Fatal(v)
+	}
+	rt.report(m.identity, observation{kind: "stop"}, at.Add(61*time.Second))
+	m.Session = "retry"
+	b := watchFor(rt, m, at.Add(62*time.Second), 180, 1)
+	if b.Route != "vps" || b.current().Status != "healthy" || len(rt.load(b.key).Preferences) > 0 {
+		t.Fatal(b.current(), rt.load(b.key))
+	}
+}
+
+func TestProgressWithoutExternalRoute(t *testing.T) {
+	_, rt := routingTest(t)
+	at := time.Now()
+	id := identity{Node: 1, Device: "d", Session: "s", Item: "episode"}
+	rt.report(id, observation{kind: "start", rate: 1, valid: true}, at)
+	rt.report(id, observation{kind: "progress", rate: 1, valid: true, position: 1}, at.Add(56*time.Second))
+	for _, stopped := range []bool{false, true} {
+		if stopped {
+			rt.report(id, observation{kind: "stop"}, at.Add(time.Minute))
+		}
+		body := request(t, rt.api, "GET", "/api/routing", "", 200)
+		if !strings.Contains(body, `"Score":44`) || !strings.Contains(body, `"Provisional":true`) || !strings.Contains(body, `"Route":""`) || len(rt.retry) != 0 {
+			t.Fatal(body)
+		}
+	}
+	legacy := estimate{Status: "unknown", Score: -1, Samples: 2}
+	legacy.restoreReference()
+	if !legacy.Provisional || legacy.Score != 14 {
+		t.Fatal(legacy)
+	}
+}
+
+func TestUsageFailure(t *testing.T) {
+	s := mediaPanel(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(403) }, nil)
+	enableSmartRouting(t, s)
+	getMedia(t, s, "https://nabcdef1.example.test/Videos/8/stream?PlaySessionId=S", "", 403)
+	body := request(t, s.smart.usageAPI, "GET", "/api/usage", "", 200)
+	if !strings.Contains(body, `"State":"failed"`) {
+		t.Fatal(body)
+	}
+	_, err := s.db.Exec("UPDATE nodes SET target_url='https://example.test' WHERE id=1")
+	mustOK(t, err)
+	if !strings.Contains(request(t, s.smart.usageAPI, "GET", "/api/usage", "", 200), `"State":"failed"`) {
+		t.Fatal("target edit lost history")
+	}
+}

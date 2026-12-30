@@ -224,7 +224,7 @@ func (out estimate) playbackScore() int {
 // Older summaries contain aggregate timings but no consecutive interval
 // history. Recalculate display scores only, without generating a retry.
 func (out *estimate) restoreReference() {
-	if out.Status == "short_play_ignored" && out.Score < 0 && out.Samples > 0 {
+	if (out.Status == "short_play_ignored" || out.Status == "unknown") && out.Score < 0 && out.Samples > 0 {
 		out.Score = out.playbackScore()
 		out.Provisional = true
 	}

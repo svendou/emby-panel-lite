@@ -1,23 +1,13 @@
 <script setup>
-import {ref,onMounted} from 'vue'
+import {onMounted} from 'vue'
+import {mediaRoute,useHistory} from '../history'
 import Icon from './Icon.vue'
 import HistoryPager from './HistoryPager.vue'
 import {playback} from '../playback'
 const props=defineProps({api:Function,nodes:Array})
-const pages=ref([0]),filter=ref(0),data=ref(null),pending=ref(false),error=ref('')
+const {pages,filter,data,pending,error,load}=useHistory(props.api,'/api/usage','items')
 const state={playing:'已上报播放',paused:'已暂停',stopped:'已停止',failed:'播放失败',request:'媒体请求',idle:'上报中断'}
 const date=seconds=>new Date(seconds*1000).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'})
-async function load(stack=pages.value,node=filter.value){
-  if(pending.value)return
-  pending.value=true
-  try{
-    data.value=await props.api('/api/usage?node='+node+'&before='+stack.at(-1))
-    filter.value=node
-    pages.value=stack
-    error.value=''
-  }catch(e){error.value=e.message;data.value=null}
-  finally{pending.value=false}
-}
 onMounted(()=>load())
 </script>
 <template>
@@ -25,7 +15,7 @@ onMounted(()=>load())
     <div class="usage-head">
       <div><h2>播放明细</h2><p>最近 24 小时 · 北京时间</p></div>
       <div class="usage-tools">
-        <select :value="filter" :disabled="pending" aria-label="筛选播放节点" @change="load([0],Number($event.target.value))">
+        <select :value="filter" :disabled="pending" aria-label="筛选播放节点" @change="load(Number($event.target.value),[0])">
           <option value="0">全部节点</option>
           <option v-for="n in nodes" :key="n.id" :value="n.id">{{n.name}}</option>
         </select>
@@ -45,11 +35,11 @@ onMounted(()=>load())
         <b data-label="节点">{{r.Name}}</b>
         <span data-label="客户端">{{r.Client||'未知'}}</span>
         <span data-label="播放方式">{{playback[r.Mode]?.[0]}}</span>
-        <span data-label="媒体线路" :class="{online:r.Route==='direct',warning:r.Route==='vps'}">{{r.Route==='direct'?'直连':r.Route==='vps'?'VPS':'未确认'}}</span>
+        <span data-label="媒体线路" :class="mediaRoute(r.Route).tone">{{mediaRoute(r.Route).label}}</span>
         <span data-label="状态" :class="{offline:r.State==='failed'}">{{state[r.State]}}</span>
         <span data-label="最近活动">{{date(r.Last)}}</span>
       </article>
-      <HistoryPager :pages="pages" :next="data.nextBefore" :pending="pending" @turn="load"/>
+      <HistoryPager :pages="pages" :next="data.nextBefore" :pending="pending" @turn="load(filter,$event)"/>
     </template>
   </section>
 </template>

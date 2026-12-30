@@ -80,6 +80,20 @@ func (s *policyState) update(a *attempt, v summary, bad bool, t time.Time) {
 		s.Risk = false
 	}
 }
+
+const insertAttempt = "INSERT INTO playback_attempts(node,device,at,summary) SELECT n.id,?,?,?" + smartNodeSource + " AND n.id=?"
+
+// A valid progress report can precede or entirely bypass external media.
+// Keep these measurements separate from route selection and its learning.
+func (rt *router) saveUnrouted(v summary, t time.Time) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = rt.db.Exec(insertAttempt, v.Device, t.Unix(), string(raw), v.Node)
+	return err
+}
+
 func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	st := rt.load(a.key)
 	tx, err := rt.db.Begin()
@@ -88,7 +102,7 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	}
 	defer tx.Rollback()
 	var data []byte
-	res, err := tx.Exec("INSERT INTO playback_attempts(node,device,at,summary) SELECT n.id,?,?,?"+smartNodeSource+" AND n.id=?", a.Device, t.Unix(), "", a.Node)
+	res, err := tx.Exec(insertAttempt, a.Device, t.Unix(), "", a.Node)
 	if err != nil {
 		return err
 	}
@@ -133,7 +147,6 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 		return err
 	}
 	for _, q := range []string{
-		"DELETE FROM playback_attempts WHERE id<=(SELECT max(id)-50000 FROM playback_attempts)",
 		"DELETE FROM route_days WHERE rowid<=(SELECT max(rowid)-100000 FROM route_days)",
 		"DELETE FROM route_state WHERE rowid<=(SELECT max(rowid)-50000 FROM route_state)",
 	} {

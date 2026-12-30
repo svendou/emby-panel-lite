@@ -1,26 +1,26 @@
 <script setup>
 import {ref,watch,computed,onMounted,onUnmounted} from 'vue'
 import Icon from './Icon.vue'
+import {mediaRoute,useHistory} from '../history'
 import HistoryPager from './HistoryPager.vue'
 import RoutingToolbar from './RoutingToolbar.vue'
 defineEmits(['manage'])
 
 const props=defineProps({api:Function,storage:Boolean,visible:Boolean})
-const data=ref(null), pending=ref(false), error=ref(''), filter=ref(0)
+const {data,pending,error,filter,pages,load:refresh}=useHistory(props.api,'/api/routing','recent')
 const nodes=computed(()=>data.value?.smartNodes||[])
 const names=computed(()=>new Map(nodes.value.map(n=>[n.id,n.name])))
 const selected=computed(()=>nodes.value.length===1?nodes.value[0].id:filter.value)
-const pages=ref([0])
 const groups=computed(()=>[
   {title:'当前播放',rows:data.value.items,live:true},
   {title:'分流历史',rows:data.value.recent,live:false}
 ])
 const dialog=ref(null),target=ref(null)
 const band={unknown:'码率未知',low:'低码率',medium:'中码率',high:'高码率'}
-const status={unknown:'等待上报',pending:'等待选路',suspected_stall:'疑似卡顿',observe:'观察中',healthy:'达标',degraded:'降级',failed:'请求失败',short_play_ignored:'历史短播'}
+const status={unknown:'等待上报',pending:'等待选路',unrouted:'线路未确认',suspected_stall:'疑似卡顿',observe:'观察中',healthy:'达标',degraded:'降级',failed:'请求失败',short_play_ignored:'历史短播'}
 const reason={both_failed:'双线路异常，暂缓切换',retry:'同集快速重试',blocked:'临时熔断',peak:'时段风险',probe:'恢复试播',default:'优先直连'}
 function verdict(r,live){
-  if(!r.Route)return '已收到播放上报，尚未收到可分流的外部媒体请求。'
+  if(!r.Route)return r.Samples?'已收到播放进度，未确认外部线路。参考分不参与选路。':'已收到播放上报，尚未收到可分流的外部媒体请求。'
   if(r.Status==='short_play_ignored')return '旧版记录，仅补算参考分。'
   if(r.Recommendation==='both_failed')return '双线路异常，请检查片源和权限。'
   if(r.Status==='suspected_stall' && r.Recommendation==='vps' && r.Route==='direct'){
@@ -40,34 +40,11 @@ function confirmClear(node,device){
   target.value={node,device,name:names.value.get(node),scope:device?'device':'node'}
   dialog.value.showModal()
 }
-const routingUrl=(node,stack)=>'/api/routing?node='+node+'&before='+stack.at(-1)
 function clearLearning(){
   const {node,scope,device}=target.value
   dialog.value.close()
   const body={node,device:scope==='node'?'':device}
-  return load(filter.value,[0],()=>props.api(routingUrl(filter.value,[0]),'POST',body,{'X-Panel-Action':'reset-learning'}))
-}
-function refresh(node=filter.value,stack=pages.value){
-  return load(node,stack,()=>props.api(routingUrl(node,stack)))
-}
-async function load(node,stack,request){
-  if(pending.value)return
-  pending.value=true
-  try{
-    let result=await request()
-    if(node && !result.smartNodes.some(n=>n.id===node)){
-      node=0
-      stack=[0]
-      result=await props.api(routingUrl(node,stack))
-    }
-    pages.value=stack
-    filter.value=node
-    data.value=result
-    error.value=''
-  }catch(e){
-    error.value=e.message
-    data.value=null
-  }finally{pending.value=false}
+  return refresh(filter.value,[0],endpoint=>props.api(endpoint,'POST',body,{'X-Panel-Action':'reset-learning'}))
 }
 function poll(){
   if(props.visible && !document.hidden && !dialog.value?.open)refresh()
@@ -136,7 +113,7 @@ onUnmounted(()=>{
               <b class="route-name">{{names.get(r.Node)}}</b>
               <span class="route-time">{{time(r.At)}}</span>
               <span class="rate">{{band[r.Band]||'码率未知'}}</span>
-              <span class="route-type" :class="r.Route==='vps'?'warning':r.Route==='direct'?'online':''">{{r.Route==='vps'?'VPS':r.Route==='direct'?'直连':'未选路'}}</span>
+              <span class="route-type" :class="mediaRoute(r.Route).tone">{{mediaRoute(r.Route).label}}</span>
               <span class="ratio">{{r.Samples?Math.round(r.Ratio*100)+'%':'—'}}</span>
               <span class="score" :class="{offline:['failed','degraded','suspected_stall'].includes(r.Status)}">
                 {{r.Score>=0?r.Score+' 分':status[r.Status]}}
@@ -146,12 +123,12 @@ onUnmounted(()=>{
             </summary>
             <div class="expanded">
             <p :class="{warning:r.Status==='suspected_stall'}">{{verdict(r,group.live)}}</p>
-            <template v-if="r.Route">
-        <div class="reading-grid">
+            <div v-if="r.Route||r.Samples" class="reading-grid">
           <span>首段推进<b>{{fmt(r.Startup)}}</b></span>
           <span>推进率<b>{{r.Samples?Math.round(r.Ratio*100)+'%':'—'}}</b></span>
           <span>拖动恢复<b>{{fmt(r.Seek)}}</b></span>
         </div>
+        <template v-if="r.Route">
         <p>{{reason[r.Reason]}} · 有效区间 {{r.Samples||0}} 次 · 置信度 {{({low:'低',medium:'中',high:'高'})[r.Confidence]}}</p>
         <p>{{r.AutomaticThreshold?'自动达标线':'历史达标线'}} {{r.Threshold}} 分<template v-if="r.AutomaticThreshold"> · {{r.FeedbackCount}} 次有效反馈 · {{r.ThresholdAdjusted?'已调整':'初始值'}}</template></p>
         <p>{{slot(r.Slot)}} · 样本 {{r.Total}} 次 / {{r.Days}} 天{{r.Risk?' · 高风险时段':''}}<template v-if="r.ProbeAfter"> · 允许试播 {{time(r.ProbeAfter)}}</template></p>

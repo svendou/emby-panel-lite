@@ -45,8 +45,10 @@ func migrateRouting(db *sql.DB) error {
  DELETE FROM playback_usage WHERE id<=new.id-50000;
  END;
  CREATE TRIGGER IF NOT EXISTS delete_node_usage AFTER DELETE ON nodes BEGIN DELETE FROM playback_usage WHERE node=old.id; END;
- CREATE TRIGGER IF NOT EXISTS reset_node_usage AFTER UPDATE OF target_url ON nodes WHEN old.target_url<>new.target_url BEGIN DELETE FROM playback_usage WHERE node=old.id; END;
  CREATE TABLE IF NOT EXISTS playback_attempts(id INTEGER PRIMARY KEY,node INTEGER,device TEXT,at INTEGER,summary TEXT);
+ CREATE TRIGGER IF NOT EXISTS attempt_limit AFTER INSERT ON playback_attempts BEGIN
+ DELETE FROM playback_attempts WHERE id<=new.id-50000;
+ END;
  CREATE INDEX IF NOT EXISTS attempt_recent ON playback_attempts(node,id);
  CREATE INDEX IF NOT EXISTS attempt_time ON playback_attempts(at);
  CREATE INDEX IF NOT EXISTS attempt_node ON playback_attempts(node,device);

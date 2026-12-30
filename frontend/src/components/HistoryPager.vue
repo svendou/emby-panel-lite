@@ -1,14 +1,18 @@
 <script setup>
 defineProps({pages:Array,next:Number,pending:Boolean})
-defineEmits(['turn'])
+const emit=defineEmits(['turn'])
+function turn(event,stack){
+  event.currentTarget.closest('section')?.scrollIntoView({block:'start'})
+  emit('turn',stack)
+}
 </script>
 <template>
   <div class="history-pager">
     <span aria-live="polite">第 {{pages.length}} 页 · 每页 20 条</span>
     <div>
-      <button v-if="pages.length>1" class="link" :disabled="pending" @click="$emit('turn',[0])">回到最新</button>
-      <button class="soft" :disabled="pending||pages.length===1" @click="$emit('turn',pages.slice(0,-1))">上一页</button>
-      <button class="soft" :disabled="pending||!next" @click="$emit('turn',[...pages,next])">下一页</button>
+      <button v-if="pages.length>1" class="link" :disabled="pending" @click="turn($event,[0])">回到最新</button>
+      <button class="soft" :disabled="pending||pages.length===1" @click="turn($event,pages.slice(0,-1))">上一页</button>
+      <button class="soft" :disabled="pending||!next" @click="turn($event,[...pages,next])">下一页</button>
     </div>
   </div>
 </template>

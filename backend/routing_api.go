@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -22,6 +23,30 @@ func historyParam(r *http.Request, key string) (int64, bool) {
 	}
 	v, err := strconv.ParseInt(ids[0], 10, 64)
 	return v, err == nil && v >= 0
+}
+
+func playbackPage(w http.ResponseWriter, r *http.Request) (node, before int64, ok bool) {
+	node, validNode := historyParam(r, "node")
+	before, validPage := historyParam(r, "before")
+	if !validNode || !validPage {
+		http.Error(w, "无效的节点或分页参数", 400)
+		return 0, 0, false
+	}
+	return node, before, true
+}
+
+// Both history tables use the same columns and a descending keyset cursor.
+func (rt *router) historyRows(query string, node, before int64) (*sql.Rows, error) {
+	var args []any
+	if node > 0 {
+		query += " AND h.node=?"
+		args = append(args, node)
+	}
+	if before > 0 {
+		query += " AND h.id<?"
+		args = append(args, before)
+	}
+	return rt.db.Query(query+" ORDER BY h.id DESC LIMIT ?", append(args, historyPageSize+1)...)
 }
 
 const smartNodeSource = " FROM nodes n JOIN node_entries e ON e.node_id=n.id WHERE n.enabled=1 AND e.policy='smart'"
@@ -78,10 +103,8 @@ func (rt *router) reset(node int64, device string) error {
 }
 func (rt *router) api(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	node, validNode := historyParam(r, "node")
-	before, validPage := historyParam(r, "before")
-	if !validPage || !validNode {
-		http.Error(w, "无效的节点或分页参数", 400)
+	node, before, ok := playbackPage(w, r)
+	if !ok {
 		return
 	}
 	switch r.Method {
@@ -123,28 +146,13 @@ func (rt *router) api(w http.ResponseWriter, r *http.Request) {
 	rt.mu.Lock()
 	for _, a := range rt.active {
 		if selected[a.Node] {
-			if a.Route == "" {
-				pending := a.summary
-				pending.estimate = estimate{Status: "pending", Score: -1}
-				items = append(items, pending)
-			} else {
-				items = append(items, a.current())
-			}
+			items = append(items, a.current())
 		}
 	}
 	rt.mu.Unlock()
 	recent := []summary{}
-	query := "SELECT id,node,summary FROM playback_attempts WHERE " + recentHistory + " AND node IN (SELECT n.id" + smartNodeSource + ")"
-	var args []any
-	if node > 0 {
-		query += " AND node=?"
-		args = append(args, node)
-	}
-	if before > 0 {
-		query += " AND id<?"
-		args = append(args, before)
-	}
-	rows, err := rt.db.Query(query+" ORDER BY id DESC LIMIT ?", append(args, historyPageSize+1)...)
+	query := "SELECT h.id,h.node,h.at,h.summary FROM playback_attempts h WHERE h." + recentHistory + " AND h.node IN (SELECT n.id" + smartNodeSource + ")"
+	rows, err := rt.historyRows(query, node, before)
 	if err != nil {
 		http.Error(w, "无法读取分流记录", 500)
 		return
@@ -158,8 +166,9 @@ func (rt *router) api(w http.ResponseWriter, r *http.Request) {
 		}
 		var raw string
 		var v summary
-		var id int64
-		if rows.Scan(&last, &id, &raw) == nil && selected[id] && json.Unmarshal([]byte(raw), &v) == nil && v.Node == id {
+		var id, at int64
+		if rows.Scan(&last, &id, &at, &raw) == nil && selected[id] && json.Unmarshal([]byte(raw), &v) == nil && v.Node == id {
+			v.RecordedAt = at
 			v.restoreReference()
 			recent = append(recent, v)
 		}
@@ -175,5 +184,5 @@ func (rt *router) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	jsonOut(w, map[string]any{"nextBefore": next, "smartNodes": nodes, "slot": slot(now), "items": items, "recent": recent, "size": size, "used": used, "events": n, "last": rt.health.Last.Load(), "next": rt.health.Next.Load(), "pressure": used >= 256<<20, "failure": rt.health.Failed.Load() || rt.health.trafficError.Load() || rt.health.usageError.Load() || rt.writeError.Load()})
+	jsonOut(w, map[string]any{"serverTime": now.Unix(), "nextBefore": next, "smartNodes": nodes, "slot": slot(now), "items": items, "recent": recent, "size": size, "used": used, "events": n, "last": rt.health.Last.Load(), "next": rt.health.Next.Load(), "pressure": used >= 256<<20, "failure": rt.health.Failed.Load() || rt.health.trafficError.Load() || rt.health.usageError.Load() || rt.writeError.Load()})
 }

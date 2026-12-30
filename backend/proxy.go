@@ -109,18 +109,22 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 			}
 		}
 		play.success = resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent
+		direct := play.routing != nil && play.routing.direct
+		if !direct && !full && play.stream && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+			u, err := resp.Location()
+			direct = err == nil && !play.same(u) && (u.Scheme == "http" || u.Scheme == "https")
+		}
 		if play.recordStream != nil {
-			if play.routing != nil && play.routing.direct {
-				play.recordStream("direct")
-			} else if !full && resp.StatusCode >= 300 && resp.StatusCode < 400 {
-				if u, err := resp.Location(); err == nil && !play.same(u) && (u.Scheme == "https" || u.Scheme == "http") {
-					play.recordStream("direct")
-				}
-			} else if play.success && !full {
-				play.recordStream("vps")
+			switch {
+			case direct:
+				play.recordStream("direct", false)
+			case resp.StatusCode >= 400:
+				play.recordStream("", true)
+			case play.success && !full:
+				play.recordStream("vps", false)
 			}
 		}
-		if play.routing != nil && play.routing.direct {
+		if direct {
 			if observed != nil {
 				s.diagnostics.redirect(observed)
 			}
@@ -130,7 +134,7 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 			err := play.modify(resp)
 			play.success = play.success && err == nil
 			if play.success && play.recordStream != nil {
-				play.recordStream("vps")
+				play.recordStream("vps", false)
 			}
 			return err
 		}
@@ -146,11 +150,6 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 			if play.stream {
 				resp.Header.Set("Cache-Control", "no-store, no-cache, must-revalidate")
 			}
-			if observed != nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
-				if u, err := upstream.Parse(location); err == nil && !play.same(u) && (u.Scheme == "https" || u.Scheme == "http") {
-					s.diagnostics.redirect(observed)
-				}
-			}
 			if parsed, err := url.Parse(location); err == nil && parsed.Host == upstream.Host {
 				parsed.Scheme = scheme
 				parsed.Host = clientHost
@@ -164,6 +163,9 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 	proxy.ErrorHandler = func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
 		// Transport errors can contain signed URLs or API keys.
 		if r.Context().Err() == nil {
+			if play.recordStream != nil {
+				play.recordStream("", true)
+			}
 			log.Printf("proxy node=%d error=%T", id, proxyErr)
 		}
 		http.Error(rw, "upstream unavailable", http.StatusBadGateway)
