@@ -184,7 +184,7 @@ dd code {white-space:pre-wrap}
 .client .copy-line {justify-content:space-between}
 .node-title {color:var(--gold)}
 [role="alert"] {padding:10px 14px;border:1px solid #ee9f9b44;background:#c0504414;border-radius:11px;font-size:14px}
-.toast {position:fixed;bottom:28px;left:50%;transform:translateX(-50%);max-width:90vw;width:max-content;background:#252c34;border:1px solid #55606c;box-shadow:0 8px 30px #0006;padding:12px 20px;border-radius:14px;z-index:9}
+.toast {position:fixed;bottom:28px;left:50%;transform:translateX(-50%);max-width:90vw;width:max-content;background:#252c34;border:1px solid #55606c;box-shadow:0 8px 30px #0006;padding:12px 20px;border-radius:14px;z-index:9;pointer-events:none}
 @media(max-width:1080px) {
   .site-nav,.workspace {width:calc(100% - 36px)}
   .site-nav {gap:15px}

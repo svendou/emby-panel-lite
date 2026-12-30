@@ -34,6 +34,7 @@ var webFS embed.FS
 var version = "dev"
 
 type Server struct {
+	certs       certificateManager
 	db          *sql.DB
 	client      *http.Client
 	portMu      sync.Mutex
@@ -104,6 +105,10 @@ func main() {
 		log.Fatal(err)
 	}
 	defer db.Close()
+	if len(os.Args) > 1 && os.Args[1] == "--public-host" {
+		fmt.Println((&Server{db: db}).setting("publicHost", ""))
+		return
+	}
 	if err := migrate(db); err != nil {
 		log.Fatal(err)
 	}
@@ -116,6 +121,10 @@ func main() {
 	if created {
 		log.Printf("panel account initialized: %s", user)
 	}
+	if err := s.loadCertificates(); err != nil {
+		log.Fatal(err)
+	}
+	go s.certificateLoop(context.Background())
 	go s.healthLoop(context.Background())
 
 	panelMux := http.NewServeMux()
@@ -129,6 +138,7 @@ func main() {
 	panelMux.HandleFunc("/api/nodes/", s.nodeAction)
 	panelMux.HandleFunc("/api/traffic", s.traffic)
 	panelMux.HandleFunc("/api/settings", s.settings)
+	panelMux.HandleFunc("/api/certificate", s.certificateAPI)
 	static, _ := fs.Sub(webFS, "web")
 	panelMux.Handle("/", http.FileServer(http.FS(static)))
 
@@ -140,7 +150,7 @@ func main() {
 		proxyMux.HandleFunc("/", s.shortProxy)
 		go func() {
 			log.Printf("public relay listening on %s", proxyAddr)
-			if err := s.listen(proxyAddr, proxyMux, false); err != nil {
+			if err := s.serve(&http.Server{Addr: proxyAddr, Handler: proxyMux}, false); err != nil {
 				log.Printf("public relay stopped: %v", err)
 			}
 		}()
@@ -152,19 +162,7 @@ func main() {
 		addr = ":8788"
 	}
 	log.Printf("relay desk listening on %s, database %s", addr, filepath.Join(dataDir, "emby-panel.db"))
-	log.Fatal(s.listen(addr, s.withSessionAuth(withCORS(panelMux)), true))
-}
-
-func (s *Server) listen(addr string, handler http.Handler, panel bool) error {
-	cert, key := os.Getenv("TLS_CERT_FILE"), os.Getenv("TLS_KEY_FILE")
-	if cert != "" && key != "" {
-		log.Printf("https listener on %s", addr)
-		return http.ListenAndServeTLS(addr, cert, key, handler)
-	}
-	if panel {
-		log.Printf("http panel listener on %s", addr)
-	}
-	return http.ListenAndServe(addr, handler)
+	log.Fatal(s.serve(&http.Server{Addr: addr, Handler: s.withSessionAuth(withCORS(panelMux))}, true))
 }
 
 func (s *Server) withSessionAuth(next http.Handler) http.Handler {
@@ -330,7 +328,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.authMu.Lock()
 	s.sessions[token] = time.Now().Add(24 * time.Hour)
 	s.authMu.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: "relay_session", Value: token, Path: "/api/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 86400, Secure: os.Getenv("TLS_CERT_FILE") != ""})
+	http.SetCookie(w, &http.Cookie{Name: "relay_session", Value: token, Path: "/api/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 86400, Secure: r.TLS != nil})
 	jsonOut(w, map[string]any{"ok": true, "username": user})
 }
 
@@ -434,7 +432,7 @@ func (s *Server) publicBase() string {
 	}
 	port := s.proxyPort()
 	scheme := "http"
-	if os.Getenv("TLS_CERT_FILE") != "" && os.Getenv("TLS_KEY_FILE") != "" {
+	if s.certs.current.Load() != nil || s.certs.shared.Load() {
 		scheme = "https"
 	}
 	if (port == "80" && scheme == "http") || (port == "443" && scheme == "https") {
@@ -510,7 +508,7 @@ func (s *Server) reconcilePortProxies() {
 		srv := &http.Server{Addr: addr, Handler: handler}
 		s.portServers[port] = srv
 		go func(port int, server *http.Server) {
-			if err := s.listen(server.Addr, server.Handler, false); err != nil {
+			if err := s.serve(server, false); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				log.Printf("port proxy %d stopped: %v", port, err)
 			}
 		}(port, srv)
@@ -720,6 +718,7 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 			out["panelPort"] = port
 		}
 		out["publicBase"] = s.publicBase()
+		out["certificateWarning"] = s.certs.warning()
 		jsonOut(w, out)
 		return
 	}
@@ -728,6 +727,20 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 			jsonErr(w, 400, err)
 			return
+		}
+		s.certs.mu.Lock()
+		defer s.certs.mu.Unlock()
+		if host, ok := input["publicHost"]; ok && host != s.setting("publicHost", "") {
+			if s.certs.busy || s.certs.shared.Load() || (!s.certs.manual && s.certs.current.Load() != nil) {
+				http.Error(w, "请先停用自动 HTTPS 再更改公网 IP", 409)
+				return
+			}
+			if strings.Trim(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != "" || host == "" {
+				http.Error(w, "请填写 IPv4 地址或域名", 400)
+				return
+			}
+			s.certs.failure = ""
+			s.certs.retry = time.Time{}
 		}
 		tx, err := s.db.Begin()
 		if err != nil {

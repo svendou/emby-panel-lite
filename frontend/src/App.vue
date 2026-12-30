@@ -1,6 +1,7 @@
 <script setup>
 import {computed, onMounted, onUnmounted, ref, watch} from 'vue'
 import NodeDialog from './components/NodeDialog.vue'
+import CertificatePanel from './components/CertificatePanel.vue'
 import Icon from './components/Icon.vue'
 
 const nav = {overview:'总览',nodes:'节点',traffic:'流量',account:'账号管理',settings:'设置'}
@@ -20,6 +21,7 @@ const traffic = ref({})
 const settings = ref({})
 const health = ref({})
 const host = ref('')
+const hostLocked = ref(false)
 const last = ref('')
 const modal = ref(null)
 const insecure = !window.isSecureContext
@@ -64,6 +66,10 @@ async function api(path,method='GET',body,headers={}) {
   try {
     const res=await fetch(path,{method,cache:'no-store',credentials:'same-origin',signal:controller.signal,
       headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)})
+    if(res.status===426 && location.protocol==='http:'){
+      location.replace('https://'+location.host+'/')
+      throw Error('HTTPS 已启用，正在切换…')
+    }
     if (res.status===401) {
       if (path==='/api/login') throw Error('账号或密码错误')
       reset()
@@ -260,6 +266,10 @@ onUnmounted(()=>{
       </div>
       <div v-if="error" role="alert" class="line">{{error}}<button class="soft" @click="refresh(false,true)">重新加载</button></div>
       <template v-if="last">
+        <div v-if="view==='overview' && settings.certificateWarning" class="line" role="alert">
+          <span>{{settings.certificateWarning}}</span>
+          <button class="soft" @click="view='settings'">检查证书</button>
+        </div>
         <section class="metrics" v-if="view==='overview' || view==='traffic'">
           <article class="card accent"><h2><Icon name="activity"/>{{ view==='overview'?'在线节点':'今日流量' }}</h2>
             <strong v-if="view==='overview'">{{ online }} <span>/ {{ enabled.length }} 已启用</span></strong>
@@ -328,10 +338,13 @@ onUnmounted(()=>{
         <section v-if="view==='settings'" class="settings">
           <form class="card profile" @submit.prevent="saveHost">
             <h2><Icon name="link"/>代理入口</h2>
-            <label>公网 IP 或域名<input v-model="host" required placeholder="填写主机，不含协议和端口"></label>
-            <dl><div><dt>面板端口</dt><dd>{{settings.panelPort}}</dd></div><div><dt>代理端口</dt><dd>{{settings.proxyPort}}</dd></div></dl>
-            <button class="primary" :disabled="working">保存公网地址</button>
+            <label>公网 IP 或域名<input v-model="host" :readonly="hostLocked" required placeholder="填写主机，不含协议和端口"></label>
+            <dl><div><dt>面板端口</dt><dd>{{settings.panelPort}}</dd></div><div><dt>代理端口</dt><dd>{{settings.proxyPort}}</dd></div>
+              <div><dt>公共代理</dt><dd>{{settings.publicBase}}</dd></div></dl>
+            <p v-if="hostLocked">更换公网地址前，请先停用自动 HTTPS。</p>
+            <button v-else class="primary" :disabled="working">保存公网地址</button>
           </form>
+          <CertificatePanel :key="settings.publicHost" :api="api" :host="host" @lock="hostLocked=$event" @changed="refresh(false,true)" />
           <article class="card profile">
             <h2><Icon name="database"/>数据存储</h2>
             <dl>

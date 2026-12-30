@@ -123,8 +123,12 @@ install_or_update() {
     say "登录后可在账号管理中修改账号和密码"
   fi
   say "服务已运行"
-  say "管理面板: http://$PUBLIC_HOST:$PANEL_PORT"
-  say "公共代理: $PUBLIC_BASE_URL"
+  scheme=http
+  if [ -s "$DATA_DIR/managed-tls/active.pem" ] || [ -s "$DATA_DIR/managed-tls/shared" ] || { [ -n "${TLS_CERT_FILE:-}" ] && [ -n "${TLS_KEY_FILE:-}" ]; }; then scheme=https; fi
+  address="$(DATA_DIR="$DATA_DIR" timeout 3s "$BINARY" --public-host 2>/dev/null || true)"
+  address="${address:-$PUBLIC_HOST}"
+  say "管理面板: $scheme://$address:$PANEL_PORT"
+  say "公共代理: $scheme://$address:$PROXY_PORT"
   say "请在账号管理中修改面板账号和密码"
 }
 
@@ -190,8 +194,9 @@ backup_data() {
   mkdir -p "$INSTALL_DIR/backups"
   stamp="$(date +%Y%m%d-%H%M%S)"
   out="$INSTALL_DIR/backups/relay-desk-$stamp.tar.gz"
-  (umask 077; tar --exclude='data/node-credentials.key' -czf "$out" -C "$INSTALL_DIR" data) || return 1
+  (umask 077; tar --exclude='data/node-credentials.key' --exclude='data/managed-tls' -czf "$out" -C "$INSTALL_DIR" data) || return 1
   say "备份已创建: $out"
+  if [ -f "$DATA_DIR/managed-tls/active.pem" ]; then say "备份不含 HTTPS 私钥，跨机恢复需重新申请 IP 证书"; fi
   if [ -f "$DATA_DIR/node-credentials.key" ]; then
     say "备份不含凭据密钥，跨机恢复请单独保管 $DATA_DIR/node-credentials.key"
   fi
@@ -219,7 +224,7 @@ usage() { cat <<EOF
   uninstall           卸载服务和程序，保留数据
   uninstall --purge   删除服务、程序、配置和数据
 
-首次安装可指定: PUBLIC_HOST=117.72.32.123 PANEL_PORT=58442 PROXY_PORT=58443 $0 install
+首次安装可指定: PUBLIC_HOST=服务器公网IP PANEL_PORT=58442 PROXY_PORT=58443 $0 install
 EOF
 }
 

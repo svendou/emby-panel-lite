@@ -7,3 +7,4 @@ relay-desk-linux
 relay-desk-linux-*
 .env
 node-credentials.key
+data/managed-tls/
