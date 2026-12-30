@@ -5,12 +5,12 @@ services:
     restart: unless-stopped
     environment:
       DATA_DIR: /data
-      LISTEN_ADDR: 0.0.0.0:8788
-      PROXY_ADDR: 0.0.0.0:58442
-      PUBLIC_BASE_URL: http://117.72.32.123:58442
+      LISTEN_ADDR: 0.0.0.0:58442
+      PROXY_ADDR: 0.0.0.0:58443
+      PUBLIC_BASE_URL: http://117.72.32.123:58443
     ports:
-      - "127.0.0.1:8788:8788"
       - "58442:58442"
+      - "58443:58443"
     volumes:
       - ./data:/data
     healthcheck:

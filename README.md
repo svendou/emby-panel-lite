@@ -7,8 +7,8 @@
 - 前端使用 Vue 3 + Vite，构建后是静态文件
 - 后端使用 Go 1.27 + `modernc.org/sqlite`，编译为单个 Linux 二进制
 - SQLite 文件位于 `data/emby-panel.db`
-- 默认监听 `127.0.0.1:8788`
-- 公共播放代理监听 `0.0.0.0:58442`
+- 管理面板监听 `0.0.0.0:58442`
+- 公共播放代理监听 `0.0.0.0:58443`
 
 Vue 构建后由 Go 服务直接提供，运行时不需要 Node.js。
 
@@ -21,7 +21,7 @@ npm run build
 npm start
 ```
 
-浏览器访问 [http://127.0.0.1:8788](http://127.0.0.1:8788)。
+浏览器访问 `http://服务器IP:58442`。
 
 前端开发模式：
 
@@ -46,13 +46,13 @@ npm run dev --prefix frontend
 
 ## 生产部署
 
-管理面板只监听回环地址，公共代理使用独立的 `58442` 端口。客户端使用节点返回的地址，例如：
+管理面板使用 `58442` 端口，公共代理使用独立的 `58443` 端口。客户端使用节点返回的地址，例如：
 
 ```text
-http://117.72.32.123:58442/proxy/5
+http://117.72.32.123:58443/proxy/5
 ```
 
-云服务商安全组需要放行 TCP `58442`。当前代理端口是 HTTP。需要 HTTPS 时，在前面加一个已经配置证书的 Nginx 或 Caddy，并将流量转发到 `127.0.0.1:58442`。
+云服务商安全组需要放行 TCP `58442` 和 `58443`。当前代理端口是 HTTP。需要 HTTPS 时，在前面加一个已经配置证书的 Nginx 或 Caddy，并将代理流量转发到 `127.0.0.1:58443`。
 
 ```bash
 sudo install -d -m 0755 /opt/emby-panel-lite
@@ -99,7 +99,7 @@ docker compose pull
 docker compose up -d --remove-orphans
 ```
 
-SQLite 数据保存在 `./data`，容器更新不会丢失。面板只映射到本机 `127.0.0.1:8788`，公共代理映射到 `58442`。云安全组需要放行 TCP `58442`。
+SQLite 数据保存在 `./data`，容器更新不会丢失。面板映射到 `58442`，公共代理映射到 `58443`。云安全组需要放行 TCP `58442` 和 `58443`。
 
 如果 GHCR 镜像是私有的，服务器首次拉取前登录一次：
 
@@ -121,12 +121,12 @@ services:
     restart: unless-stopped
     environment:
       DATA_DIR: /data
-      LISTEN_ADDR: 0.0.0.0:8788
-      PROXY_ADDR: 0.0.0.0:58442
-      PUBLIC_BASE_URL: http://你的服务器IP:58442
+      LISTEN_ADDR: 0.0.0.0:58442
+      PROXY_ADDR: 0.0.0.0:58443
+      PUBLIC_BASE_URL: http://你的服务器IP:58443
     ports:
-      - "127.0.0.1:8788:8788"
       - "58442:58442"
+      - "58443:58443"
     volumes:
       - ./data:/data
     healthcheck:

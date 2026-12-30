@@ -8,7 +8,8 @@ DATA_DIR="${DATA_DIR:-$INSTALL_DIR/data}"
 BINARY="$INSTALL_DIR/$APP_NAME"
 SERVICE_FILE="/etc/systemd/system/$APP_NAME.service"
 ASSET="relay-desk-linux-amd64"
-PROXY_PORT="${PROXY_PORT:-58442}"
+PANEL_PORT="${PANEL_PORT:-58442}"
+PROXY_PORT="${PROXY_PORT:-58443}"
 PUBLIC_HOST="${PUBLIC_HOST:-}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-}"
 
@@ -51,7 +52,7 @@ After=network.target
 Type=simple
 WorkingDirectory=$INSTALL_DIR
 Environment=DATA_DIR=$DATA_DIR
-Environment=LISTEN_ADDR=127.0.0.1:8788
+Environment=LISTEN_ADDR=0.0.0.0:$PANEL_PORT
 Environment=PROXY_ADDR=0.0.0.0:$PROXY_PORT
 Environment=PUBLIC_BASE_URL=$(resolve_public_url)
 ExecStart=$BINARY
@@ -80,7 +81,7 @@ install_or_update() {
   sleep 1
   systemctl is-active --quiet "$APP_NAME.service" || { systemctl status "$APP_NAME.service" --no-pager; die "服务启动失败"; }
   say "服务已运行"
-  say "管理面板: http://127.0.0.1:8788"
+  say "管理面板: http://$(resolve_public_url | sed "s/:$PROXY_PORT$/:$PANEL_PORT/")"
   say "公共代理: $(resolve_public_url)"
 }
 
@@ -133,8 +134,8 @@ usage() {
   uninstall --purge   卸载并删除程序、配置和 SQLite 数据
 
 可选环境变量:
-  PUBLIC_HOST=117.72.32.123 PROXY_PORT=58442 $0 install
-  PUBLIC_BASE_URL=http://example:58442 $0 install
+  PUBLIC_HOST=117.72.32.123 PANEL_PORT=58442 PROXY_PORT=58443 $0 install
+  PUBLIC_BASE_URL=http://example:58443 $0 install
 EOF
 }
 
