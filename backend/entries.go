@@ -18,12 +18,12 @@ import (
 	"strings"
 )
 
-const nodeQuery = `SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at,short_id,secret IS NOT NULL,full_proxy,media_bytes,coalesce(node_domain,''),CASE WHEN policy<>'' THEN policy WHEN full_proxy THEN 'vps' ELSE 'direct' END,low_score,medium_score,high_score
+const nodeQuery = `SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at,short_id,secret IS NOT NULL,full_proxy,media_bytes,coalesce(node_domain,''),CASE WHEN policy<>'' THEN policy WHEN full_proxy THEN 'vps' ELSE 'direct' END
 FROM nodes JOIN node_entries ON node_id=id`
 
 func scanNode(row interface{ Scan(...any) error }) (Node, error) {
 	var n Node
-	err := row.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &n.Enabled, &n.Updated, &n.ShortID, &n.HasCredentials, &n.FullProxy, &n.MediaBytes, &n.NodeDomain, &n.Strategy, &n.Thresholds.Low, &n.Thresholds.Medium, &n.Thresholds.High)
+	err := row.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &n.Enabled, &n.Updated, &n.ShortID, &n.HasCredentials, &n.FullProxy, &n.MediaBytes, &n.NodeDomain, &n.Strategy)
 	return n, err
 }
 
@@ -41,7 +41,7 @@ func migrateEntries(db *sql.DB) error {
 		return err
 	}
 	// Existing installations keep their redirect behaviour until the owner opts in.
-	for name, definition := range map[string]string{"full_proxy": "INTEGER NOT NULL DEFAULT 0", "media_bytes": "INTEGER NOT NULL DEFAULT 0", "node_domain": "TEXT NOT NULL DEFAULT ''", "policy": "TEXT NOT NULL DEFAULT ''", "low_score": "INTEGER NOT NULL DEFAULT 85", "medium_score": "INTEGER NOT NULL DEFAULT 85", "high_score": "INTEGER NOT NULL DEFAULT 85"} {
+	for name, definition := range map[string]string{"full_proxy": "INTEGER NOT NULL DEFAULT 0", "media_bytes": "INTEGER NOT NULL DEFAULT 0", "node_domain": "TEXT NOT NULL DEFAULT ''", "policy": "TEXT NOT NULL DEFAULT ''"} {
 		var present bool
 		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('node_entries') WHERE name=?)", name).Scan(&present); err != nil {
 			return err
@@ -51,6 +51,11 @@ func migrateEntries(db *sql.DB) error {
 				return err
 			}
 		}
+	}
+	// Preserve the former observation-only mode's direct routing on upgrade.
+	// Old score columns, if present, are inert and need no table rebuild.
+	if _, err = tx.Exec("UPDATE node_entries SET policy='',full_proxy=0 WHERE policy='suggest'"); err != nil {
+		return err
 	}
 	if _, err = tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_node_entries_domain ON node_entries(node_domain) WHERE node_domain <> ''"); err != nil {
 		return err
@@ -172,7 +177,6 @@ type nodeInput struct {
 	Enabled       bool
 	Credentials   *credentials
 	Strategy      strategy
-	Thresholds    *thresholds
 	FullProxy     *bool
 	UseNodeDomain *bool
 	DomainLabel   string
@@ -218,14 +222,7 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 			}
 		}
 	}
-	scores := old.Thresholds
-	if old.ID == 0 {
-		scores = thresholds{85, 85, 85}
-	}
-	if in.Thresholds != nil {
-		scores = *in.Thresholds
-	}
-	if !in.Strategy.valid() || !scores.valid() {
+	if !in.Strategy.valid() {
 		http.Error(w, "无效的分流配置", 400)
 		return
 	}
@@ -299,7 +296,7 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	policy := in.Strategy.learningMode()
-	if _, err = tx.Exec("UPDATE node_entries SET full_proxy=?,node_domain=?,policy=?,low_score=?,medium_score=?,high_score=? WHERE node_id=?", in.Strategy == forceRelay, host, policy, scores.Low, scores.Medium, scores.High, id); err != nil {
+	if _, err = tx.Exec("UPDATE node_entries SET full_proxy=?,node_domain=?,policy=? WHERE node_id=?", in.Strategy == forceRelay, host, policy, id); err != nil {
 		http.Error(w, "无法保存节点入口", 409)
 		return
 	}
@@ -313,7 +310,7 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	undo = nil
-	if s.smart != nil && old.ID != 0 && (old.TargetURL != n.TargetURL || old.Strategy != n.Strategy || old.Thresholds != n.Thresholds) {
+	if s.smart != nil && old.ID != 0 && (old.TargetURL != n.TargetURL || old.Strategy != n.Strategy) {
 		s.smart.drop(id, "")
 	}
 	if listener != nil && n.Enabled {

@@ -5,30 +5,21 @@ import (
 	"time"
 )
 
-type thresholds struct{ Low, Medium, High int }
-
-func (s thresholds) valid() bool {
-	for _, v := range []int{s.Low, s.Medium, s.High} {
-		if v != 75 && v != 85 && v != 92 {
-			return false
-		}
-	}
-	return true
-}
+const initialThreshold = 85
 
 type bandRules struct {
 	threshold, intervals int
 	seconds, minRatio    float64
 }
 
-func (s thresholds) rules(band string) bandRules {
+func rulesFor(band string) bandRules {
 	switch band {
 	case "high":
-		return bandRules{s.High, 6, 60, .95}
+		return bandRules{initialThreshold, 6, 60, .95}
 	case "medium":
-		return bandRules{s.Medium, 4, 40, .92}
+		return bandRules{initialThreshold, 4, 40, .92}
 	default:
-		return bandRules{s.Low, 3, 30, .9}
+		return bandRules{initialThreshold, 3, 30, .9}
 	}
 }
 

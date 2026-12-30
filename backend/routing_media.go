@@ -11,8 +11,6 @@ import (
 type routeMedia struct {
 	rt *router
 	mediaContext
-	policy          strategy
-	threshold       thresholds
 	chosen          *attempt
 	decided, direct bool
 }
@@ -20,13 +18,13 @@ type routeMedia struct {
 func (rt *router) identify(node int64, f map[string]string) identity {
 	return identity{node, rt.hash(f["deviceid"]), rt.hash(strings.ToLower(f["itemid"])), rt.hash(f["playsessionid"]), rt.hash(f["mediasourceid"])}
 }
-func (rt *router) attach(node int64, mode strategy, threshold thresholds, rest string, p *playback, r *http.Request) {
+func (rt *router) attach(node int64, rest string, p *playback, r *http.Request) {
 	route := mediaPath(rest)
 	if !p.active() || strings.Contains(route, "/subtitles/") {
 		return
 	}
 	_, fields := requestFields(r, p)
-	p.routing = &routeMedia{rt: rt, mediaContext: mediaContext{identity: rt.identify(node, fields)}, policy: mode, threshold: threshold}
+	p.routing = &routeMedia{rt: rt, mediaContext: mediaContext{identity: rt.identify(node, fields)}}
 }
 func parseReport(fields map[string]string, b []byte) {
 	var values map[string]json.RawMessage
@@ -128,12 +126,12 @@ func (m *routeMedia) redirect(u *url.URL, probeOnly bool) bool {
 		m.rt.mu.Lock()
 		defer m.rt.mu.Unlock()
 		a := m.rt.find(m.identity, m.rt.source(u), time.Now())
-		m.direct = m.policy == suggest || (a != nil && a.Route == "direct")
+		m.direct = a != nil && a.Route == "direct"
 		m.decided = true
 		return m.direct
 	}
 	var vps bool
-	m.chosen, vps = m.rt.pick(m.mediaContext, m.rt.source(u), m.policy, m.threshold.rules(m.Band), time.Now())
+	m.chosen, vps = m.rt.pick(m.mediaContext, m.rt.source(u), time.Now())
 	m.decided = true
 	m.direct = !vps
 	return m.direct

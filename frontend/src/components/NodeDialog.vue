@@ -8,7 +8,7 @@ const emit = defineEmits(['close','saved'])
 const dialog = ref()
 const n = props.node
 const form = ref({name:n?.name || '', targetUrl:n?.targetUrl || '',
-  strategy:n?.strategy || 'vps', thresholds:{...{Low:85,Medium:85,High:85},...n?.thresholds}, port:n?.ingress==='port'?String(n.publicPort):''})
+  strategy:playback[n?.strategy] ? n.strategy : n?.fullProxy === false ? 'direct' : 'vps', port:n?.ingress==='port'?String(n.publicPort):''})
 const suffix=props.settings.nodeSuffix
 const label = ref(n?.nodeDomain?.split('.')[0] || '')
 const prefix = computed(()=>label.value.trim().toLowerCase() || n?.shortId || '')
@@ -139,7 +139,7 @@ async function submit() {
       throw Error('上游须使用 HTTPS，地址中不能包含账号或查询参数')
     const shared = Number(props.settings.proxyPort)
     const publicPort = ingress === 'port' ? Number(port) : shared
-    const data = {name:name.trim(), targetUrl:targetUrl.trim(), ingress, publicPort, strategy:form.value.strategy, thresholds:form.value.thresholds, enabled:n?.enabled ?? true}
+    const data = {name:name.trim(), targetUrl:targetUrl.trim(), ingress, publicPort, strategy:form.value.strategy, enabled:n?.enabled ?? true}
     if(suffix){
       data.useNodeDomain=true
       data.domainLabel=label.value.trim()
@@ -214,18 +214,6 @@ async function submit() {
             </div>
           </fieldset>
           <p class="mode-hint">{{playback[form.strategy][1]}}</p>
-          <fieldset v-if="['suggest','smart'].includes(form.strategy)">
-            <legend>观影达标线</legend>
-            <div class="band" v-for="(label,key) in {Low:'低码率', Medium:'中码率', High:'高码率'}" :key="key">
-              <span>{{label}}</span>
-              <div class="segments">
-                <label v-for="score in [75,85,92]" :key="score">
-                  <input type="radio" v-model="form.thresholds[key]" :name="key" :value="score" :aria-label="label+score+'分'">
-                  <span>{{score}} 分</span>
-                </label>
-              </div>
-            </div>
-          </fieldset>
           <div class="credentials">
             <div class="line"><h3>Emby 账号 <span>选填</span></h3>
               <template v-if="n?.hasCredentials">

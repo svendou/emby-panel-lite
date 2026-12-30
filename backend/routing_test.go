@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-var testScores = thresholds{85, 85, 85}
-
 func routingTest(t *testing.T) (*Server, *router) {
 	t.Helper()
 	s := testPanel(t)
@@ -76,44 +74,44 @@ func TestRouteWindows(t *testing.T) {
 	_, rt := routingTest(t)
 	now := time.Date(2026, 12, 27, 20, 0, 0, 0, viewZone)
 	id := identity{Node: 1, Device: "device", Item: "episode"}
-	pick := func(band string, mode strategy, at time.Time) *attempt {
-		a, _ := rt.pick(mediaContext{id, band}, "cdn", mode, testScores.rules(band), at)
+	pick := func(band string, at time.Time) *attempt {
+		a, _ := rt.pick(mediaContext{id, band}, "cdn", at)
 		return a
 	}
 	for day := 0; day < 2; day++ {
-		for i := 0; i < 3; i++ {
+		for i := 0; i < 3-day; i++ {
 			t0 := now.AddDate(0, 0, day).Add(time.Duration(i) * 11 * time.Minute)
 			id.Item = fmt.Sprint(day, i)
-			a := pick("high", "suggest", t0)
+			a := pick("high", t0)
 			a.q.failed = true
 			if a.Route != "direct" {
-				t.Fatal("suggest switched")
+				t.Fatal("premature relay")
 			}
 			rt.finish(a, t0)
 		}
 	}
 	next := now.AddDate(0, 0, 1).Add(23 * time.Minute)
 	id.Item = "new"
-	if a := pick("low", "smart", next); a.Route != "direct" {
+	if a := pick("low", next); a.Route != "direct" {
 		t.Fatal("mixed bitrate")
 	} else {
 		rt.finish(a, next)
 	}
-	a := pick("high", "smart", next)
-	if a.Route != "vps" || !a.Risk || a.Days != 2 || a.Total != 6 {
+	a := pick("high", next)
+	if a.Route != "vps" || !a.Risk || a.Days != 2 || a.Total != 5 {
 		t.Fatalf("%+v", a)
 	}
 	rt.finish(a, next)
 	id.Item = "morning"
 	morning := next.Add(12 * time.Hour)
-	if a := pick("high", "smart", morning); a.Route != "direct" || a.Slot != 8 {
+	if a := pick("high", morning); a.Route != "direct" || a.Slot != 8 {
 		t.Fatal(a)
 	} else {
 		rt.finish(a, morning)
 	}
 	id.Item = "probe"
 	probeAt := time.Unix(a.ProbeAfter, 0)
-	a = pick("high", "smart", probeAt)
+	a = pick("high", probeAt)
 	if a.Reason != "probe" || a.Route != "direct" {
 		t.Fatal(a)
 	}
@@ -125,7 +123,7 @@ func TestRouteWindows(t *testing.T) {
 	}
 	id.Item = "retry"
 	recoverAt := time.Unix(st.ProbeAfter, 0)
-	a = pick("high", "smart", recoverAt)
+	a = pick("high", recoverAt)
 	if !a.probe {
 		t.Fatal("probe starved")
 	}
@@ -159,7 +157,7 @@ func TestQualityIsolation(t *testing.T) {
 	step(10, 10, false, false)
 	step(22, 20, false, false)
 	step(30, 30, false, false)
-	if q.smooth() != 1 || q.assess(testScores.rules("high")).Status != "unknown" || q.assess(testScores.rules("low")).Status != "healthy" {
+	if q.smooth() != 1 || q.assess(rulesFor("high")).Status != "unknown" || q.assess(rulesFor("low")).Status != "healthy" {
 		t.Fatal(q)
 	}
 	step(40, 30, true, false)
@@ -171,7 +169,7 @@ func TestQualityIsolation(t *testing.T) {
 	}
 	step(75, 601, false, false)
 	step(85, 601, false, false)
-	if !q.stalled || q.assess(testScores.rules("low")).Status != "degraded" {
+	if !q.stalled || q.assess(rulesFor("low")).Status != "degraded" {
 		t.Fatal(q)
 	}
 	step(95, 611, false, false)

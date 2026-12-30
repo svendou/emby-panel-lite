@@ -15,8 +15,8 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 	var enabled int
 	var full bool
 	var policy strategy
-	var threshold thresholds
-	if err := s.db.QueryRow(`SELECT target_url,enabled,coalesce(full_proxy,0),coalesce(policy,''),coalesce(low_score,85),coalesce(medium_score,85),coalesce(high_score,85) FROM nodes LEFT JOIN node_entries ON node_id=id WHERE id=?`, id).Scan(&target, &enabled, &full, &policy, &threshold.Low, &threshold.Medium, &threshold.High); err != nil {
+
+	if err := s.db.QueryRow(`SELECT target_url,enabled,coalesce(full_proxy,0),coalesce(policy,'') FROM nodes LEFT JOIN node_entries ON node_id=id WHERE id=?`, id).Scan(&target, &enabled, &full, &policy); err != nil {
 		http.Error(w, "relay not found", 404)
 		return
 	}
@@ -31,8 +31,8 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 	}
 
 	play := newPlayback(s, id, upstream, rest, r)
-	if s.smart != nil && policy != "" {
-		s.smart.attach(id, policy, threshold, rest, play, r)
+	if s.smart != nil && policy == smart {
+		s.smart.attach(id, rest, play, r)
 		full = true
 	}
 	if play.ticket != "" && (!full || !play.open(r)) {
@@ -40,7 +40,7 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 		return
 	}
 	var learner *router
-	if policy != "" {
+	if policy == smart {
 		learner = s.smart
 	}
 	observed := s.diagnostics.observe(id, full, rest, play, r, learner)

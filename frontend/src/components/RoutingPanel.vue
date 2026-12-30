@@ -55,12 +55,13 @@ onUnmounted(()=>clearInterval(timer))
       </select>
     </div>
     <button v-if="filter" class="link danger" :disabled="pending" @click="refresh({Node:filter},true)">清除选中节点学习记录</button>
-    <p v-if="!rows.length">在节点编辑中选择「仅建议」或「智能分流」，开始播放后可查看线路和评分。</p>
+    <p v-if="!rows.length">在节点编辑中选择「智能分流」，开始播放后可查看线路和评分。</p>
     <details v-for="(r,i) in rows" :key="[r.Node,r.Device,r.At,i].join('-')">
       <summary>{{names.get(r.Node)}} · {{band[r.Band]}} · {{r.Route==='vps'?'VPS':'直连'}} · {{status[r.Status]}} {{r.Score>=0?r.Score+' 分':''}}</summary>
       <p>{{time(r.At)}} · {{slot(r.Slot)}} · 设备 {{r.Device.slice(0,6)||'未知'}} · 源 {{r.Source.slice(0,6)}}</p>
-      <p>{{reason[r.Reason]}} · {{r.Recommendation==='both_failed'?'两条线路均异常，请检查片源和权限':r.Recommendation==='vps'?'建议 VPS':'建议直连'}} · 达标线 {{r.Threshold}} 分 · 置信度 {{({low:'低',medium:'中',high:'高'})[r.Confidence]}}</p>
+      <p>{{reason[r.Reason]}} · {{r.Recommendation==='both_failed'?'两条线路均异常，请检查片源和权限':r.Recommendation==='vps'?'建议 VPS':'建议直连'}} · {{r.Automatic?'自动达标线':'历史达标线'}} {{r.Threshold}} 分 · 置信度 {{({low:'低',medium:'中',high:'高'})[r.Confidence]}}</p>
       <p>首段推进 {{fmt(r.Startup)}} · 推进率 {{r.Samples?Math.round(r.Ratio*100)+'%':'—'}} · 拖动恢复 {{fmt(r.Seek)}}</p>
+      <p v-if="r.Automatic">本次选路前 · {{r.Feedback}} 次有效反馈 · {{r.Adapted?'已自动调整':'使用初始达标线'}}</p>
       <p>历史样本 {{r.Total}} 次 / {{r.Days}} 天{{r.Risk?' · 高风险时段':''}}<template v-if="r.ProbeAfter"> · 允许试播 {{time(r.ProbeAfter)}}</template></p>
       <p v-if="r.Upstream">上游 HTTP {{r.Upstream}} · 响应头 {{r.FirstByteMS}} ms</p>
       <div class="tools">

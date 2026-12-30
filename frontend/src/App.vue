@@ -256,7 +256,7 @@ onUnmounted(()=>{
           <article class="row" v-for="node in visible" :key="node.id">
             <div class="identity">
               <button class="name" :title="'编辑 '+node.name" @click="open('edit',node)">{{node.name}}</button>
-              <span>{{playback[node.strategy][0]}}</span>
+              <span>{{(playback[node.strategy] || playback.direct)[0]}}</span>
             </div>
             <div class="urls" v-if="node.publicUrl">
               <div class="copy-line">

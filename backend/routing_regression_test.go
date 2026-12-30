@@ -14,17 +14,17 @@ func TestRetryAndFailedRelay(t *testing.T) {
 			_, rt := routingTest(t)
 			at := time.Date(2026, 12, 28, 8, 15, 0, 0, viewZone)
 			m := mediaContext{identity{Node: 1, Device: "client", Item: "episode", Session: "one"}, "low"}
-			rt.pick(m, "cdn", smart, testScores.rules(m.Band), at)
+			rt.pick(m, "cdn", at)
 			rt.report(m.identity, observation{kind: kind, failed: true}, at)
 			m.Session = "two"
 			rt.report(m.identity, observation{kind: "start"}, at.Add(time.Second))
-			a, relay := rt.pick(m, "cdn", smart, testScores.rules(m.Band), at.Add(2*time.Second))
+			a, relay := rt.pick(m, "cdn", at.Add(2*time.Second))
 			if !relay || a.Reason != "retry" || len(rt.active) != 1 {
 				t.Fatal("lost retry", a)
 			}
 			rt.report(m.identity, observation{kind: "stop", failed: true}, at.Add(3*time.Second))
 			m.Session = "three"
-			a, relay = rt.pick(m, "cdn", smart, testScores.rules(m.Band), at.Add(4*time.Second))
+			a, relay = rt.pick(m, "cdn", at.Add(4*time.Second))
 			if relay || a.Recommendation != "both_failed" {
 				t.Fatal(a)
 			}
@@ -35,9 +35,9 @@ func TestRangeRenewalAndSparseSamples(t *testing.T) {
 	_, rt := routingTest(t)
 	m := mediaContext{identity{Node: 1, Device: "device", Item: "item"}, "high"}
 	at := time.Now()
-	a, _ := rt.pick(m, "cdn", smart, testScores.rules(m.Band), at)
+	a, _ := rt.pick(m, "cdn", at)
 	for _, n := range []int{15, 20, 33} {
-		if b, _ := rt.pick(m, "cdn", smart, testScores.rules(m.Band), at.Add(time.Duration(n)*time.Second)); a != b {
+		if b, _ := rt.pick(m, "cdn", at.Add(time.Duration(n)*time.Second)); a != b {
 			t.Fatal("split Range")
 		}
 	}
@@ -59,7 +59,7 @@ func TestRoutingIsolation(t *testing.T) {
 	request(t, s.nodes, "POST", "/api/nodes", body, 200)
 	node, err := scanNode(s.db.QueryRow(nodeQuery + " WHERE id=2"))
 	mustOK(t, err)
-	if node.Thresholds != (thresholds{75, 85, 92}) {
+	if node.Strategy != smart || strings.Contains(request(t, s.nodes, "GET", "/api/nodes", "", 200), "thresholds") {
 		t.Fatal(node)
 	}
 	_, err = s.db.Exec(`INSERT INTO playback_attempts(node,device,at,summary) VALUES(2,'quiet',1,'{"Node":2}');
@@ -104,13 +104,13 @@ func TestIdleRetryWindow(t *testing.T) {
 			_, rt := routingTest(t)
 			m := mediaContext{identity{Node: 1, Device: "device", Item: "same"}, "low"}
 			at := time.Now()
-			rt.pick(m, "cdn", smart, testScores.rules(m.Band), at)
+			rt.pick(m, "cdn", at)
 			rt.report(m.identity, observation{kind: "start", failed: true}, at)
 			later := at.Add(time.Duration(gap) * time.Second)
 			if startFirst {
 				rt.report(m.identity, observation{kind: "start"}, later)
 			}
-			a, relay := rt.pick(m, "cdn", smart, testScores.rules(m.Band), later)
+			a, relay := rt.pick(m, "cdn", later)
 			if relay != (gap < 180) || len(rt.active) != 1 {
 				t.Fatal(gap, startFirst, a)
 			}
@@ -134,7 +134,7 @@ func TestMissingProgressIsNotDelay(t *testing.T) {
 			for i := 0; i < 4; i++ {
 				q.update(observation{kind: "progress", position: float64(i * 10), rate: 1, valid: true}, at.Add(time.Duration(delay+i*10)*time.Second))
 			}
-			if v := q.assess(testScores.rules("low")); v.Status != "healthy" || v.Seek != 0 || v.Startup != 0 {
+			if v := q.assess(rulesFor("low")); v.Status != "healthy" || v.Seek != 0 || v.Startup != 0 {
 				t.Fatal(v)
 			}
 		}
@@ -174,7 +174,7 @@ func TestCrossSlotCooldown(t *testing.T) {
 	at := time.Date(2026, 12, 28, 9, 57, 0, 0, viewZone)
 	pick := func(i int) *attempt {
 		m := mediaContext{identity{Node: 1, Device: "device", Item: fmt.Sprint(i)}, "low"}
-		a, _ := rt.pick(m, "cdn", smart, testScores.rules(m.Band), at.Add(time.Duration(i)*time.Minute))
+		a, _ := rt.pick(m, "cdn", at.Add(time.Duration(i)*time.Minute))
 		return a
 	}
 	for _, i := range []int{0, 2, 17, 62} {
@@ -215,7 +215,7 @@ func TestRiskAfterRecovery(t *testing.T) {
 		if i == 4 {
 			now = now.AddDate(0, 0, 1)
 		}
-		a, _ := rt.pick(m, "cdn", smart, testScores.rules(m.Band), now)
+		a, _ := rt.pick(m, "cdn", now)
 		a.q = quality{started: now, failed: i == 0 || i == 4, positive: true, advance: 30, expected: 30, seconds: 30, samples: 3, window: [5]interval{{30, 30}}}
 		rt.finish(a, now)
 		if i == 4 {
@@ -231,7 +231,7 @@ func TestSourceLockAndLateReport(t *testing.T) {
 	at := time.Now()
 	m := mediaContext{identity{Node: 1, Device: "d", Item: "episode"}, "high"}
 	pick := func(source string, sec int) *attempt {
-		a, _ := rt.pick(m, source, smart, testScores.rules(m.Band), at.Add(time.Duration(sec)*time.Second))
+		a, _ := rt.pick(m, source, at.Add(time.Duration(sec)*time.Second))
 		return a
 	}
 	m.Variant = "original"
@@ -254,7 +254,7 @@ func TestSparseHealthyProgress(t *testing.T) {
 	for _, n := range []int{40, 50, 60} {
 		q.update(observation{kind: "progress", valid: true, rate: 1, position: float64(n)}, at.Add(time.Duration(n)*time.Second))
 	}
-	if got := q.assess(testScores.rules("low")); got.Status != "healthy" || got.Startup != 0 {
+	if got := q.assess(rulesFor("low")); got.Status != "healthy" || got.Startup != 0 {
 		t.Fatal(got)
 	}
 }

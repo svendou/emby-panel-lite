@@ -13,25 +13,24 @@ import (
 )
 
 type Node struct {
-	Strategy       strategy   `json:"strategy"`
-	Thresholds     thresholds `json:"thresholds"`
-	FullProxy      bool       `json:"fullProxy"`
-	MediaBytes     int64      `json:"mediaBytes"`
-	ShortID        string     `json:"shortId"`
-	HasCredentials bool       `json:"hasCredentials"`
-	ID             int64      `json:"id"`
-	Name           string     `json:"name"`
-	TargetURL      string     `json:"targetUrl"`
-	PublicURL      string     `json:"publicUrl"`
-	PublicPort     int        `json:"publicPort"`
-	Ingress        string     `json:"ingress"`
-	Status         string     `json:"status"`
-	Latency        int        `json:"latency"`
-	Traffic        float64    `json:"traffic"`
-	Mode           string     `json:"mode"`
-	NodeDomain     string     `json:"nodeDomain"`
-	Updated        string     `json:"updated"`
-	Enabled        bool       `json:"enabled"`
+	Strategy       strategy `json:"strategy"`
+	FullProxy      bool     `json:"fullProxy"`
+	MediaBytes     int64    `json:"mediaBytes"`
+	ShortID        string   `json:"shortId"`
+	HasCredentials bool     `json:"hasCredentials"`
+	ID             int64    `json:"id"`
+	Name           string   `json:"name"`
+	TargetURL      string   `json:"targetUrl"`
+	PublicURL      string   `json:"publicUrl"`
+	PublicPort     int      `json:"publicPort"`
+	Ingress        string   `json:"ingress"`
+	Status         string   `json:"status"`
+	Latency        int      `json:"latency"`
+	Traffic        float64  `json:"traffic"`
+	Mode           string   `json:"mode"`
+	NodeDomain     string   `json:"nodeDomain"`
+	Updated        string   `json:"updated"`
+	Enabled        bool     `json:"enabled"`
 }
 
 func modeFor(ingress string) string {

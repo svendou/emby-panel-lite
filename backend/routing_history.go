@@ -109,6 +109,7 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 		st.Risk = false
 	}
 	st.update(a, v, bad, t)
+	st.learn(a, v, t)
 	if st.Risk && st.ProbeAfter == 0 {
 		st.ProbeAfter = t.Add(15 * time.Minute).Unix()
 	}
