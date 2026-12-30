@@ -39,22 +39,27 @@ type Server struct {
 	portMu      sync.Mutex
 	portServers map[int]*http.Server
 	authMu      sync.Mutex
+	checkMu     sync.Mutex
+	writeMu     sync.Mutex
+	dataDir     string
 	sessions    map[string]time.Time
 }
 
 type Node struct {
-	ID         int64   `json:"id"`
-	Name       string  `json:"name"`
-	TargetURL  string  `json:"targetUrl"`
-	PublicURL  string  `json:"publicUrl"`
-	PublicPort int     `json:"publicPort"`
-	Ingress    string  `json:"ingress"`
-	Status     string  `json:"status"`
-	Latency    int     `json:"latency"`
-	Traffic    float64 `json:"traffic"`
-	Mode       string  `json:"mode"`
-	Updated    string  `json:"updated"`
-	Enabled    bool    `json:"enabled"`
+	ShortID        string  `json:"shortId"`
+	HasCredentials bool    `json:"hasCredentials"`
+	ID             int64   `json:"id"`
+	Name           string  `json:"name"`
+	TargetURL      string  `json:"targetUrl"`
+	PublicURL      string  `json:"publicUrl"`
+	PublicPort     int     `json:"publicPort"`
+	Ingress        string  `json:"ingress"`
+	Status         string  `json:"status"`
+	Latency        int     `json:"latency"`
+	Traffic        float64 `json:"traffic"`
+	Mode           string  `json:"mode"`
+	Updated        string  `json:"updated"`
+	Enabled        bool    `json:"enabled"`
 }
 
 type countingResponseWriter struct {
@@ -94,7 +99,7 @@ func main() {
 	if err := os.MkdirAll(dataDir, 0750); err != nil {
 		log.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", filepath.Join(dataDir, "emby-panel.db"))
+	db, err := sql.Open("sqlite", filepath.Join(dataDir, "emby-panel.db")+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -107,7 +112,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	s := &Server{db: db, client: &http.Client{Timeout: 10 * time.Second}, portServers: map[int]*http.Server{}, sessions: map[string]time.Time{}}
+	s := &Server{db: db, dataDir: dataDir, client: &http.Client{Timeout: 10 * time.Second}, portServers: map[int]*http.Server{}, sessions: map[string]time.Time{}}
 	if created {
 		log.Printf("panel account initialized: %s", user)
 	}
@@ -120,6 +125,7 @@ func main() {
 	panelMux.HandleFunc("/api/auth/me", s.authMe)
 	panelMux.HandleFunc("/api/account", s.account)
 	panelMux.HandleFunc("/api/nodes", s.nodes)
+	panelMux.HandleFunc("/api/nodes/refresh", s.refreshNodes)
 	panelMux.HandleFunc("/api/nodes/", s.nodeAction)
 	panelMux.HandleFunc("/api/traffic", s.traffic)
 	panelMux.HandleFunc("/api/settings", s.settings)
@@ -131,6 +137,7 @@ func main() {
 		proxyMux := http.NewServeMux()
 		proxyMux.HandleFunc("/proxy/", s.proxy)
 		proxyMux.HandleFunc("/wfc/", s.proxy)
+		proxyMux.HandleFunc("/", s.shortProxy)
 		go func() {
 			log.Printf("public relay listening on %s", proxyAddr)
 			if err := s.listen(proxyAddr, proxyMux, false); err != nil {
@@ -162,6 +169,10 @@ func (s *Server) listen(addr string, handler http.Handler, panel bool) error {
 
 func (s *Server) withSessionAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") && r.Method != http.MethodGet && r.Header.Get("Sec-Fetch-Site") != "" && r.Header.Get("Sec-Fetch-Site") != "same-origin" {
+			http.Error(w, "请从面板操作", http.StatusForbidden)
+			return
+		}
 		if r.URL.Path == "/api/health" || r.URL.Path == "/api/login" || r.URL.Path == "/api/auth/me" || !strings.HasPrefix(r.URL.Path, "/api/") {
 			next.ServeHTTP(w, r)
 			return
@@ -206,7 +217,10 @@ INSERT OR IGNORE INTO settings(key,value) VALUES
 		return err
 	}
 	_, err = db.Exec(`INSERT OR IGNORE INTO settings(key,value) VALUES('publicHost',?)`, os.Getenv("PUBLIC_HOST"))
-	return err
+	if err != nil {
+		return err
+	}
+	return migrateEntries(db)
 }
 
 func ensurePanelAccount(db *sql.DB) (string, string, bool, error) {
@@ -316,7 +330,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.authMu.Lock()
 	s.sessions[token] = time.Now().Add(24 * time.Hour)
 	s.authMu.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: "relay_session", Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 86400, Secure: os.Getenv("TLS_CERT_FILE") != ""})
+	http.SetCookie(w, &http.Cookie{Name: "relay_session", Value: token, Path: "/api/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 86400, Secure: os.Getenv("TLS_CERT_FILE") != ""})
 	jsonOut(w, map[string]any{"ok": true, "username": user})
 }
 
@@ -327,6 +341,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		s.authMu.Unlock()
 	}
 	http.SetCookie(w, &http.Cookie{Name: "relay_session", Value: "", Path: "/", HttpOnly: true, MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: "relay_session", Value: "", Path: "/api/", HttpOnly: true, MaxAge: -1})
 	jsonOut(w, map[string]bool{"ok": true})
 }
 
@@ -376,7 +391,7 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request) {
 
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -417,16 +432,13 @@ func (s *Server) publicBase() string {
 		}
 		host = "127.0.0.1"
 	}
-	port := os.Getenv("PROXY_PORT")
-	if port == "" {
-		port = s.setting("publicPort", "58443")
-	}
-	if port == "80" {
-		return "http://" + host
-	}
+	port := s.proxyPort()
 	scheme := "http"
 	if os.Getenv("TLS_CERT_FILE") != "" && os.Getenv("TLS_KEY_FILE") != "" {
 		scheme = "https"
+	}
+	if (port == "80" && scheme == "http") || (port == "443" && scheme == "https") {
+		return scheme + "://" + host
 	}
 	return scheme + "://" + host + ":" + port
 }
@@ -441,6 +453,10 @@ func (s *Server) nodeShape(n Node) Node {
 		} else {
 			n.PublicURL = fmt.Sprintf("%s:%d", s.publicBase(), n.PublicPort)
 		}
+	} else if n.ShortID != "" && n.Ingress == "path" {
+		n.PublicURL = s.publicBase() + "/wfc/" + n.ShortID
+	} else if n.ShortID != "" {
+		n.PublicURL = s.publicBase() + "/" + n.ShortID
 	} else if n.Ingress == "path" {
 		n.PublicURL = fmt.Sprintf("%s/wfc/%d", s.publicBase(), n.ID)
 	} else {
@@ -453,6 +469,9 @@ func (s *Server) proxyPort() string {
 	addr := os.Getenv("PROXY_ADDR")
 	if i := strings.LastIndex(addr, ":"); i >= 0 {
 		return addr[i+1:]
+	}
+	if port := os.Getenv("PROXY_PORT"); port != "" {
+		return port
 	}
 	return s.setting("publicPort", "58443")
 }
@@ -486,7 +505,7 @@ func (s *Server) reconcilePortProxies() {
 		addr := fmt.Sprintf("0.0.0.0:%d", port)
 		nodeID := id
 		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			s.proxyForNode(w, r, nodeID, strings.TrimPrefix(r.URL.Path, "/"))
+			s.proxyForNode(w, r, nodeID, strings.TrimPrefix(r.URL.Path, "/"), "")
 		})
 		srv := &http.Server{Addr: addr, Handler: handler}
 		s.portServers[port] = srv
@@ -532,14 +551,14 @@ func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		s.listNodes(w)
 	case http.MethodPost:
-		s.createNode(w, r)
+		s.saveNode(w, r, 0)
 	default:
 		jsonErr(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
 	}
 }
 
 func (s *Server) listNodes(w http.ResponseWriter) {
-	rows, err := s.db.Query(`SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at FROM nodes ORDER BY id DESC`)
+	rows, err := s.db.Query(nodeQuery + " ORDER BY id DESC")
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, err)
 		return
@@ -547,70 +566,21 @@ func (s *Server) listNodes(w http.ResponseWriter) {
 	defer rows.Close()
 	items := []Node{}
 	for rows.Next() {
-		var n Node
-		var enabled int
-		if err := rows.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &enabled, &n.Updated); err != nil {
+		n, err := scanNode(rows)
+		if err != nil {
 			jsonErr(w, 500, err)
 			return
 		}
-		n.Enabled = enabled == 1
-		items = append(items, s.nodeShape(n))
+		items = append(items, n)
 	}
-	jsonOut(w, map[string]any{"items": items})
-}
-
-func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Name       string `json:"name"`
-		TargetURL  string `json:"targetUrl"`
-		PublicPort int    `json:"publicPort"`
-		Ingress    string `json:"ingress"`
-		Enabled    bool   `json:"enabled"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		jsonErr(w, 400, err)
-		return
-	}
-	input.Name = strings.TrimSpace(input.Name)
-	input.TargetURL = strings.TrimRight(strings.TrimSpace(input.TargetURL), "/")
-	parsed, err := url.Parse(input.TargetURL)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
-		jsonErr(w, 400, errors.New("name and valid https targetUrl are required"))
-		return
-	}
-	if input.PublicPort < 1 || input.PublicPort > 65535 {
-		input.PublicPort = 443
-	}
-	if input.Ingress == "" {
-		input.Ingress = "root"
-	}
-	if input.Ingress != "root" && input.Ingress != "path" && input.Ingress != "port" {
-		jsonErr(w, 400, errors.New("invalid ingress mode"))
-		return
-	}
-	if input.Ingress == "port" {
-		panelPort := os.Getenv("PANEL_PORT")
-		proxyPort := s.proxyPort()
-		if strconv.Itoa(input.PublicPort) == panelPort || strconv.Itoa(input.PublicPort) == proxyPort {
-			jsonErr(w, 400, errors.New("独立端口不能占用面板或公共代理端口"))
-			return
-		}
-		var existing int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM nodes WHERE ingress='port' AND public_port=? AND enabled=1`, input.PublicPort).Scan(&existing); err == nil && existing > 0 {
-			jsonErr(w, 409, errors.New("独立端口已经被其他节点使用"))
-			return
-		}
-	}
-	result, err := s.db.Exec(`INSERT INTO nodes(name,target_url,public_port,ingress,status,enabled) VALUES(?,?,?,?,?,?)`, input.Name, input.TargetURL, input.PublicPort, input.Ingress, "checking", boolInt(input.Enabled))
-	if err != nil {
+	if err := rows.Err(); err != nil {
 		jsonErr(w, 500, err)
 		return
 	}
-	id, _ := result.LastInsertId()
-	node := s.nodeShape(Node{ID: id, Name: input.Name, TargetURL: input.TargetURL, PublicPort: input.PublicPort, Ingress: input.Ingress, Status: "checking", Enabled: input.Enabled, Updated: "刚刚"})
-	go s.checkNode(id)
-	s.reconcilePortProxies()
-	jsonOut(w, map[string]any{"node": node})
+	for i := range items {
+		items[i] = s.nodeShape(items[i])
+	}
+	jsonOut(w, map[string]any{"items": items})
 }
 
 func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
@@ -626,9 +596,23 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 400, err)
 		return
 	}
+	if len(parts) > 2 || id <= 0 || (action != "" && r.Method != http.MethodPost) {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method == http.MethodPost && action == "credentials" {
+		s.showCredentials(w, r, id)
+		return
+	}
+	if r.Method == http.MethodPut {
+		s.saveNode(w, r, id)
+		return
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	switch r.Method {
 	case http.MethodPost:
-		if action != "" && action != "toggle" {
+		if action != "toggle" {
 			jsonErr(w, http.StatusNotFound, errors.New("unknown node action"))
 			return
 		}
@@ -640,6 +624,12 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 		}
 		nextEnabled := enabled == 0
 		if nextEnabled && ingress == "port" {
+			listener, err := net.Listen("tcp", ":"+strconv.Itoa(publicPort))
+			if err != nil {
+				http.Error(w, "端口已被占用或无法监听", 409)
+				return
+			}
+			listener.Close()
 			var existing int
 			if err := s.db.QueryRow(`SELECT COUNT(*) FROM nodes WHERE ingress='port' AND public_port=? AND enabled=1 AND id<>?`, publicPort, id).Scan(&existing); err == nil && existing > 0 {
 				jsonErr(w, http.StatusConflict, errors.New("独立端口已经被其他节点使用"))
@@ -678,7 +668,31 @@ func (s *Server) traffic(w http.ResponseWriter, r *http.Request) {
 	_ = s.db.QueryRow(`SELECT COALESCE(SUM(bytes),0) FROM traffic_events WHERE created_at >= datetime('now','start of day')`).Scan(&todayBytes)
 	_ = s.db.QueryRow(`SELECT COALESCE(SUM(bytes),0) FROM traffic_events WHERE created_at >= datetime('now','start of month')`).Scan(&monthBytes)
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM traffic_events WHERE created_at >= datetime('now','start of day')`).Scan(&todayRequests)
-	jsonOut(w, map[string]any{"today": bytesToGB(todayBytes), "month": bytesToGB(monthBytes), "quota": 1500, "requests": todayRequests})
+	// Use the same UTC boundaries as the daily and monthly totals, including idle days.
+	rows, err := s.db.Query(`WITH RECURSIVE days(day) AS (
+		SELECT date('now','-6 days') UNION ALL SELECT date(day,'+1 day') FROM days WHERE day < date('now')
+	) SELECT day, COALESCE(SUM(bytes),0) FROM days LEFT JOIN traffic_events
+	ON created_at >= day AND created_at < date(day,'+1 day') GROUP BY day ORDER BY day`)
+	if err != nil {
+		jsonErr(w, 500, err)
+		return
+	}
+	defer rows.Close()
+	daily := make([]map[string]any, 0, 7)
+	for rows.Next() {
+		var day string
+		var bytes int64
+		if err := rows.Scan(&day, &bytes); err != nil {
+			jsonErr(w, 500, err)
+			return
+		}
+		daily = append(daily, map[string]any{"date": day, "gb": bytesToGB(bytes)})
+	}
+	if err := rows.Err(); err != nil {
+		jsonErr(w, 500, err)
+		return
+	}
+	jsonOut(w, map[string]any{"today": bytesToGB(todayBytes), "month": bytesToGB(monthBytes), "quota": 1500, "requests": todayRequests, "daily": daily})
 }
 
 func bytesToGB(bytes int64) float64 { return float64(bytes) / (1024 * 1024 * 1024) }
@@ -701,6 +715,11 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 				out[k] = v
 			}
 		}
+		out["proxyPort"] = s.proxyPort()
+		if _, port, err := net.SplitHostPort(os.Getenv("LISTEN_ADDR")); err == nil {
+			out["panelPort"] = port
+		}
+		out["publicBase"] = s.publicBase()
 		jsonOut(w, out)
 		return
 	}
@@ -742,24 +761,26 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	jsonErr(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
 }
 
-func (s *Server) checkNode(id int64) {
+func (s *Server) checkNode(id int64) error {
 	var target string
 	var enabled int
-	if err := s.db.QueryRow(`SELECT target_url,enabled FROM nodes WHERE id=?`, id).Scan(&target, &enabled); err != nil || enabled == 0 {
-		return
+	err := s.db.QueryRow(`SELECT target_url,enabled FROM nodes WHERE id=?`, id).Scan(&target, &enabled)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && enabled == 0) {
+		return nil
+	}
+	if err != nil {
+		return err
 	}
 	probe := strings.TrimRight(target, "/") + "/System/Info/Public"
 	start := time.Now()
 	req, err := http.NewRequest(http.MethodGet, probe, nil)
 	if err != nil {
-		s.setNodeHealth(id, "offline", 0)
-		return
+		return s.setNodeHealth(id, target, "offline", 0)
 	}
 	req.Header.Set("User-Agent", "EmbyPanelLite/1.0 health-check")
 	resp, err := s.client.Do(req)
 	if err != nil {
-		s.setNodeHealth(id, "offline", 0)
-		return
+		return s.setNodeHealth(id, target, "offline", 0)
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 	_ = resp.Body.Close()
@@ -767,11 +788,12 @@ func (s *Server) checkNode(id int64) {
 	if resp.StatusCode >= 500 {
 		status = "offline"
 	}
-	s.setNodeHealth(id, status, int(time.Since(start).Milliseconds()))
+	return s.setNodeHealth(id, target, status, int(time.Since(start).Milliseconds()))
 }
 
-func (s *Server) setNodeHealth(id int64, status string, latency int) {
-	_, _ = s.db.Exec(`UPDATE nodes SET status=?,latency=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND enabled=1`, status, latency, id)
+func (s *Server) setNodeHealth(id int64, target, status string, latency int) error {
+	_, err := s.db.Exec(`UPDATE nodes SET status=?,latency=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND enabled=1 AND target_url=?`, status, latency, id, target)
+	return err
 }
 
 func (s *Server) healthLoop(ctx context.Context) {
@@ -788,18 +810,57 @@ func (s *Server) healthLoop(ctx context.Context) {
 	}
 }
 
-func (s *Server) checkAllNodes() {
-	rows, err := s.db.Query(`SELECT id FROM nodes WHERE enabled=1`)
-	if err != nil {
+func (s *Server) refreshNodes(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		jsonErr(w, http.StatusMethodNotAllowed, errors.New("请使用 POST"))
 		return
 	}
+	if err := s.checkAllNodes(); err != nil {
+		jsonErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	s.listNodes(w)
+}
+
+func (s *Server) checkAllNodes() error {
+	if !s.checkMu.TryLock() {
+		return errors.New("正在检测节点，请稍后刷新")
+	}
+	defer s.checkMu.Unlock()
+	rows, err := s.db.Query(`SELECT id FROM nodes WHERE enabled=1`)
+	if err != nil {
+		return err
+	}
 	defer rows.Close()
+	var ids []int64
 	for rows.Next() {
 		var id int64
-		if rows.Scan(&id) == nil {
-			go s.checkNode(id)
+		if err := rows.Scan(&id); err != nil {
+			return err
 		}
+		ids = append(ids, id)
 	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	// Limit health probes on small hosts. Return only after the last SQLite write.
+	slots := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	var once sync.Once
+	var failure error
+	for _, id := range ids {
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			if err := s.checkNode(id); err != nil {
+				once.Do(func() { failure = err })
+			}
+		}()
+	}
+	wg.Wait()
+	return failure
 }
 
 func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
@@ -809,6 +870,10 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
 	}
 	raw := strings.TrimPrefix(r.URL.Path, prefix)
 	parts := strings.SplitN(raw, "/", 2)
+	if prefix == "/wfc/" && len(parts[0]) == 8 && strings.HasPrefix(parts[0], "n") {
+		s.proxyShortEntry(w, r, raw, "/wfc/")
+		return
+	}
 	id, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil {
 		http.Error(w, "invalid relay id", 400)
@@ -818,14 +883,13 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 2 {
 		rest = parts[1]
 	}
-	s.proxyForNode(w, r, id, rest)
+	s.proxyForNode(w, r, id, rest, strings.TrimSuffix(prefix, "/")+"/"+parts[0])
 }
 
-func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, rest string) {
+func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, rest, entry string) {
 	var target string
 	var enabled int
-	var ingress string
-	if err := s.db.QueryRow(`SELECT target_url,enabled,ingress FROM nodes WHERE id=?`, id).Scan(&target, &enabled, &ingress); err != nil {
+	if err := s.db.QueryRow(`SELECT target_url,enabled FROM nodes WHERE id=?`, id).Scan(&target, &enabled); err != nil {
 		http.Error(w, "relay not found", 404)
 		return
 	}
@@ -850,6 +914,10 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 	}
 	upstream.Path = targetPath
 	clientHost := r.Host
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
 
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
 	proxy.FlushInterval = -1
@@ -861,20 +929,22 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 		req.URL.RawQuery = originalQuery
 		req.Host = upstream.Host
 		req.Header.Set("X-Relay-Node", strconv.FormatInt(id, 10))
-		req.Header.Set("X-Forwarded-Proto", "http")
+		req.Header.Set("X-Forwarded-Proto", scheme)
+		cookies := req.Cookies()
+		req.Header.Del("Cookie")
+		for _, c := range cookies {
+			if c.Name != "relay_session" {
+				req.AddCookie(c)
+			}
+		}
 	}
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		if location := resp.Header.Get("Location"); location != "" {
 			if parsed, err := url.Parse(location); err == nil && parsed.Host == upstream.Host {
-				parsed.Scheme = "http"
+				parsed.Scheme = scheme
 				parsed.Host = clientHost
-				if ingress == "port" {
-					parsed.Path = "/" + strings.TrimPrefix(parsed.Path, "/")
-				} else if ingress == "path" {
-					parsed.Path = "/wfc/" + strconv.FormatInt(id, 10) + "/" + strings.TrimPrefix(parsed.Path, "/")
-				} else {
-					parsed.Path = "/proxy/" + strconv.FormatInt(id, 10) + "/" + strings.TrimPrefix(parsed.Path, "/")
-				}
+				parsed.Path = entry + "/" + strings.TrimPrefix(parsed.Path, "/")
+				parsed.RawPath = ""
 				resp.Header.Set("Location", parsed.String())
 			}
 		}

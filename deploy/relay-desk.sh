@@ -125,7 +125,7 @@ install_or_update() {
   say "服务已运行"
   say "管理面板: http://$PUBLIC_HOST:$PANEL_PORT"
   say "公共代理: $PUBLIC_BASE_URL"
-  say "账号和密码保存在 SQLite，面板设置中可以修改"
+  say "请在账号管理中修改面板账号和密码"
 }
 
 start_service() { require_root; systemctl start "$APP_NAME.service"; say "已启动"; }
@@ -185,7 +185,17 @@ change_account() {
   reset_account "$new_user" "$new_password"
 }
 
-backup_data() { require_root; mkdir -p "$INSTALL_DIR/backups"; stamp="$(date +%Y%m%d-%H%M%S)"; out="$INSTALL_DIR/backups/relay-desk-$stamp.tar.gz"; tar -czf "$out" -C "$INSTALL_DIR" data; say "备份已创建: $out"; }
+backup_data() {
+  require_root
+  mkdir -p "$INSTALL_DIR/backups"
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  out="$INSTALL_DIR/backups/relay-desk-$stamp.tar.gz"
+  (umask 077; tar --exclude='data/node-credentials.key' -czf "$out" -C "$INSTALL_DIR" data) || return 1
+  say "备份已创建: $out"
+  if [ -f "$DATA_DIR/node-credentials.key" ]; then
+    say "备份不含凭据密钥，跨机恢复请单独保管 $DATA_DIR/node-credentials.key"
+  fi
+}
 restore_data() { require_root; archive="${1:-}"; [ -f "$archive" ] || die "用法: restore /path/to/backup.tar.gz"; systemctl stop "$APP_NAME.service" 2>/dev/null || true; backup_data; tar -xzf "$archive" -C "$INSTALL_DIR"; systemctl start "$APP_NAME.service"; say "数据已恢复"; }
 
 uninstall_service() {

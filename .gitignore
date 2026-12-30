@@ -6,3 +6,4 @@ frontend/dist/
 relay-desk-linux
 relay-desk-linux-*
 .env
+node-credentials.key

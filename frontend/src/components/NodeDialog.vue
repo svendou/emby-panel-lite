@@ -1,0 +1,153 @@
+<script setup>
+import {computed, onMounted, onUnmounted, ref} from 'vue'
+import Icon from './Icon.vue'
+
+const props = defineProps(['kind','node','settings','api','copy','insecure'])
+const emit = defineEmits(['close','saved'])
+const dialog = ref()
+const n = props.node
+const form = ref({name:n?.name || '', targetUrl:n?.targetUrl || '', ingress:n?.ingress || 'root',
+  port:n?.ingress === 'port' ? String(n.publicPort) : ''})
+const modes = {root:'全量反代', path:'路径入口', port:'独立端口'}
+const title = props.kind === 'client' ? '客户端配置' : props.kind === 'delete' ? '删除节点' : n ? '编辑节点' : '添加节点'
+const endpoint = n ? '/api/nodes/' + n.id : '/api/nodes'
+const entry = computed(() => {
+  try {
+    const u = new URL(n.publicUrl)
+    const tls = u.protocol === 'https:'
+    return {'主机':u.hostname, '路径':u.pathname, '端口':u.port || (tls ? '443' : '80'), HTTPS:tls ? '开启' : '关闭'}
+  } catch { return null }
+})
+const busy = ref(false)
+const error = ref('')
+const notice = ref('')
+const shown = ref(false)
+const secret = ref({username:'',password:''})
+const replace = ref(!n?.hasCredentials)
+const remove = ref(false)
+let timer
+onMounted(() => dialog.value.showModal())
+onUnmounted(() => {clearTimeout(timer); secret.value = {}})
+function close() {
+  if (!busy.value) dialog.value.close()
+}
+function hideSecret() {
+  secret.value = {username:'',password:''}
+  shown.value = false
+}
+async function reveal() {
+  error.value = ''
+  busy.value = true
+  try {
+    secret.value = await props.api(endpoint + '/credentials','POST',{}, {'X-Panel-Action':'reveal'})
+    shown.value = true
+    timer = setTimeout(hideSecret, 30000)
+  } catch (e) { error.value = e.message }
+  finally { busy.value = false }
+}
+async function copyValue(value,label) {
+  notice.value = await props.copy(value,label)
+}
+async function submit() {
+  if (busy.value) return
+  error.value = ''
+  busy.value = true
+  try {
+    if (props.kind === 'delete') {
+      await props.api(endpoint,'DELETE')
+      emit('saved', null)
+      return
+    }
+    const {name,targetUrl,ingress,port} = form.value
+    if (!name.trim()) throw Error('请填写节点名称')
+    let url
+    try { url = new URL(targetUrl.trim()) } catch { throw Error('请输入完整的 HTTPS 上游地址') }
+    if (url.protocol !== 'https:' || url.username || url.password || url.hash || url.search)
+      throw Error('上游须使用 HTTPS，地址中不能包含账号或查询参数')
+    const shared = Number(props.settings.proxyPort)
+    const publicPort = ingress === 'port' ? Number(port) : shared
+    if (ingress === 'port') {
+      if (!/^\d{1,5}$/.test(port) || publicPort < 1 || publicPort > 65535) throw Error('端口应为 1 到 65535 之间的整数')
+      if ([shared,Number(props.settings.panelPort)].includes(publicPort)) throw Error('独立端口不能占用面板或公共代理端口')
+    }
+    const data = {name:name.trim(), targetUrl:targetUrl.trim(), ingress, publicPort, enabled:n?.enabled ?? true}
+    if (remove.value) data.credentials = {username:'',password:''}
+    else if (replace.value && (secret.value.username || secret.value.password)) data.credentials = secret.value
+    const result = await props.api(endpoint,n ? 'PUT' : 'POST',data)
+    emit('saved',result.node)
+  } catch(e) {
+    error.value = e.message
+    requestAnimationFrame(()=>dialog.value?.querySelector('[role="alert"]')?.scrollIntoView({block:'nearest'}))
+  }
+  finally { busy.value = false }
+}
+</script>
+
+<template>
+  <dialog ref="dialog" aria-labelledby="dialog-title" @close="emit('close')" @cancel="busy && $event.preventDefault()"
+          @click.self="close" :class="kind">
+    <div class="dialog-inner">
+      <div class="line">
+        <h2 id="dialog-title">{{ title }}</h2>
+        <button class="icon" aria-label="关闭" :disabled="busy" @click="close"><Icon name="close"/></button>
+      </div>
+      <template v-if="kind === 'client'">
+        <h3 class="node-title">{{ n.name }}</h3>
+        <div class="copy-line"><code>{{ n.publicUrl }}</code><button class="soft" @click="copyValue(n.publicUrl,'地址')"><Icon name="copy"/>复制地址</button></div>
+        <dl v-if="entry">
+          <div v-for="(value,key) in entry" :key="key"><dt>{{ key }}</dt><dd>{{ value }}
+            <button v-if="key !== 'HTTPS'" class="icon" :aria-label="'复制'+key" @click="copyValue(value,key)"><Icon name="copy"/></button></dd></div>
+        </dl>
+        <p v-if="entry?.HTTPS === '关闭'" class="warning">该入口使用 HTTP，公网登录会明文传输凭据。</p>
+        <div class="line"><h3>Emby 账号</h3>
+          <button v-if="n.hasCredentials" class="soft" :disabled="busy" @click="shown ? hideSecret() : reveal()">{{ shown ? '隐藏' : '查看账号密码' }}</button>
+          <span v-else>未保存</span>
+        </div>
+        <p v-if="n.hasCredentials && insecure && !shown" class="warning">面板连接未加密，建议先使用 HTTPS 或 SSH 隧道。</p>
+        <dl v-if="shown">
+          <div v-for="(label,key) in {username:'账号',password:'密码'}" :key="key"><dt>{{ label }}</dt>
+            <dd><code>{{ secret[key] || '未填写' }}</code><button v-if="secret[key]" class="icon" :aria-label="'复制'+label" @click="copyValue(secret[key],label)"><Icon name="copy"/></button></dd>
+          </div>
+        </dl>
+        <p v-if="notice" role="status" class="success">{{ notice }}</p>
+        <p v-if="error" role="alert">{{ error }}</p>
+      </template>
+      <form v-else @submit.prevent="submit" novalidate autocomplete="off">
+        <p v-if="kind === 'delete'">确定删除「{{ n.name }}」？该节点的入口、账号密码和流量记录将一起删除，无法恢复。</p>
+        <template v-else>
+          <label>节点名称<input v-model="form.name" autofocus maxlength="100" placeholder="例如：墨云阁" required></label>
+          <label>上游 Emby 地址<input type="url" v-model="form.targetUrl" placeholder="https://media.example.com:443" required autocapitalize="off" spellcheck="false"></label>
+          <fieldset><legend>入口模式</legend>
+            <div class="segments">
+              <label v-for="(label,key) in modes" :key="key">
+                <input type="radio" v-model="form.ingress" name="mode" :value="key">
+                <span><Icon v-if="form.ingress===key" name="check"/>{{ label }}</span>
+              </label>
+            </div>
+          </fieldset>
+          <label v-if="form.ingress==='port'">独立端口<input v-model="form.port" inputmode="numeric" type="text" maxlength="5" placeholder="1 – 65535"></label>
+          <div v-else class="line readonly">共享代理端口 <b><Icon name="lock"/>{{ settings.proxyPort }}</b></div>
+          <div class="credentials">
+            <div class="line"><h3>Emby 账号 <span>选填</span></h3>
+              <template v-if="n?.hasCredentials">
+                <button type="button" class="link" @click="replace=!replace;remove=false;hideSecret()">{{ replace ? '取消替换' : '替换凭据' }}</button>
+                <button type="button" class="link danger" @click="remove=!remove;replace=false;hideSecret()">{{ remove ? '撤销清除' : '清除' }}</button>
+              </template>
+            </div>
+            <div v-if="replace" class="pair">
+              <label>账号<input v-model="secret.username" autocomplete="off" placeholder="上游账号" autocapitalize="off"></label>
+              <label>密码<input v-model="secret.password" type="password" autocomplete="new-password" placeholder="上游密码"></label>
+            </div>
+            <p v-else>{{ remove ? '保存后将清除已存账号和密码' : '已加密保存，未替换时保留原凭据' }}</p>
+            <p class="warning" v-if="replace && insecure">面板使用 HTTP，请通过 HTTPS 或 SSH 隧道保存凭据。</p>
+          </div>
+        </template>
+        <p v-if="error" role="alert">{{ error }}</p>
+        <div class="actions">
+          <button type="button" class="soft" @click="close" :disabled="busy">取消</button>
+          <button :class="kind==='delete'?'destructive':'primary'" :disabled="busy">{{ busy ? '处理中…' : kind==='delete' ? '确认删除' : n ? '保存修改' : '保存节点' }}</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+</template>

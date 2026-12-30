@@ -1,280 +1,350 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import {computed, onMounted, onUnmounted, ref, watch} from 'vue'
+import NodeDialog from './components/NodeDialog.vue'
+import Icon from './components/Icon.vue'
 
-const activeView = ref('overview')
-const authenticated = ref(null)
-const loginBusy = ref(false)
-const loginError = ref('')
-const loginForm = ref({username: '', password: ''})
-const account = ref({username: '', passwordSet: false})
-const accountForm = ref({username: '', password: ''})
-const showForm = ref(false)
-const saving = ref(false)
-const toast = ref('')
+const nav = {overview:'总览',nodes:'节点',traffic:'流量',account:'账号管理',settings:'设置'}
+const headings = {overview:'服务总览',nodes:'线路节点',traffic:'流量统计',account:'账号管理',settings:'运行设置'}
+const view = ref('overview')
+const auth = ref(null)
+const login = ref({username:'',password:''})
+const account = ref({username:'',password:'',confirm:''})
+const username = ref('')
+const message = ref('')
+const notice = ref('')
+const working = ref(false)
+const refreshing = ref(false)
+const error = ref('')
 const nodes = ref([])
-const traffic = ref({today: 0, month: 0, quota: 1500, requests: 0})
-const settings = ref({publicHost: '117.72.32.123', publicPort: 58443, panelPort: 58442, proxyPort: 58443, upstream: 'wfc.vban.xyz'})
-const form = ref({name: '', targetUrl: 'https://', publicPort: 58443, ingress: 'root', enabled: true})
-const scrollY = ref(0)
-const maskProgress = ref(0)
-const storyStep = ref(0)
-const maskSection = ref(null)
-const storyRoot = ref(null)
-
-const nav = [
-  {id: 'overview', label: '总览', code: '01'},
-  {id: 'nodes', label: '节点', code: '02'},
-  {id: 'traffic', label: '流量', code: '03'},
-  {id: 'account', label: '账号管理', code: '04'},
-  {id: 'settings', label: '设置', code: '05'}
-]
-const onlineCount = computed(() => nodes.value.filter(n => n.status === 'online').length)
-const quotaPercent = computed(() => Math.min(100, Math.round((traffic.value.month / traffic.value.quota) * 100)))
-const viewTitle = computed(() => nav.find(n => n.id === activeView.value)?.label || '总览')
-const prettyGB = v => `${Number(v || 0).toFixed(v < 10 ? 1 : 0)} GB`
-const statusLabel = status => ({online: '在线', standby: '备用', checking: '检测中', offline: '已暂停'}[status] || '未知')
-const sceneStyle = computed(() => ({transform: `translate3d(0, ${Math.min(scrollY.value * .08, 80).toFixed(1)}px, 0)`}))
-const sceneBackStyle = computed(() => ({transform: `translate3d(0, ${Math.min(scrollY.value * .02, 24).toFixed(1)}px, 0)`}))
-const maskOldStyle = computed(() => ({transform: `translate3d(0, ${(-maskProgress.value * 18).toFixed(1)}px, 0) scale(${(1 - maskProgress.value * .055).toFixed(4)})`, filter: `blur(${(maskProgress.value * 12).toFixed(1)}px) brightness(${(1 - maskProgress.value * .3).toFixed(3)})`}))
-const maskNewStyle = computed(() => ({clipPath: `inset(${((1 - maskProgress.value) * 100).toFixed(2)}% 0 0 0 round ${Math.round((1 - maskProgress.value) * 32)}px ${Math.round((1 - maskProgress.value) * 32)}px 0 0)`}))
-
-function flash(message) {
-  toast.value = message
-  window.clearTimeout(flash.timer)
-  flash.timer = window.setTimeout(() => toast.value = '', 2600)
+const traffic = ref({})
+const settings = ref({})
+const health = ref({})
+const host = ref('')
+const last = ref('')
+const modal = ref(null)
+const insecure = !window.isSecureContext
+const enabled = computed(() => nodes.value.filter(n=>n.enabled))
+const online = computed(() => enabled.value.filter(n=>n.status==='online').length)
+const visible = computed(() => view.value==='overview' ? nodes.value.slice(0,5) : nodes.value)
+const maxDay = computed(() => Math.max(0,...(traffic.value.daily || []).map(day=>day.gb)))
+const percent = computed(()=> traffic.value.quota ? Math.round(traffic.value.month/traffic.value.quota*100) : 0)
+const status = n=> !n.enabled ? 'paused' : n.status
+const labels = {online:'在线',offline:'离线',checking:'检测中',paused:'已暂停'}
+function size(gb){
+  if (gb == null) return '—'
+  if (!gb) return '0 GB'
+  if (gb < 1/1024) return Math.max(1,Math.round(gb*1024*1024))+' KB'
+  if (gb < 1) return (gb*1024).toFixed(1)+' MB'
+  return gb.toLocaleString('zh-CN',{maximumFractionDigits:2})+' GB'
 }
-function exportBackup() {
-  const payload = {exportedAt: new Date().toISOString(), settings: settings.value, nodes: nodes.value}
-  const blob = new Blob([JSON.stringify(payload, null, 2)], {type: 'application/json'})
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = `relay-desk-backup-${new Date().toISOString().slice(0, 10)}.json`
-  link.click()
-  URL.revokeObjectURL(url)
-  flash('配置备份已下载')
+let toastTimer, pollTimer, generation=0, attempts=0
+function flash(text) {
+  notice.value=text
+  clearTimeout(toastTimer)
+  toastTimer=setTimeout(()=>notice.value='',3000)
 }
-async function api(path, options = {}) {
+function reset() {
+  generation++
+  clearTimeout(pollTimer)
+  modal.value=null
+  auth.value=false
+  login.value.password=''
+  account.value={username:'',password:'',confirm:''}
+  nodes.value=[]
+  settings.value={}
+  traffic.value={}
+  health.value={}
+  last.value=''
+  view.value='overview'
+  error.value=notice.value=''
+}
+async function api(path,method='GET',body,headers={}) {
+  const controller = new AbortController()
+  const timer=setTimeout(()=>controller.abort(),path.endsWith('refresh')?90000:15000)
   try {
-    const res = await fetch(path, {credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, ...options})
-    if (res.status === 401) {
-      authenticated.value = false
-      return null
+    const res=await fetch(path,{method,cache:'no-store',credentials:'same-origin',signal:controller.signal,
+      headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)})
+    if (res.status===401) {
+      if (path==='/api/login') throw Error('账号或密码错误')
+      reset()
+      message.value=path==='/api/auth/me'?'':'登录已过期，请重新登录'
+      throw Error(message.value)
     }
-    if (!res.ok) throw new Error(await res.text())
+    if (!res.ok) throw Error((await res.text()).trim() || '请求失败')
     return await res.json()
-  } catch (error) {
-    flash(error?.message || '请求失败')
-    return null
+  } catch(e) {
+    if (e.name==='AbortError') throw Error('请求超时，请稍后重试')
+    if (e instanceof TypeError) throw Error('无法连接面板，请检查网络')
+    throw e
+  } finally { clearTimeout(timer) }
+}
+function schedule(){
+  clearTimeout(pollTimer)
+  if (!auth.value || !['overview','nodes','traffic'].includes(view.value)) return
+  const pending=nodes.value.some(n=>n.enabled && n.status==='checking')
+  const fast=pending && attempts<9
+  if (!pending) attempts=0
+  pollTimer=setTimeout(()=>{
+    if (document.hidden || working.value || refreshing.value) return schedule()
+    if (fast) attempts++
+    refresh(false)
+  },fast?1500:60000)
+}
+async function refresh(probe=false,initial=false){
+  if (refreshing.value && !initial) return
+  const token=++generation
+  refreshing.value=true
+  clearTimeout(pollTimer)
+  try{
+    const [list,t,s,h]=await Promise.all([api(probe?'/api/nodes/refresh':'/api/nodes',probe?'POST':'GET'),
+      api('/api/traffic'),api('/api/settings'),api('/api/health')])
+    if (token!==generation) return
+    nodes.value=list.items
+    traffic.value=t
+    settings.value=s
+    health.value=h
+    if (initial || view.value!=='settings') host.value=s.publicHost
+    last.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})
+    error.value=''
+    if (probe) flash('节点状态已刷新')
+  } catch(e) { if(token===generation) error.value=e.message }
+  finally {
+    if(token===generation){ refreshing.value=false; schedule() }
   }
 }
-async function checkAuth() {
-  const res = await fetch('/api/auth/me', {credentials: 'same-origin'})
-  if (!res.ok) {
-    authenticated.value = false
-    return
-  }
-  authenticated.value = true
-  await loadData()
-  await loadAccount()
+async function enter(user) {
+  username.value=account.value.username=user
+  login.value.password=''
+  await refresh(false,true)
+  if (message.value) return
+  auth.value=true
+  schedule()
 }
-async function submitLogin() {
-  loginBusy.value = true
-  loginError.value = ''
+async function signIn() {
+  message.value=''
+  working.value=true
+  try { await enter((await api('/api/login','POST',login.value)).username) }
+  catch(e){ message.value=e.message }
+  finally{working.value=false}
+}
+async function logout(){
+  try { await api('/api/logout','POST'); reset() } catch(e){ flash(e.message) }
+}
+async function saveAccount(){
+  const a=account.value
+  if (!a.username.trim() || [...a.password].length<8) return flash('请输入账号和至少 8 位的新密码')
+  if (a.password!==a.confirm) return flash('两次输入的密码不一致')
+  working.value=true
   try {
-    const res = await fetch('/api/login', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(loginForm.value)})
-    if (!res.ok) throw new Error(await res.text())
-    authenticated.value = true
-    loginForm.value.password = ''
-    await loadData()
-    await loadAccount()
-  } catch (error) {
-    loginError.value = error?.message || '登录失败，请检查账号和密码'
-  } finally {
-    loginBusy.value = false
+    const saved=await api('/api/account','PUT',{username:a.username,password:a.password})
+    login.value.username=saved.username
+    reset()
+    message.value='已保存，请使用新密码登录'
+  }catch(e){ flash(e.message) }
+  finally{working.value=false}
+}
+async function saveHost() {
+  const value=host.value.trim()
+  if (!/^[a-z0-9.-]+$/i.test(value)) return flash('请填写 IPv4 地址或域名，不带协议和端口')
+  working.value=true
+  try {
+    await api('/api/settings','PUT',{publicHost:value})
+    await refresh(false,true)
+    if(!error.value) flash('公网地址已更新')
+  }catch(e){flash(e.message)}
+  finally{working.value=false}
+}
+function backup(){
+  const blob=new Blob([JSON.stringify({exportedAt:new Date(),settings:settings.value,nodes:nodes.value},null,2)],{type:'application/json'})
+  const a=document.createElement('a')
+  a.href=URL.createObjectURL(blob)
+  a.download='emby-panel-lite-'+new Date().toISOString().slice(0,10)+'.json'
+  a.click()
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
+async function copy(value,label='地址'){
+  try {
+    await navigator.clipboard.writeText(value)
+  }catch{
+    const input=document.createElement('textarea')
+    const original=document.activeElement
+    input.value=value
+    input.style.cssText='position:fixed;top:0;left:0;opacity:0'
+    ;(document.querySelector('dialog[open]') || document.body).append(input)
+    input.select()
+    try { if (!document.execCommand('copy')) throw Error() }
+    catch {return '复制失败，请长按或选中文字复制'}
+    finally { input.remove();original?.focus({preventScroll:true}) }
   }
+  return label+'已复制'
 }
-async function logout() {
-  await fetch('/api/logout', {method: 'POST', credentials: 'same-origin'})
-  authenticated.value = false
-  loginForm.value.password = ''
+function open(kind,node=null){modal.value={kind,node}}
+function saved(n){
+  const old=modal.value.node
+  modal.value=null
+  if(old) nodes.value=nodes.value.filter(item=>item.id!==old.id)
+  if(n) nodes.value=[n,...nodes.value].sort((a,b)=>b.id-a.id)
+  attempts=0
+  flash(!n?'节点已删除':old?'已保存修改':'节点已添加')
+  refresh(false,true)
 }
-async function loadAccount() {
-  const saved = await api('/api/account')
-  if (saved) {
-    account.value = saved
-    accountForm.value.username = saved.username
-  }
+async function toggle(n){
+  working.value=true
+  try{
+    const result=await api('/api/nodes/'+n.id+'/toggle','POST')
+    Object.assign(n,result)
+    attempts=0
+    flash(result.enabled?'已启用，正在检测':'节点已暂停')
+    await refresh(false,true)
+  }catch(e){flash(e.message)}
+  finally{working.value=false}
 }
-async function saveAccount() {
-  if (!accountForm.value.username.trim() || accountForm.value.password.length < 8) {
-    return flash('用户名不能为空，新密码至少 8 位')
-  }
-  const saved = await api('/api/account', {method: 'PUT', body: JSON.stringify(accountForm.value)})
-  if (!saved) return
-  flash('账号已保存，请使用新账号重新登录')
-  await logout()
-}
-async function loadData() {
-  const [n, t, s] = await Promise.all([api('/api/nodes'), api('/api/traffic'), api('/api/settings')])
-  if (n && n.items) nodes.value = n.items
-  else nodes.value = []
-  if (t) traffic.value = t
-  if (s) settings.value = {...settings.value, ...s}
-}
-async function saveNode() {
-  if (!form.value.name.trim() || !form.value.targetUrl.startsWith('https://')) return flash('请填写名称和 HTTPS 上游地址')
-  saving.value = true
-  const payload = {...form.value}
-  const saved = await api('/api/nodes', {method: 'POST', body: JSON.stringify(payload)})
-  if (!saved?.node) {
-    saving.value = false
-    return
-  }
-  nodes.value.unshift(saved.node)
-  saving.value = false
-  showForm.value = false
-  form.value = {name: '', targetUrl: 'https://', publicPort: 58443, ingress: 'root', enabled: true}
-  flash('节点已写入 SQLite')
-}
-async function toggleNode(node) {
-  const result = await api(`/api/nodes/${node.id}/toggle`, {method: 'POST'})
-  if (!result) return
-  node.status = result.status || (node.status === 'offline' ? 'online' : 'offline')
-  flash(node.status === 'offline' ? '节点已暂停' : '节点已启用')
-}
-async function removeNode(node) {
-  const result = await api(`/api/nodes/${node.id}`, {method: 'DELETE'})
-  if (!result?.deleted) return
-  nodes.value = nodes.value.filter(n => n.id !== node.id)
-  flash('节点已删除')
-}
-async function saveSettings() {
-  const saved = await api('/api/settings', {method: 'PUT', body: JSON.stringify(settings.value)})
-  if (saved) settings.value = {...settings.value, ...saved}
-  flash('设置已保存到 SQLite')
-}
-function measureScroll() {
-  scrollY.value = window.scrollY
-  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  if (maskSection.value && !reduced) {
-    const r = maskSection.value.getBoundingClientRect()
-    maskProgress.value = Math.max(0, Math.min(1, -r.top / Math.max(1, maskSection.value.offsetHeight - window.innerHeight)))
-  }
-  if (storyRoot.value) {
-    const steps = storyRoot.value.querySelectorAll('.story-step')
-    let active = 0
-    steps.forEach((step, index) => { if (step.getBoundingClientRect().top < window.innerHeight * .58) active = index })
-    storyStep.value = active
-  }
-}
-let frame = 0
-function onScroll() { cancelAnimationFrame(frame); frame = requestAnimationFrame(measureScroll) }
-onMounted(checkAuth)
-onMounted(() => { window.addEventListener('scroll', onScroll, {passive: true}); measureScroll() })
-onBeforeUnmount(() => { window.removeEventListener('scroll', onScroll); cancelAnimationFrame(frame) })
+watch(view,()=>{
+  window.scrollTo(0,0)
+  account.value={username:username.value,password:'',confirm:''}
+  host.value=settings.value.publicHost
+  schedule()
+})
+function resume(){if(!document.hidden && auth.value && !modal.value && !working.value && ['nodes','overview','traffic'].includes(view.value)) refresh()}
+onMounted(async()=>{
+  document.addEventListener('visibilitychange',resume)
+  try{await enter((await api('/api/auth/me')).username)}
+  catch(e){auth.value=false;message.value=e.message}
+})
+onUnmounted(()=>{
+  clearTimeout(toastTimer)
+  clearTimeout(pollTimer)
+  document.removeEventListener('visibilitychange',resume)
+})
 </script>
 
 <template>
-  <div v-if="authenticated === null" class="auth-loading"><div class="login-mark">EP</div><span>正在连接管理面板…</span></div>
-  <div v-else-if="!authenticated" class="login-page">
-    <div class="login-aura"></div>
-    <form class="login-card" @submit.prevent="submitLogin">
-      <div class="login-brand"><span class="login-mark">EP</span><span>Emby <b>Panel Lite</b></span></div>
-      <span class="section-kicker">SECURE CONTROL PANEL</span>
+  <div class="ambient-mesh" aria-hidden="true"></div>
+  <main v-if="auth===null" class="center loading" role="status">正在连接管理面板…</main>
+  <main v-else-if="!auth" class="center">
+    <form class="card login reveal-item" @submit.prevent="signIn">
+      <div class="brand"><i class="mark" aria-hidden="true"><i></i><i></i><i></i></i>Emby Panel Lite</div>
       <h1>登录管理面板</h1>
-      <p>管理 Emby 反代节点、播放入口和流量统计。</p>
-      <label>账号<input v-model="loginForm.username" autocomplete="username" placeholder="请输入账号" autofocus></label>
-      <label>密码<input v-model="loginForm.password" type="password" autocomplete="current-password" placeholder="请输入密码"></label>
-      <div v-if="loginError" class="login-error">{{ loginError }}</div>
-      <button class="login-submit" :disabled="loginBusy">{{ loginBusy ? '登录中…' : '登录' }} <span>↗</span></button>
+      <label>账号<input v-model="login.username" autocomplete="username" required autofocus placeholder="输入管理账号"></label>
+      <label>密码<input v-model="login.password" type="password" autocomplete="current-password" required placeholder="输入管理密码"></label>
+      <p v-if="message" :role="message.startsWith('已保存')?'status':'alert'">{{ message }}</p>
+      <button class="primary" :disabled="working">{{ working?'登录中…':'登录' }}<Icon name="arrow"/></button>
     </form>
-  </div>
-  <div v-else class="app-shell" data-theme="dark">
-    <div class="ambient-mesh" aria-hidden="true"></div>
+  </main>
+  <template v-else>
     <header class="site-nav">
-      <button class="wordmark" @click="activeView = 'overview'"><span class="wordmark-orb"><i></i><i></i><i></i></span><span>Emby <b>Panel Lite</b></span></button>
-      <nav class="nav-links"><button v-for="item in nav" :key="item.id" :class="{active: activeView === item.id}" @click="activeView = item.id"><small>{{ item.code }}</small>{{ item.label }}</button></nav>
-      <div class="nav-status"><span class="status-led"></span><span>SQLite 已连接</span><button class="nav-add" @click="showForm = true">添加节点 <b>+</b></button><button class="nav-logout" @click="logout">退出</button></div>
+      <button class="brand" @click="view='overview'"><i class="mark" aria-hidden="true"><i></i><i></i><i></i></i>Emby Panel Lite</button>
+      <nav aria-label="主导航">
+        <button v-for="(title,key) in nav" :key="key" :aria-current="view===key?'page':null" @click="view=key">{{title}}</button>
+      </nav>
+      <div class="session">
+        <span class="connection"><i :class="['dot',error?'offline':'online']"></i>{{ error?'同步失败':health.version }}</span>
+        <button aria-label="退出登录" title="退出登录" @click="logout"><Icon name="exit"/>退出</button>
+      </div>
     </header>
-
-    <main>
-      <section v-if="activeView === 'overview'" class="overview-view console-view">
-        <section class="console-toolbar section reveal-item">
-          <div>
-            <span class="section-kicker">OPERATIONS / OVERVIEW</span>
-            <h1>服务总览</h1>
-            <p>集中查看入口、节点健康和流量使用情况。</p>
+    <main :key="view" class="workspace reveal-item">
+      <div class="page-head">
+        <div>
+          <h1>{{ headings[view] }}</h1>
+          <div v-if="['nodes','overview','traffic'].includes(view)" class="meta">
+            <template v-if="view!=='traffic'">{{ nodes.length }} 个节点 <span>·</span> {{ online }} 个在线 <span>·</span></template>
+            <span role="status">{{ refreshing?'刷新中…':last?'更新于 '+last:'尚未同步' }}</span>
           </div>
-          <div class="toolbar-actions">
-            <span class="sync-badge"><i class="status-led"></i> SQLite 已连接</span>
-            <button class="ink-button" @click="showForm = true">添加节点 <span>+</span></button>
+        </div>
+        <div v-if="['nodes','overview','traffic'].includes(view)" class="tools">
+          <button class="soft" :disabled="refreshing||working" @click="refresh(view!=='traffic' && enabled.length>0)">
+            <Icon name="refresh" :class="{spin:refreshing}"/>{{ view==='traffic'?'刷新流量':'刷新状态' }}
+          </button>
+          <button class="primary" v-if="view!=='traffic'" :disabled="!settings.proxyPort" @click="open('edit')"><Icon name="add"/>添加节点</button>
+        </div>
+      </div>
+      <div v-if="error" role="alert" class="line">{{error}}<button class="soft" @click="refresh(false,true)">重新加载</button></div>
+      <template v-if="last">
+        <section class="metrics" v-if="view==='overview' || view==='traffic'">
+          <article class="card accent"><h2><Icon name="activity"/>{{ view==='overview'?'在线节点':'今日流量' }}</h2>
+            <strong v-if="view==='overview'">{{ online }} <span>/ {{ enabled.length }} 已启用</span></strong>
+            <strong v-else>{{size(traffic.today)}}</strong>
+          </article>
+          <article class="card"><h2><Icon name="traffic"/>本月流量</h2><strong>{{ size(traffic.month) }}</strong></article>
+          <article class="card"><h2><Icon name="server"/>今日请求</h2><strong>{{ traffic.requests?.toLocaleString('zh-CN') }}</strong></article>
+          <article class="card"><h2><Icon name="link"/>公共代理</h2><code>{{ settings.publicBase }}</code></article>
+        </section>
+        <section v-if="view==='nodes'||view==='overview'" class="card ledger" :class="{compact:view==='overview'}">
+          <div v-if="view==='overview'" class="line panel-title"><h2>节点状态</h2><button class="link" @click="view='nodes'">管理节点<Icon name="arrow"/></button></div>
+          <div class="row columns" v-if="visible.length" aria-hidden="true">
+            <span>节点 / 入口模式</span><span>客户端地址 / 上游</span><span>累计流量</span><span>状态</span><span>操作</span>
           </div>
-        </section>
-
-        <section class="console-grid section reveal-item">
-          <article class="glass-card console-card health-card">
-            <div class="console-card-head"><span>节点健康</span><span class="card-status"><i class="live-dot"></i>实时</span></div>
-            <div class="health-number">{{ onlineCount }}<small>/ {{ nodes.length }} 在线节点</small></div>
-            <div class="health-track"><i :style="{width: nodes.length ? `${Math.round(onlineCount / nodes.length * 100)}%` : '0%'}"></i></div>
-            <div class="console-card-foot"><span>已启用线路</span><b>{{ onlineCount }} 条</b></div>
-          </article>
-          <article class="glass-card console-card">
-            <div class="console-card-head"><span>本月流量</span><span class="card-code">BANDWIDTH</span></div>
-            <div class="console-value">{{ prettyGB(traffic.month) }}</div>
-            <div class="quota-bar"><i :style="{width: quotaPercent + '%'}"></i></div>
-            <div class="console-card-foot"><span>月度配额 {{ prettyGB(traffic.quota) }}</span><b>{{ quotaPercent }}%</b></div>
-          </article>
-          <article class="glass-card console-card">
-            <div class="console-card-head"><span>今日请求</span><span class="card-code">REQUESTS</span></div>
-            <div class="console-value">{{ Number(traffic.requests || 0).toLocaleString('zh-CN') }}</div>
-            <div class="metric-positive console-trend">实时记录</div>
-            <div class="console-card-foot"><span>相较昨日</span><b>正常</b></div>
-          </article>
-          <article class="glass-card console-card">
-            <div class="console-card-head"><span>公共代理</span><span class="card-status"><i class="live-dot"></i>HTTP</span></div>
-            <div class="entry-value">{{ settings.publicHost }}</div>
-            <div class="entry-port">端口 {{ settings.proxyPort || settings.publicPort || 58443 }}</div>
-            <div class="console-card-foot"><span>代理入口</span><b>已配置</b></div>
-          </article>
-        </section>
-
-        <section class="ops-grid section reveal-item">
-          <article class="glass-card ops-panel">
-            <div class="panel-heading"><div><span class="section-kicker">NODE STATUS</span><h2>节点状态</h2></div><button class="text-link" @click="activeView = 'nodes'">管理节点 <span>↗</span></button></div>
-            <div class="node-ledger compact-ledger">
-              <div class="ledger-head"><span>节点</span><span>上游地址</span><span>策略</span><span>状态</span></div>
-              <div v-for="node in nodes.slice(0, 5)" :key="node.id" class="ledger-row"><span class="node-identity"><i :class="['status-dot', node.status]"></i><b>{{ node.name }}</b></span><span class="mono">{{ node.targetUrl.replace('https://','') }}</span><span><label class="mode-tag">{{ node.mode }}</label></span><span><label :class="['status-tag', node.status]">{{ statusLabel(node.status) }}</label></span></div>
-              <div v-if="!nodes.length" class="empty-ledger"><span>暂无节点</span><button class="text-link" @click="showForm = true">添加第一个节点 <span>+</span></button></div>
+          <article class="row" v-for="node in visible" :key="node.id">
+            <div class="identity">
+              <button class="name" :title="'编辑 '+node.name" @click="open('edit',node)">{{node.name}}</button>
+              <span>{{node.mode}}</span>
+            </div>
+            <div class="urls">
+              <div class="copy-line">
+                <code>{{node.publicUrl}}</code>
+                <button class="icon" title="复制地址" :aria-label="'复制地址 '+node.name" @click="copy(node.publicUrl).then(flash)"><Icon name="copy"/></button>
+              </div>
+              <span>上游 <code>{{ node.targetUrl }}</code></span>
+            </div>
+            <div class="usage"><span>累计流量</span>{{size(node.traffic)}}</div>
+            <div class="state">
+              <span :class="['badge',status(node)]"><i class="dot"></i>{{labels[status(node)]}}</span>
+              <span v-if="status(node)==='online'">{{node.latency}} ms</span>
+            </div>
+            <div class="row-actions">
+              <button class="link" @click="open('client',node)">客户端配置</button>
+              <button @click="open('edit',node)">编辑</button>
+              <template v-if="view==='nodes'">
+                <button :disabled="working" @click="toggle(node)">{{node.enabled?'暂停':'启用'}}</button>
+                <button class="danger" :disabled="working" @click="open('delete',node)">删除</button>
+              </template>
             </div>
           </article>
-          <article class="glass-card quick-panel">
-            <div class="panel-heading"><div><span class="section-kicker">QUICK ACTIONS</span><h2>快捷操作</h2></div></div>
-            <div class="quick-actions">
-              <button @click="showForm = true"><span class="quick-index">01</span><span><b>添加播放节点</b><small>登记新的上游入口</small></span><em>↗</em></button>
-              <button @click="activeView = 'traffic'"><span class="quick-index">02</span><span><b>查看流量账本</b><small>检查本月带宽使用</small></span><em>↗</em></button>
-              <button @click="activeView = 'settings'"><span class="quick-index">03</span><span><b>检查运行设置</b><small>确认公网入口配置</small></span><em>↗</em></button>
+          <div v-if="!visible.length" class="empty">
+            <Icon name="server"/><h2>暂无节点</h2><button class="link" @click="open('edit')">添加第一个节点 <Icon name="add"/></button>
+          </div>
+        </section>
+        <section v-if="view==='overview'||view==='traffic'" class="card chart">
+          <div class="line"><h2>近七日流量</h2><button class="link" v-if="view==='overview'" @click="view='traffic'">流量详情<Icon name="arrow"/></button><span v-else>UTC</span></div>
+          <div v-if="traffic.daily?.length" class="plot">
+            <div v-for="day in traffic.daily" :key="day.date">
+              <span>{{ size(day.gb) }}</span>
+              <div class="track"><i :style="{height:maxDay?day.gb/maxDay*100+'%':'0'}"></i></div>
+              <span>{{day.date.slice(5).replace('-','/')}}</span>
             </div>
-            <div class="system-summary"><span>存储</span><b>SQLite 3 / WAL</b><span>服务地址</span><b>127.0.0.1:8788</b></div>
+          </div>
+          <p v-else>暂无流量记录</p>
+          <div class="line quota" v-if="view==='traffic'"><span>月度参考额度 {{ size(traffic.quota) }}</span><b>已使用 {{percent}}%</b></div>
+        </section>
+        <form class="card profile" v-if="view==='account'" @submit.prevent="saveAccount">
+          <h2><Icon name="user"/>当前账号 · {{ username }}</h2>
+          <label>管理账号<input v-model="account.username" autocomplete="username" required></label>
+          <div class="pair">
+            <label>新密码<input v-model="account.password" type="password" autocomplete="new-password" placeholder="至少 8 位" required></label>
+            <label>确认新密码<input v-model="account.confirm" type="password" autocomplete="new-password" placeholder="再输入一次" required></label>
+          </div>
+          <button class="primary" :disabled="working">保存并重新登录</button>
+        </form>
+        <section v-if="view==='settings'" class="settings">
+          <form class="card profile" @submit.prevent="saveHost">
+            <h2><Icon name="link"/>代理入口</h2>
+            <label>公网 IP 或域名<input v-model="host" required placeholder="填写主机，不含协议和端口"></label>
+            <dl><div><dt>面板端口</dt><dd>{{settings.panelPort}}</dd></div><div><dt>代理端口</dt><dd>{{settings.proxyPort}}</dd></div></dl>
+            <button class="primary" :disabled="working">保存公网地址</button>
+          </form>
+          <article class="card profile">
+            <h2><Icon name="database"/>数据存储</h2>
+            <dl>
+              <div><dt>数据库</dt><dd>SQLite</dd></div>
+              <div><dt>版本</dt><dd>{{health.version}}</dd></div>
+              <div><dt>节点数量</dt><dd>{{nodes.length}}</dd></div>
+            </dl>
+            <button class="soft" @click="backup"><Icon name="download"/>导出配置（不含凭据）</button>
           </article>
         </section>
-
-        <section class="glass-card activity-panel section reveal-item">
-          <div class="panel-heading"><div><span class="section-kicker">BANDWIDTH SNAPSHOT</span><h2>流量概览</h2></div><button class="text-link" @click="activeView = 'traffic'">打开完整账本 <span>↗</span></button></div>
-          <div class="snapshot-layout"><div class="snapshot-chart"><i v-for="(h, i) in [28,42,35,54,47,63,52,78,60,86,70,94,78,88,66,73,48,56,40,44]" :key="i" :style="{height: h + '%'}"></i></div><div class="snapshot-meta"><div><span>今日</span><b>{{ prettyGB(traffic.today) }}</b></div><div><span>本月剩余</span><b>{{ prettyGB(traffic.quota - traffic.month) }}</b></div><div><span>数据来源</span><b>本机 SQLite</b></div></div></div>
-        </section>
-      </section>
-
-      <section v-else-if="activeView === 'nodes'" class="inner-view section reveal-item"><div class="section-heading"><div><span class="section-kicker">NODE REGISTRY</span><h1>线路节点</h1><p>每个节点拥有独立的上游地址、入口模式和流量统计。</p></div><button class="ink-button" @click="showForm = true">添加节点 <span>+</span></button></div><div class="glass-card node-ledger expanded"><div class="ledger-head"><span>NODE</span><span>PUBLIC ENTRY</span><span>UPSTREAM</span><span>POLICY</span><span>TRAFFIC</span><span>STATUS</span><span>ACTION</span></div><div v-for="node in nodes" :key="node.id" class="ledger-row"><span class="node-identity"><i :class="['status-dot',node.status]"></i><b>{{ node.name }}</b></span><span class="mono">{{ node.publicUrl || 'https://' + settings.publicHost }}</span><span class="mono">{{ node.targetUrl }}</span><span><label class="mode-tag">{{ node.mode }}</label></span><span>{{ prettyGB(node.traffic) }}</span><span><label :class="['status-tag',node.status]">{{ statusLabel(node.status) }}</label></span><span class="row-actions"><button @click="toggleNode(node)">{{ node.status === 'offline' ? '启用' : '暂停' }}</button><button @click="removeNode(node)">删除</button></span></div><div v-if="!nodes.length" class="empty-ledger">暂无节点</div></div></section>
-
-      <section v-else-if="activeView === 'traffic'" class="inner-view section reveal-item"><div class="section-heading"><div><span class="section-kicker">BANDWIDTH LEDGER</span><h1>流量账本</h1><p>反代视频会产生回源和出站流量，统计数据保存在 SQLite。</p></div></div><div class="traffic-surface"><div class="glass-card traffic-chart"><div class="chart-title"><span>累计流量</span><b>{{ prettyGB(traffic.month) }}</b></div><div class="chart"><i v-for="(h,i) in [28,42,35,54,47,63,52,78,60,86,70,94,78,88,66,73,48,56,40,44]" :key="i" :style="{height:h+'%'}"></i></div><div class="chart-axis"><span>本月 01</span><span>今天</span></div></div><div class="hero-color-card field-emerald quota-card"><span class="section-kicker">MONTHLY QUOTA</span><b>{{ quotaPercent }}%</b><p>已使用本月配额</p><div class="quota-bar"><i :style="{width:quotaPercent+'%'}"></i></div><small>{{ prettyGB(traffic.quota - traffic.month) }} remaining</small></div></div></section>
-
-      <section v-else-if="activeView === 'account'" class="inner-view section reveal-item"><div class="section-heading"><div><span class="section-kicker">ACCOUNT MANAGEMENT</span><h1>账号管理</h1></div></div><div class="settings-surface"><article class="glass-card setting-card account-card"><span class="setting-symbol">⌑</span><span class="section-kicker">PANEL ACCOUNT</span><h3>管理账号</h3><div class="setting-line"><span>当前账号</span><b>{{ account.username || '未读取' }}</b></div><div class="setting-line"><span>密码状态</span><b>{{ account.passwordSet ? '已设置' : '未设置' }}</b></div><label>新账号<input v-model="accountForm.username" autocomplete="username"></label><label>新密码<input v-model="accountForm.password" type="password" autocomplete="new-password" placeholder="至少 8 位"></label><button class="ink-button" @click="saveAccount">保存并重新登录 <span>↗</span></button></article></div></section><section v-else class="inner-view section reveal-item"><div class="section-heading"><div><span class="section-kicker">LOCAL CONFIGURATION</span><h1>运行设置</h1></div></div><div class="settings-surface"><article class="glass-card setting-card"><span class="setting-symbol">⌁</span><span class="section-kicker">PUBLIC RELAY</span><h3>代理入口</h3><label>IP 地址<input v-model="settings.publicHost"></label><label>面板端口<input :value="settings.panelPort" type="number" readonly></label><label>影视代理端口<input :value="settings.proxyPort" type="number" readonly></label><button class="ink-button" @click="saveSettings">保存公网地址 <span>↗</span></button></article><article class="glass-card setting-card"><span class="setting-symbol">▦</span><span class="section-kicker">LOCAL STORAGE</span><h3>数据存储</h3><div class="setting-line"><span>数据库</span><b>SQLite 3 / WAL</b></div><div class="setting-line"><span>文件位置</span><code>/opt/emby-panel-lite/data/emby-panel.db</code></div><div class="setting-line"><span>节点数量</span><b>{{ nodes.length }} 条记录</b></div><button class="quiet-button" @click="exportBackup">导出配置备份</button></article></div></section>
+      </template>
     </main>
-
-    <footer class="site-footer"><span>Emby Panel Lite / local-first control plane</span><span>Go · SQLite</span></footer>
-    <div v-if="showForm" class="modal-backdrop" @click.self="showForm = false"><form class="glass-card modal" @submit.prevent="saveNode"><div class="modal-top"><div><span class="section-kicker">NEW NODE</span><h2>添加播放节点</h2></div><button type="button" class="close-btn" @click="showForm = false">×</button></div><p>保存后会写入 SQLite，并立即生成独立的播放代理路径。系统会在后台检测上游连通性。</p><label>节点名称<input v-model="form.name" placeholder="例如：主线路 · 洛杉矶" autofocus></label><label>上游 Emby 地址<input v-model="form.targetUrl" placeholder="https://emby.example.com"></label><div class="form-split"><label>公开端口<input v-model="form.publicPort" type="number" min="1" max="65535"></label><label>入口模式<select v-model="form.ingress"><option value="root">全量反代</option><option value="path">路径入口</option><option value="port">独立端口</option></select></label></div><div class="form-foot"><span><i class="live-dot"></i> PROXY READY</span><button class="ink-button" :disabled="saving">{{ saving ? '保存中…' : '保存节点' }} <span>↗</span></button></div></form></div>
-    <div v-if="toast" class="toast">{{ toast }}</div>
-  </div>
+    <NodeDialog v-if="modal" v-bind="modal" :settings="settings" :api="api" :copy="copy" :insecure="insecure" @close="modal=null" @saved="saved"/>
+    <div v-if="notice" class="toast" role="status">{{notice}}</div>
+  </template>
 </template>
-
