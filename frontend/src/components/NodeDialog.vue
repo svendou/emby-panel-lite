@@ -6,12 +6,12 @@ const props = defineProps(['kind','node','settings','api','copy','insecure'])
 const emit = defineEmits(['close','saved'])
 const dialog = ref()
 const n = props.node
-const form = ref({name:n?.name || '', targetUrl:n?.targetUrl || '', ingress:n?.ingress || 'root',
-  port:n?.ingress === 'port' ? String(n.publicPort) : ''})
-const modes = {root:'全量反代', path:'路径入口', port:'独立端口'}
+const form = ref({name:n?.name || '', targetUrl:n?.targetUrl || '', ingress:n?.ingress==='port' ? 'port' : 'root',
+  fullProxy:n ? !!n.fullProxy : true, port:n?.ingress === 'port' ? String(n.publicPort) : ''})
+const modes = {root:'短地址', port:'独立端口'}
+const playback = [{full:true,label:'全程代理'},{full:false,label:'普通代理'}]
+const preview = computed(() => (props.settings.publicBase || '') + '/' + (n?.shortId || '短ID'))
 const viaDomain=props.settings.accessMode && props.settings.accessMode!=='direct'
-if(viaDomain && n?.ingress!=='port')delete modes.port
-else if(viaDomain)modes.port='保留端口设置'
 const title = props.kind === 'client' ? '客户端配置' : props.kind === 'delete' ? '删除节点' : n ? '编辑节点' : '添加节点'
 const endpoint = n ? '/api/nodes/' + n.id : '/api/nodes'
 const entry = computed(() => {
@@ -92,7 +92,7 @@ async function submit() {
       if (!/^\d{1,5}$/.test(port) || publicPort < 1 || publicPort > 65535) throw Error('端口应为 1 到 65535 之间的整数')
       if ([shared,Number(props.settings.panelPort)].includes(publicPort)) throw Error('独立端口不能占用面板或公共代理端口')
     }
-    const data = {name:name.trim(), targetUrl:targetUrl.trim(), ingress, publicPort, enabled:n?.enabled ?? true}
+    const data = {name:name.trim(), targetUrl:targetUrl.trim(), ingress, publicPort, fullProxy:form.value.fullProxy, enabled:n?.enabled ?? true}
     if (remove.value) data.credentials = {username:'',password:''}
     else if (replace.value && (secret.value.username || secret.value.password)) data.credentials = secret.value
     const result = await props.api(endpoint,n ? 'PUT' : 'POST',data)
@@ -141,7 +141,7 @@ async function submit() {
         <template v-else>
           <label>节点名称<input v-model="form.name" autofocus maxlength="100" placeholder="例如：墨云阁" required></label>
           <label>上游 Emby 地址<input type="url" v-model="form.targetUrl" placeholder="https://media.example.com:443" required autocapitalize="off" spellcheck="false"></label>
-          <fieldset><legend>入口模式</legend>
+          <fieldset v-if="!viaDomain"><legend>入口地址格式</legend>
             <div class="segments">
               <label v-for="(label,key) in modes" :key="key">
                 <input type="radio" v-model="form.ingress" name="mode" :value="key">
@@ -149,9 +149,17 @@ async function submit() {
               </label>
             </div>
           </fieldset>
-          <p v-if="viaDomain">当前使用 {{settings.publicBase}} 和节点短地址。{{form.ingress==='port'?'独立端口仅在恢复直连后启用。':''}}</p>
-          <label v-else-if="form.ingress==='port'">独立端口<input v-model="form.port" inputmode="numeric" type="text" maxlength="5" placeholder="1 – 65535"></label>
-          <div v-else class="line readonly">共享代理端口 <b><Icon name="lock"/>{{ settings.proxyPort }}</b></div>
+          <label v-if="!viaDomain && form.ingress==='port'">独立端口<input v-model="form.port" inputmode="numeric" type="text" maxlength="5" placeholder="1 – 65535"></label>
+          <p v-else class="mode-hint">地址预览 <code>{{ preview }}</code>{{form.ingress==='port'?'（独立端口仅在恢复直连后启用）':''}}</p>
+          <fieldset><legend>播放方式</legend>
+            <div class="segments">
+              <label v-for="option in playback" :key="option.label">
+                <input type="radio" v-model="form.fullProxy" name="playback" :value="option.full">
+                <span><Icon v-if="form.fullProxy===option.full" name="check"/>{{option.label}}</span>
+              </label>
+            </div>
+          </fieldset>
+          <p class="mode-hint">{{form.fullProxy?'由 VPS 跟随视频跳转并转发分片，消耗 VPS 流量。':'允许播放器直连第三方视频源，部分线路可能无法播放。'}}</p>
           <div class="credentials">
             <div class="line"><h3>Emby 账号 <span>选填</span></h3>
               <template v-if="n?.hasCredentials">

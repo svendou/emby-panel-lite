@@ -292,12 +292,12 @@ onUnmounted(()=>{
         <section v-if="view==='nodes'||view==='overview'" class="card ledger" :class="{compact:view==='overview'}">
           <div v-if="view==='overview'" class="line panel-title"><h2>节点状态</h2><button class="link" @click="view='nodes'">管理节点<Icon name="arrow"/></button></div>
           <div class="row columns" v-if="visible.length" aria-hidden="true">
-            <span>节点 / 入口模式</span><span>客户端地址 / 上游</span><span>累计流量</span><span>上游状态</span><span>操作</span>
+            <span>节点 / 播放方式</span><span>客户端地址 / 上游</span><span>累计流量</span><span>上游状态</span><span>操作</span>
           </div>
           <article class="row" v-for="node in visible" :key="node.id">
             <div class="identity">
               <button class="name" :title="'编辑 '+node.name" @click="open('edit',node)">{{node.name}}</button>
-              <span>{{node.mode}}</span>
+              <span>{{node.fullProxy?'全程代理':'普通代理'}}</span>
             </div>
             <div class="urls">
               <div class="copy-line">
@@ -336,6 +336,13 @@ onUnmounted(()=>{
           <p v-else>暂无流量记录</p>
           <div class="line quota" v-if="view==='traffic'"><span>月度参考额度 {{ size(traffic.quota) }}</span><b>已使用 {{percent}}%</b></div>
         </section>
+        <section v-if="view==='traffic' && nodes.length" class="card chart media-usage">
+          <h2>节点播放流量</h2>
+          <div v-for="node in nodes" :key="node.id" class="line">
+            <span>{{node.name}}</span><b>{{size(node.mediaBytes / 1073741824)}}</b>
+          </div>
+          <p>自升级后累计，包含经 VPS 转发的视频、音频、字幕和播放列表，已计入总流量。请求结束后更新。</p>
+        </section>
         <section v-if="view==='account'" class="settings">
         <form class="card profile" @submit.prevent="saveAccount">
           <h2><Icon name="user"/>当前账号 · {{ username }}</h2>
@@ -348,7 +355,7 @@ onUnmounted(()=>{
         </form>
         <SecurityPanel :api="api"/>
         </section>
-        <section v-if="view==='settings'" class="settings">
+        <section v-if="view==='settings'" class="settings network">
           <AccessPanel :settings="settings" :api="api">
           <form class="card profile" @submit.prevent="saveHost">
             <h2><Icon name="link"/>代理入口</h2>
@@ -360,14 +367,15 @@ onUnmounted(()=>{
           </form>
           <CertificatePanel :key="settings.publicHost" :api="api" :host="host" @lock="hostLocked=$event" @changed="refresh(false,true)" />
           </AccessPanel>
-          <article class="card profile">
+          <article class="card profile storage">
             <h2><Icon name="database"/>数据存储</h2>
             <dl>
               <div><dt>数据库</dt><dd>SQLite</dd></div>
-              <div><dt>版本</dt><dd>{{health.version}}</dd></div>
+              <div><dt>面板版本</dt><dd>{{health.version}}</dd></div>
               <div><dt>节点数量</dt><dd>{{nodes.length}}</dd></div>
             </dl>
-            <button class="soft" @click="backup"><Icon name="download"/>导出配置（不含凭据）</button>
+            <p>导出节点和面板设置为 JSON，不含账号密码。完整迁移请使用脚本备份数据库，并单独保存凭据密钥。</p>
+            <button class="soft" @click="backup"><Icon name="download"/>导出配置</button>
           </article>
         </section>
       </template>

@@ -67,9 +67,9 @@ func TestAccess(t *testing.T) {
 	if !s.domain() || len(s.sessions) > 0 || a.pending.Load() != nil {
 		t.Fatal("activation state")
 	}
-	for mode, path := range map[string]string{"root": "/nabcdefg", "port": "/nabcdefg", "path": "/wfc/nabcdefg"} {
+	for _, mode := range []string{"root", "port", "path"} {
 		n := s.nodeShape(Node{ShortID: "nabcdefg", Ingress: mode, PublicPort: 58100})
-		if n.PublicURL != "https://media.example.test:8443"+path {
+		if n.PublicURL != "https://media.example.test:8443/nabcdefg" || n.Ingress == "path" {
 			t.Fatal(n)
 		}
 	}

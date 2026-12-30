@@ -16,12 +16,12 @@ import (
 	"strings"
 )
 
-const nodeQuery = `SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at,short_id,secret IS NOT NULL
+const nodeQuery = `SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at,short_id,secret IS NOT NULL,full_proxy,media_bytes
 FROM nodes JOIN node_entries ON node_id=id`
 
 func scanNode(row interface{ Scan(...any) error }) (Node, error) {
 	var n Node
-	err := row.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &n.Enabled, &n.Updated, &n.ShortID, &n.HasCredentials)
+	err := row.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &n.Enabled, &n.Updated, &n.ShortID, &n.HasCredentials, &n.FullProxy, &n.MediaBytes)
 	return n, err
 }
 
@@ -37,6 +37,18 @@ func migrateEntries(db *sql.DB) error {
  BEGIN DELETE FROM node_entries WHERE node_id=old.id; END;`)
 	if err != nil {
 		return err
+	}
+	// Existing installations keep their redirect behaviour until the owner opts in.
+	for _, column := range []string{"full_proxy", "media_bytes"} {
+		var present bool
+		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('node_entries') WHERE name=?)", column).Scan(&present); err != nil {
+			return err
+		}
+		if !present {
+			if _, err = tx.Exec("ALTER TABLE node_entries ADD COLUMN " + column + " INTEGER NOT NULL DEFAULT 0"); err != nil {
+				return err
+			}
+		}
 	}
 	rows, err := tx.Query("SELECT id FROM nodes WHERE id NOT IN (SELECT node_id FROM node_entries)")
 	if err != nil {
@@ -159,6 +171,7 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		Ingress     string
 		Enabled     bool
 		Credentials *credentials
+		FullProxy   *bool
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&in) != nil {
 		http.Error(w, "节点格式有误", 400)
@@ -171,7 +184,7 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		http.Error(w, "请填写节点名称和有效的 HTTPS 上游地址，不含账号或查询参数", 400)
 		return
 	}
-	if in.Ingress == "" {
+	if in.Ingress == "" || in.Ingress == "path" {
 		in.Ingress = "root"
 	}
 	if modeFor(in.Ingress) == "" {
@@ -238,8 +251,12 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		http.Error(w, "保存失败，请检查端口是否冲突", 409)
 		return
 	}
+	full := old.ID == 0 || old.FullProxy
+	if in.FullProxy != nil {
+		full = *in.FullProxy
+	}
 	var slug string
-	if err = tx.QueryRow("SELECT short_id FROM node_entries WHERE node_id=?", id).Scan(&slug); err != nil {
+	if err = tx.QueryRow("UPDATE node_entries SET full_proxy=? WHERE node_id=? RETURNING short_id", full, id).Scan(&slug); err != nil {
 		http.Error(w, "无法读取短地址", 500)
 		return
 	}

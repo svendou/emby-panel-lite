@@ -34,6 +34,7 @@ var webFS embed.FS
 var version = "dev"
 
 type Server struct {
+	media       mediaRelay
 	guard       loginGuard
 	access      accessManager
 	certs       certificateManager
@@ -49,6 +50,8 @@ type Server struct {
 }
 
 type Node struct {
+	FullProxy      bool    `json:"fullProxy"`
+	MediaBytes     int64   `json:"mediaBytes"`
 	ShortID        string  `json:"shortId"`
 	HasCredentials bool    `json:"hasCredentials"`
 	ID             int64   `json:"id"`
@@ -467,7 +470,7 @@ func boolInt(v bool) int {
 	return 0
 }
 func modeFor(ingress string) string {
-	return map[string]string{"root": "全量反代", "path": "路径入口", "port": "独立端口"}[ingress]
+	return map[string]string{"root": "短地址", "port": "独立端口"}[ingress]
 }
 
 func (s *Server) setting(key, fallback string) string {
@@ -501,6 +504,10 @@ func (s *Server) publicBase() string {
 }
 
 func (s *Server) nodeShape(n Node) Node {
+	// Advertise one canonical shared URL. Existing /wfc/ bookmarks still route.
+	if n.Ingress == "path" {
+		n.Ingress = "root"
+	}
 	n.Mode = modeFor(n.Ingress)
 	if n.Ingress == "port" && s.domain() {
 		n.Mode = "共享短地址"
@@ -513,12 +520,8 @@ func (s *Server) nodeShape(n Node) Node {
 		} else {
 			n.PublicURL = fmt.Sprintf("%s:%d", s.publicBase(), n.PublicPort)
 		}
-	} else if n.ShortID != "" && n.Ingress == "path" {
-		n.PublicURL = s.publicBase() + "/wfc/" + n.ShortID
 	} else if n.ShortID != "" {
 		n.PublicURL = s.publicBase() + "/" + n.ShortID
-	} else if n.Ingress == "path" {
-		n.PublicURL = fmt.Sprintf("%s/wfc/%d", s.publicBase(), n.ID)
 	} else {
 		n.PublicURL = fmt.Sprintf("%s/proxy/%d", s.publicBase(), n.ID)
 	}
@@ -981,7 +984,8 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
 func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, rest, entry string) {
 	var target string
 	var enabled int
-	if err := s.db.QueryRow(`SELECT target_url,enabled FROM nodes WHERE id=?`, id).Scan(&target, &enabled); err != nil {
+	var full bool
+	if err := s.db.QueryRow(`SELECT target_url,enabled,coalesce(full_proxy,0) FROM nodes LEFT JOIN node_entries ON node_id=id WHERE id=?`, id).Scan(&target, &enabled, &full); err != nil {
 		http.Error(w, "relay not found", 404)
 		return
 	}
@@ -995,6 +999,11 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 		return
 	}
 
+	play := newPlayback(s, id, upstream, rest, entry, r)
+	if play.ticket != "" && (!full || !play.open(r)) {
+		http.Error(w, "invalid or expired media link", http.StatusForbidden)
+		return
+	}
 	requestPath := "/"
 	if rest != "" {
 		requestPath += rest
@@ -1004,14 +1013,18 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 	if !strings.HasPrefix(targetPath, "/") {
 		targetPath = "/" + targetPath
 	}
-	upstream.Path = targetPath
+	dest := *upstream
+	dest.Path, dest.RawPath = targetPath, ""
 	clientHost := r.Host
 	scheme := "http"
 	if s.viaHTTPS(r, false) {
 		scheme = "https"
 	}
 
-	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	proxy := httputil.NewSingleHostReverseProxy(&dest)
+	if full && play.active() {
+		proxy.Transport = play
+	}
 	info, publicInfo := discoveryPath(rest)
 	info = info && r.Method == http.MethodGet
 	proxy.FlushInterval = -1
@@ -1022,6 +1035,9 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 		req.URL.RawPath = ""
 		req.URL.RawQuery = originalQuery
 		req.Host = upstream.Host
+		if full && play.active() {
+			play.prepare(req)
+		}
 		req.Header.Set("X-Relay-Node", strconv.FormatInt(id, 10))
 		req.Header.Set("X-Forwarded-Proto", scheme)
 		if info {
@@ -1039,6 +1055,12 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 		}
 	}
 	proxy.ModifyResponse = func(resp *http.Response) error {
+		play.success = resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent
+		if full && play.active() {
+			err := play.modify(resp)
+			play.success = play.success && err == nil
+			return err
+		}
 		if info {
 			if publicInfo {
 				s.probeOrigin(resp, r.Header.Get("Origin"))
@@ -1059,21 +1081,43 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 		return nil
 	}
 	proxy.ErrorHandler = func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
-		log.Printf("proxy node=%d error=%v", id, proxyErr)
+		// Transport errors can contain signed URLs or API keys.
+		if r.Context().Err() == nil {
+			log.Printf("proxy node=%d error=%T", id, proxyErr)
+		}
 		http.Error(rw, "upstream unavailable", http.StatusBadGateway)
 	}
 
 	counted := &countingResponseWriter{ResponseWriter: w}
+	defer func() {
+		if counted.bytes > 0 {
+			s.recordTraffic(id, counted.bytes, play.stream && play.success)
+		}
+	}()
 	proxy.ServeHTTP(counted, r)
-	if counted.bytes > 0 {
-		s.recordTraffic(id, counted.bytes)
-	}
 }
 
-func (s *Server) recordTraffic(nodeID, bytes int64) {
+func (s *Server) recordTraffic(nodeID, bytes int64, media bool) {
 	if bytes <= 0 {
 		return
 	}
-	_, _ = s.db.Exec(`INSERT INTO traffic_events(node_id,bytes) VALUES(?,?)`, nodeID, bytes)
-	_, _ = s.db.Exec(`UPDATE nodes SET traffic_gb=traffic_gb+?,updated_at=CURRENT_TIMESTAMP WHERE id=?`, bytesToGB(bytes), nodeID)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`INSERT INTO traffic_events(node_id,bytes) SELECT id,? FROM nodes WHERE id=?`, bytes, nodeID); err != nil {
+		return
+	}
+	if _, err = tx.Exec(`UPDATE nodes SET traffic_gb=traffic_gb+?,updated_at=CURRENT_TIMESTAMP WHERE id=?`, bytesToGB(bytes), nodeID); err != nil {
+		return
+	}
+	if media {
+		if _, err = tx.Exec("UPDATE node_entries SET media_bytes=media_bytes+? WHERE node_id=?", bytes, nodeID); err != nil {
+			return
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		log.Printf("traffic node=%d: commit failed", nodeID)
+	}
 }

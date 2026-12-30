@@ -36,7 +36,7 @@ const readBody = async req => { let out = ''; for await (const chunk of req) out
 const nodeShape = row => ({
   id: row.id, name: row.name, targetUrl: row.target_url, publicUrl: row.public_url,
   publicPort: row.public_port, ingress: row.ingress, status: row.status, latency: row.latency,
-  traffic: row.traffic_gb, mode: ({root:'全量反代', path:'路径入口', port:'独立端口'})[row.ingress] || row.ingress,
+  traffic: row.traffic_gb, mode: ({root:'短地址', port:'独立端口'})[row.ingress] || row.ingress,
   updated: row.updated_at, enabled: Boolean(row.enabled)
 })
 const selectNodes = () => db.prepare('SELECT * FROM nodes ORDER BY id DESC').all().map(nodeShape)
@@ -51,7 +51,7 @@ async function handleApi(req, res, url) {
     if (!name || !target.startsWith('https://')) return send(res, 400, {error:'name and https targetUrl are required'})
     const port = Math.min(65535, Math.max(1, Number(input.publicPort) || 443)), ingress = input.ingress || 'root'
     const result = db.prepare('INSERT INTO nodes(name,target_url,public_port,ingress,status,enabled) VALUES(?,?,?,?,?,?)').run(name,target,port,ingress,'checking',input.enabled === false ? 0 : 1)
-    const node = {id:Number(result.lastInsertRowid),name,targetUrl:target,publicUrl:'',publicPort:port,ingress,status:'checking',latency:0,traffic:0,mode:({root:'全量反代',path:'路径入口',port:'独立端口'})[ingress],updated:'刚刚',enabled:input.enabled !== false}
+    const node = {id:Number(result.lastInsertRowid),name,targetUrl:target,publicUrl:'',publicPort:port,ingress,status:'checking',latency:0,traffic:0,mode:({root:'短地址',port:'独立端口'})[ingress],updated:'刚刚',enabled:input.enabled !== false}
     return send(res, 201, {node})
   }
   const match = path.match(/^\/api\/nodes\/(\d+)(?:\/toggle)?$/)

@@ -129,6 +129,12 @@ article.row:hover {background:#ffffff03}
 .empty>svg {color:var(--muted);width:30px;height:30px}
 .chart,.profile {padding:24px}
 .chart {display:grid;gap:22px}
+.media-usage .line {border-bottom:1px solid var(--line);padding-bottom:12px}
+.media-usage .line span,.mode-hint {overflow-wrap:anywhere}
+.media-usage b {white-space:nowrap}
+.media-usage p,.mode-hint {color:var(--muted);font-size:14px}
+.mode-hint {margin-top:-7px}
+.mode-hint code {font-size:13px;color:var(--ink)}
 .plot {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px}
 .plot>div {display:grid;gap:10px;text-align:center;color:var(--muted);font-size:13px;overflow-wrap:anywhere;grid-template-rows:auto 106px auto;align-items:end}
 .track {height:100%;width:min(54px,80%);background:var(--subtle);margin:auto;display:flex;align-items:end;border-radius:7px}
@@ -138,6 +144,16 @@ article.row:hover {background:#ffffff03}
 .profile {display:flex;flex-direction:column;gap:22px;width:min(680px,100%);overflow-wrap:anywhere}
 .profile h2 {color:var(--gold)}
 .profile>button {align-self:start;margin-top:auto}
+.network .storage {width:100%;grid-column:1/-1;gap:16px}
+.storage p {font-size:14px;line-height:1.7;color:var(--muted)}
+@media(min-width:851px){
+  .network:has(.connected) {grid-template-columns:minmax(0,3fr) minmax(0,2fr)}
+  .network .connected.access,.network .connected~.storage {grid-column:auto}
+  .network:not(:has(.connected)) .storage {display:grid;grid-template-columns:1fr auto;align-items:center}
+  .network:not(:has(.connected)) .storage dl {display:grid;grid-column:1/-1;grid-template-columns:repeat(3,1fr);gap:32px}
+  .network:not(:has(.connected)) .storage button {grid-column:2;grid-row:1}
+  .network:not(:has(.connected)) .storage p {grid-column:1/-1}
+}
 .center {min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:20px}
 .loading {animation:load .22s .26s backwards}
 @keyframes load {from{opacity:0}}

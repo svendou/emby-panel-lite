@@ -54,15 +54,16 @@ asset_name() {
 
 download_binary() {
   require_command curl; require_command mktemp; require_command sha256sum
-  asset="$(asset_name)"; tmp="$(mktemp)"; sum="$(mktemp)"
+  mkdir -p "$INSTALL_DIR"
+  asset="$(asset_name)"; tmp="$(mktemp "$INSTALL_DIR/.relay-desk.XXXXXX")"; sum="$(mktemp)"
   trap 'rm -f "$tmp" "$sum"' EXIT INT TERM
   say "下载 Release 二进制: $asset"
   curl -fL --retry 3 --connect-timeout 15 "$(release_base)/$asset" -o "$tmp" || die "下载二进制失败"
   curl -fL --retry 3 --connect-timeout 15 "$(release_base)/$asset.sha256" -o "$sum" || die "下载校验文件失败"
   expected="$(awk '{print $1}' "$sum")"; actual="$(sha256sum "$tmp" | awk '{print $1}')"
   [ -n "$expected" ] && [ "$expected" = "$actual" ] || die "SHA256 校验失败"
-  chmod 0755 "$tmp"; mkdir -p "$INSTALL_DIR"
-  [ -f "$BINARY" ] && cp -p "$BINARY" "$PREVIOUS" || true
+  chmod 0755 "$tmp"
+  if [ -f "$BINARY" ]; then cp -p "$BINARY" "$PREVIOUS" || die "无法保存旧版本"; fi
   mv "$tmp" "$BINARY" || die "安装二进制失败"
   trap - EXIT INT TERM; rm -f "$sum"
 }
@@ -166,8 +167,11 @@ account_was_initialized() {
 choose_install_access() {
   ACCESS_CHOICE=keep
   INSTALL_PACKAGES=no
-  if [ -f "$DATA_DIR/emby-panel.db" ]; then
-    choose_menu '部署入口' '保留现有入口（仅更新）' '域名托管 · Nginx + HTTPS' '自定义反代 · 已有 HTTPS' '取消'
+  if [ "${1:-}" = domain ]; then
+    choose_menu '配置域名入口' '域名托管 · Nginx + HTTPS' '自定义反代 · 已有 HTTPS' '取消'
+    case "$MENU_RESULT" in 0|1) MENU_RESULT=$((MENU_RESULT+1)) ;; *) return 1 ;; esac
+  elif [ -f "$DATA_DIR/emby-panel.db" ]; then
+    choose_menu '恢复安装' '沿用已有配置' '域名托管 · Nginx + HTTPS' '自定义反代 · 已有 HTTPS' '取消'
   else
     choose_menu '部署入口' 'IP 直连 · 独立端口' '域名托管 · Nginx + HTTPS' '自定义反代 · 已有 HTTPS' '取消'
   fi
@@ -228,8 +232,12 @@ wait_access() {
   fi
 }
 
-install_or_update() {
+install_service() {
   require_root; require_command systemctl;
+  if [ -x "$BINARY" ] && [ -f "$SERVICE_FILE" ]; then
+    say "已安装。请使用「更新」，更换域名请到「入口管理」。"
+    return 0
+  fi
   ACCESS_CHOICE=keep
   if [ "${1:-}" = interactive ]; then choose_install_access || return 0; fi
   selected_ip="$PUBLIC_HOST"
@@ -260,6 +268,34 @@ install_or_update() {
   show_urls
 }
 
+update_service() {
+  require_root; require_command systemctl
+  if [ ! -x "$BINARY" ] || [ ! -f "$SERVICE_FILE" ] || [ ! -s "$ENV_FILE" ] || [ ! -s "$DATA_DIR/emby-panel.db" ]; then
+    say "未找到完整安装，未改动配置。新服务器请先选择「安装」。"
+    return 1
+  fi
+  say "更新程序，沿用现有入口、端口、证书和 SQLite 数据。"
+  # Only pre-domain versions need the new helper units. Keep installed
+  # service overrides and never run the installation wizard during updates.
+  if [ ! -f "$UNIT_DIR/$GATEWAY.socket" ] || [ ! -f "$UNIT_DIR/$GATEWAY@.service" ] ||
+     [ ! -f "$UNIT_DIR/$GATEWAY-renew.service" ] || [ ! -f "$UNIT_DIR/$GATEWAY-renew.timer" ]; then
+    write_gateway_units
+    systemctl daemon-reload
+    systemctl enable --now "$GATEWAY.socket" "$GATEWAY-renew.timer"
+  fi
+  download_binary
+  if systemctl restart "$APP_NAME.service" && sleep 2 && systemctl is-active --quiet "$APP_NAME.service"; then
+    say "更新成功，当前版本 $("$BINARY" --version)"
+    show_urls
+    return 0
+  fi
+  say "新版本启动失败，正在恢复旧版本。"
+  mv -f "$PREVIOUS" "$BINARY" || die "恢复旧程序失败，请检查服务日志"
+  systemctl restart "$APP_NAME.service" || die "旧版本启动失败，请检查服务日志"
+  say "已恢复旧程序，请检查服务日志。"
+  return 1
+}
+
 show_urls() {
   urls="$(DATA_DIR="$DATA_DIR" timeout 4s "$BINARY" --access-status 2>/dev/null || true)"
   if [ -n "$urls" ]; then printf '%s\n' "$urls"; return; fi
@@ -274,7 +310,7 @@ show_urls() {
 
 access_menu() {
   require_root
-  [ -x "$BINARY" ] && [ -f "$UNIT_DIR/$GATEWAY.socket" ] || { say "请先使用服务管理安装或更新"; return 1; }
+  [ -x "$BINARY" ] && [ -f "$UNIT_DIR/$GATEWAY.socket" ] || { say "请先到「服务管理」选择「安装」或「更新」"; return 1; }
   choose_menu '入口管理' '查看当前入口' '配置域名入口' '恢复 IP 直连' '仅保留本机访问（SSH 恢复）' '检查域名证书续期' '返回上一级'
   case "$MENU_RESULT" in
     0) show_urls ;;
@@ -284,7 +320,7 @@ access_menu() {
       systemctl start "$GATEWAY-renew.service" || { journalctl -u "$GATEWAY-renew.service" -n 8 --no-pager; return 1; }
       say "已检查托管证书，仅在需要时续期。复用的外部证书由原有任务续期。" ;;
     1)
-      choose_install_access || return 0
+      choose_install_access domain || return 0
       [ "$ACCESS_CHOICE" != keep ] || return 0
       prepare_access || return 1
       systemctl restart "$APP_NAME.service" || return 1
@@ -316,9 +352,9 @@ show_account_status() {
   require_root
   [ -x "$BINARY" ] || { say "程序尚未安装"; return 1; }
   if command -v timeout >/dev/null 2>&1; then
-    DATA_DIR="$DATA_DIR" timeout 5s "$BINARY" --account-status || { say "当前版本不支持账号状态查询，请先执行服务管理中的安装或更新"; return 1; }
+    DATA_DIR="$DATA_DIR" timeout 5s "$BINARY" --account-status || { say "当前版本不支持账号状态查询，请先执行服务管理中的「更新」"; return 1; }
   else
-    say "请先执行服务管理中的安装或更新，再查看账号状态"
+    say "请先执行服务管理中的「更新」，再查看账号状态"
     return 1
   fi
 }
@@ -399,8 +435,8 @@ uninstall_service() {
 
 usage() { cat <<EOF
 用法: $0 <命令>
-  install             下载校验后的 Release 二进制并安装/更新服务
-  update              下载校验后的 Release 二进制并重启，失败自动回滚
+  install             安装，已安装时不修改现有配置
+  update              直接更新并重启，保留入口和数据，启动失败回滚程序
   start|stop|restart  启停服务
   status              查看服务状态
   access              选择域名托管、已有反代、IP 直连或 SSH 恢复模式
@@ -411,7 +447,7 @@ usage() { cat <<EOF
   uninstall           卸载服务和程序，保留数据
   uninstall --purge   删除服务、程序、配置和数据
 
-首次安装可指定: PUBLIC_HOST=服务器公网IP PANEL_PORT=58442 PROXY_PORT=58443 $0 install
+安装可指定: PUBLIC_HOST=服务器公网IP PANEL_PORT=58442 PROXY_PORT=58443 $0 install
 EOF
 }
 
@@ -466,17 +502,22 @@ choose_menu() {
 
 service_menu() {
   while :; do
-    choose_menu '服务管理' '安装或更新' '启动服务' '停止服务' '重启服务' '查看状态' '查看日志' '返回上一级'
+    choose_menu '服务管理' '安装' '更新' '启动服务' '停止服务' '重启服务' '查看状态' '查看日志' '返回上一级'
     case "$MENU_RESULT" in
-      0) (set -e; install_or_update interactive) ;;
-      1) start_service || say '操作失败' ;;
-      2) stop_service || say '操作失败' ;;
-      3) restart_service || say '操作失败' ;;
-      4) status_service || say '操作失败' ;;
-      5) logs_service || say '操作失败' ;;
-      6|-1) return 0 ;;
+      0|1)
+        set +e
+        (set -e; if [ "$MENU_RESULT" = 0 ]; then install_service interactive; else update_service; fi)
+        result=$?
+        set -e
+        if [ "$result" -ne 0 ]; then say '操作未完成'; fi ;;
+      2) start_service || say '操作失败' ;;
+      3) stop_service || say '操作失败' ;;
+      4) restart_service || say '操作失败' ;;
+      5) status_service || say '操作失败' ;;
+      6) logs_service || say '操作失败' ;;
+      7|-1) return 0 ;;
     esac
-    [ "$MENU_RESULT" != 5 ] && printf '\n按 Enter 返回菜单...'; [ "$MENU_RESULT" != 5 ] && read _
+    if [ "$MENU_RESULT" != 6 ]; then printf '\n按 Enter 返回菜单...'; read -r _; fi
   done
 }
 
@@ -548,8 +589,8 @@ interactive_menu() {
 
 load_config
 case "${1:-menu}" in
-  install) if [ -t 0 ]; then install_or_update interactive; else install_or_update; fi ;;
-  update) install_or_update ;;
+  install) if [ -t 0 ]; then install_service interactive; else install_service; fi ;;
+  update) update_service ;;
   access) access_menu ;;
   start) start_service ;;
   stop) stop_service ;;

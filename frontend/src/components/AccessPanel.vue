@@ -48,7 +48,7 @@ onUnmounted(()=>{closed=true;clearTimeout(timer)})
 </script>
 
 <template>
-  <article class="card profile access" aria-label="访问配置">
+  <article class="card profile access" :class="{connected: active || trial}" aria-label="访问配置">
     <div class="line">
       <h2><Icon name="server"/>访问配置</h2>
       <span class="badge" :class="trial||busy?'checking':'online'"><i class="dot"></i>{{ state.busy?'检查中':trial?'待确认':modes[active?.mode||settings.accessMode||'direct']+' · 当前' }}</span>
@@ -84,7 +84,7 @@ onUnmounted(()=>{closed=true;clearTimeout(timer)})
       <dl>
         <div><dt>面板入口</dt><dd>https://{{panel}}</dd></div>
         <div><dt>影视入口</dt><dd>https://{{media}}</dd></div>
-        <div v-if="state.expires"><dt>最早到期</dt><dd>{{fmt(state.expires)}}</dd></div>
+        <div v-if="state.expires"><dt>证书最早到期</dt><dd>{{fmt(state.expires)}}</dd></div>
         <div v-if="active"><dt>证书续期</dt><dd>{{managed?(state.managedCert?'Certbot · 每天检查两次':'复用证书 · 原任务续期'):'由外部反代负责'}}</dd></div>
         <div v-if="active && managed"><dt>最近检查</dt><dd :class="{offline:state.renewal?.failed}">{{state.renewal?fmt(state.renewal.time)+(state.renewal.failed?' · 失败，1 小时后重试':' · 正常'):'等待首次定时检查'}}</dd></div>
         <div v-if="trial"><dt>确认期限</dt><dd>{{fmt(state.deadline)}}</dd></div>
@@ -101,10 +101,10 @@ onUnmounted(()=>{closed=true;clearTimeout(timer)})
       </div>
     </template>
     <template v-if="active">
-      <p>{{modes[active.mode]}} · 后台仅监听 127.0.0.1，端口 {{settings.panelPort}} 和 {{settings.proxyPort}} 无需公网入站。请保留 SSH 恢复通道。</p>
+      <p>后台仅监听 127.0.0.1，端口 {{settings.panelPort}} 和 {{settings.proxyPort}} 无需对公网开放。请保留 SSH 恢复通道。</p>
       <p v-if="restore" class="warning">恢复后将重新监听原面板、影视和已启用的独立端口。{{managed?'将移除本项目托管的 Nginx 站点。':''}}请确认防火墙和访问协议，尤其是 HTTP 明文风险。原面板地址为 {{state.directPanel}}。</p>
-      <div class="tools">
-        <button class="soft" @click="update()" :disabled="pending">刷新</button>
+      <div class="tools" style="margin-top:auto">
+        <button class="soft" @click="update()" :disabled="pending"><Icon name="refresh" :class="{spin:pending}"/>刷新</button>
         <button v-if="!restore" class="danger" @click="restore=true">恢复直连</button>
         <template v-else><button class="soft" @click="restore=false">取消</button><button class="destructive" :disabled="busy" @click="update('direct')">确认恢复</button></template>
       </div>
