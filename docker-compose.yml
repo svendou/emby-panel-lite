@@ -6,11 +6,11 @@ services:
     environment:
       DATA_DIR: /data
       LISTEN_ADDR: 0.0.0.0:8788
-      PROXY_ADDR: 0.0.0.0:58443
-      PUBLIC_BASE_URL: http://117.72.32.123:58443
+      PROXY_ADDR: 0.0.0.0:58442
+      PUBLIC_BASE_URL: http://117.72.32.123:58442
     ports:
       - "127.0.0.1:8788:8788"
-      - "58443:58443"
+      - "58442:58442"
     volumes:
       - ./data:/data
     healthcheck:
@@ -19,3 +19,4 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
