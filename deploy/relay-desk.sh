@@ -421,7 +421,7 @@ backup_data() {
   mkdir -p "$INSTALL_DIR/backups"
   stamp="$(date +%Y%m%d-%H%M%S)"
   out="$INSTALL_DIR/backups/relay-desk-$stamp.tar.gz"
-  (umask 077; tar --exclude='data/node-credentials.key' --exclude='data/managed-tls' --exclude='data/access-request' --exclude='data/access-result' -czf "$out" -C "$INSTALL_DIR" data) || return 1
+  (umask 077; tar --exclude='data/node-credentials.key' --exclude='data/managed-tls' --exclude='data/access-request' --exclude='data/access-result' --exclude='data/diagnostics.sock' -czf "$out" -C "$INSTALL_DIR" data) || return 1
   say "备份已创建: $out"
   if [ -f "$DATA_DIR/managed-tls/active.pem" ]; then say "备份不含 HTTPS 私钥，跨机恢复需重新申请 IP 证书"; fi
   if [ -f "$DATA_DIR/node-credentials.key" ]; then

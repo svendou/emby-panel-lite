@@ -4,10 +4,11 @@ import NodeDialog from './components/NodeDialog.vue'
 import CertificatePanel from './components/CertificatePanel.vue'
 import AccessPanel from './components/AccessPanel.vue'
 import SecurityPanel from './components/SecurityPanel.vue'
+import PlaybackDiagnostics from './components/PlaybackDiagnostics.vue'
 import Icon from './components/Icon.vue'
 
-const nav = {overview:'总览',nodes:'节点',traffic:'流量',account:'账号管理',settings:'设置'}
-const headings = {overview:'服务总览',nodes:'线路节点',traffic:'流量统计',account:'账号管理',settings:'运行设置'}
+const nav = {overview:'总览',nodes:'节点',traffic:'流量',diagnostics:'诊断',account:'账号管理',settings:'设置'}
+const headings = {overview:'服务总览',nodes:'线路节点',traffic:'流量统计',diagnostics:'播放诊断',account:'账号管理',settings:'运行设置'}
 const view = ref('overview')
 const auth = ref(null)
 const login = ref({username:'',password:''})
@@ -276,6 +277,7 @@ onUnmounted(()=>{
       </div>
       <div v-if="error" role="alert" class="line">{{error}}<button class="soft" @click="refresh(false,true)">重新加载</button></div>
       <template v-if="last">
+        <PlaybackDiagnostics v-if="view==='diagnostics'" :api="api" :nodes="nodes" />
         <div v-if="view==='overview' && settings.certificateWarning" class="line" role="alert">
           <span>{{settings.certificateWarning}}</span>
           <button class="soft" @click="view='settings'">检查证书</button>

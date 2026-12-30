@@ -34,6 +34,7 @@ var webFS embed.FS
 var version = "dev"
 
 type Server struct {
+	diagnostics playbackDiagnostics
 	media       mediaRelay
 	guard       loginGuard
 	access      accessManager
@@ -107,6 +108,12 @@ func main() {
 	if dataDir == "" {
 		dataDir = "../data"
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--diagnostics" {
+		if err := diagnosticsCommand(dataDir, os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if err := os.MkdirAll(dataDir, 0750); err != nil {
 		log.Fatal(err)
 	}
@@ -171,6 +178,7 @@ func main() {
 	panelMux.HandleFunc("/api/nodes/refresh", s.refreshNodes)
 	panelMux.HandleFunc("/api/nodes/", s.nodeAction)
 	panelMux.HandleFunc("/api/traffic", s.traffic)
+	panelMux.HandleFunc("/api/diagnostics", s.diagnostics.api)
 	panelMux.HandleFunc("/api/settings", s.settings)
 	panelMux.HandleFunc("/api/certificate", s.certificateAPI)
 	panelMux.HandleFunc("/api/access", s.accessAPI)
@@ -196,6 +204,9 @@ func main() {
 	s.access.panel = &endpoint{addr: addr, handler: s.withSessionAuth(withCORS(panelMux)), panel: true}
 	if err := s.bindPair(s.localOnly()); err != nil {
 		log.Fatal(err)
+	}
+	if err := s.diagnostics.listenLocal(dataDir); err != nil {
+		log.Printf("本机播放诊断命令不可用: %v", err)
 	}
 	s.startBootstrap()
 	go s.certificateLoop(context.Background())
@@ -727,6 +738,7 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, _ = s.db.Exec(`DELETE FROM traffic_events WHERE node_id=?`, id)
+		s.diagnostics.forget(id)
 		s.reconcilePortProxies()
 		jsonOut(w, map[string]bool{"deleted": true})
 	default:
@@ -1004,6 +1016,7 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 		http.Error(w, "invalid or expired media link", http.StatusForbidden)
 		return
 	}
+	observed := s.diagnostics.observe(id, full, rest, play, r)
 	requestPath := "/"
 	if rest != "" {
 		requestPath += rest
@@ -1070,6 +1083,11 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 			}
 		}
 		if location := resp.Header.Get("Location"); location != "" {
+			if observed != nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+				if u, err := upstream.Parse(location); err == nil && !play.same(u) && (u.Scheme == "https" || u.Scheme == "http") {
+					s.diagnostics.redirect(observed)
+				}
+			}
 			if parsed, err := url.Parse(location); err == nil && parsed.Host == upstream.Host {
 				parsed.Scheme = scheme
 				parsed.Host = clientHost

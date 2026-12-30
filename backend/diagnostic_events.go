@@ -1,0 +1,208 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"math"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const maxReportSize = 32 << 10
+
+// Copy only a bounded prefix as the reverse proxy reads the report. Never
+// pre-read a client body or modify its bytes, length, headers or close path.
+type reportReader struct {
+	io.ReadCloser
+	remaining int64
+	body      []byte
+	finish    func([]byte)
+}
+
+func (r *reportReader) Read(b []byte) (int, error) {
+	n, err := r.ReadCloser.Read(b)
+	if r.finish != nil {
+		r.remaining -= int64(n)
+		if len(r.body)+n > maxReportSize || err != nil && err != io.EOF {
+			r.finish(nil)
+			r.finish = nil
+		} else {
+			r.body = append(r.body, b[:n]...)
+			if err == io.EOF || r.remaining == 0 {
+				r.finish(r.body)
+				r.finish = nil
+			}
+		}
+		if r.finish == nil {
+			r.body = nil
+		}
+	}
+	return n, err
+}
+
+var clientAttr = regexp.MustCompile(`(?i)(?:^|[ ,])(?:client|deviceid)\s*=\s*(?:"([^"]*)"|([^, ]+))`)
+
+func observationClient(r *http.Request, device string) (string, string) {
+	name := r.Header.Get("X-Emby-Client")
+	if device == "" {
+		device = r.Header.Get("X-Emby-Device-Id")
+	}
+	for _, key := range []string{"X-Emby-Authorization", "X-MediaBrowser-Authorization", "Authorization"} {
+		for _, match := range clientAttr.FindAllStringSubmatch(r.Header.Get(key), 4) {
+			field, _, _ := strings.Cut(match[0], "=")
+			value := match[1] + match[2]
+			if strings.EqualFold(strings.Trim(field, ", "), "deviceid") {
+				if device == "" {
+					device = value
+				}
+			} else if name == "" {
+				name = value
+			}
+		}
+	}
+	// Never persist or return arbitrary header text.
+	lower := strings.ToLower(name + " " + r.UserAgent())
+	for _, pair := range [][2]string{{"filmly", "网易爆米花"}, {"爆米花", "网易爆米花"}, {"infuse", "Infuse"}, {"emby", "Emby"}, {"jellyfin", "Jellyfin"}, {"vidhub", "VidHub"}, {"vlc", "VLC"}, {"kodi", "Kodi"}} {
+		if strings.Contains(lower, pair[0]) {
+			return pair[1], device
+		}
+	}
+	return "", device
+}
+
+func byteSpan(raw, resource string) (bool, uint64) {
+	unit, span, ok := strings.Cut(strings.TrimSpace(raw), "=")
+	if !ok || !strings.EqualFold(unit, "bytes") {
+		return false, 0
+	}
+	a, b, ok := strings.Cut(span, "-")
+	start, err := strconv.ParseUint(a, 10, 63)
+	if !ok || err != nil {
+		return true, 0
+	}
+	if b != "" {
+		end, err := strconv.ParseUint(b, 10, 63)
+		if err != nil || end < start || end-start < 1023 {
+			return true, 0
+		}
+	}
+	return true, fingerprint(resource + "\x00" + span)
+}
+
+func (d *playbackDiagnostics) observe(node int64, full bool, rest string, p *playback, r *http.Request) *observedSession {
+	generation := d.active.Load()
+	if generation == 0 {
+		return nil
+	}
+	route := strings.TrimPrefix(strings.ToLower(strings.Trim(rest, "/")), "emby/")
+	kind := ""
+	switch route {
+	case "sessions/playing":
+		kind = "start"
+	case "sessions/playing/progress":
+		kind = "progress"
+	case "sessions/playing/stopped":
+		kind = "stop"
+	default:
+		if !p.stream || r.Method != "GET" || strings.Contains(route, "/subtitles/") {
+			return nil
+		}
+		kind = "stream"
+	}
+	if kind != "stream" && r.Method != "POST" {
+		return nil
+	}
+	e := observation{generation: generation, node: node, full: full, kind: kind}
+	// Copy only recognized fields. Credentials and source URLs are never keys.
+	fields := map[string]string{}
+	for k, v := range r.URL.Query() {
+		if len(v) > 0 {
+			reportField(fields, k, v[0])
+		}
+	}
+	if p.target != nil {
+		for k, v := range p.target.Query() {
+			if len(v) > 0 {
+				reportField(fields, k, v[0])
+			}
+		}
+	}
+	e.client, fields["deviceid"] = observationClient(r, fields["deviceid"])
+	if kind == "stream" {
+		prefix, tail, _ := strings.Cut(route, "/")
+		if prefix == "videos" || prefix == "items" || prefix == "audio" {
+			fields["itemid"], _, _ = strings.Cut(tail, "/")
+		}
+		resource := rest
+		if p.target != nil {
+			resource = p.target.Host + p.target.EscapedPath()
+		}
+		e.hasRange, e.span = byteSpan(r.Header.Get("Range"), resource)
+		e.identify(fields)
+		return d.record(e, time.Now())
+	}
+	finish := func(raw []byte) {
+		var values map[string]json.RawMessage
+		if len(raw) > 0 && json.Unmarshal(raw, &values) == nil {
+			for k, v := range values {
+				if len(v) > 512 || string(v) == "null" {
+					continue
+				}
+				val := string(v)
+				if len(v) > 0 && v[0] == '"' {
+					if json.Unmarshal(v, &val) != nil {
+						continue
+					}
+				}
+				reportField(fields, k, val)
+			}
+		}
+		e.identify(fields)
+		e.readProgress(fields)
+		d.record(e, time.Now())
+	}
+	if r.Body == nil || r.Body == http.NoBody || r.ContentLength > maxReportSize || r.Header.Get("Content-Encoding") != "" && r.Header.Get("Content-Encoding") != "identity" {
+		finish(nil)
+	} else {
+		r.Body = &reportReader{ReadCloser: r.Body, remaining: r.ContentLength, finish: finish}
+	}
+	return nil
+}
+
+func reportField(fields map[string]string, key, value string) {
+	key = strings.ToLower(key)
+	switch key {
+	case "playsessionid", "deviceid", "itemid", "mediasourceid", "positionticks", "ispaused", "playbackrate", "eventname":
+		if len(value) <= 512 {
+			fields[key] = value
+		}
+	}
+}
+func (e *observation) identify(fields map[string]string) {
+	e.session = fingerprint(fields["playsessionid"])
+	e.device = fingerprint(fields["deviceid"])
+	e.item = fingerprint(strings.ToLower(fields["itemid"]))
+	e.source = fingerprint(fields["mediasourceid"])
+}
+func (e *observation) readProgress(fields map[string]string) {
+	event := strings.ToLower(fields["eventname"])
+	e.paused = strings.EqualFold(fields["ispaused"], "true") || fields["ispaused"] == "1" || event == "pause"
+	e.skip = event != "" && event != "timeupdate"
+	e.seek = strings.Contains(event, "seek")
+	ticks, err := strconv.ParseInt(fields["positionticks"], 10, 64)
+	if err != nil || ticks < 0 {
+		return
+	}
+	e.position = float64(ticks) / 1e7
+	e.rate = 1
+	if rate := fields["playbackrate"]; rate != "" {
+		e.rate, err = strconv.ParseFloat(rate, 64)
+		if err != nil || math.IsNaN(e.rate) || e.rate < .1 || e.rate > 8 {
+			return
+		}
+	}
+	e.valid = true
+}
