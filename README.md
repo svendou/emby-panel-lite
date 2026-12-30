@@ -54,14 +54,7 @@ http://117.72.32.123:58443/proxy/5
 
 云服务商安全组需要放行 TCP `58442` 和 `58443`。当前代理端口是 HTTP。需要 HTTPS 时，在前面加一个已经配置证书的 Nginx 或 Caddy，并将代理流量转发到 `127.0.0.1:58443`。
 
-```bash
-sudo install -d -m 0755 /opt/emby-panel-lite
-sudo cp -r backend package.json /opt/emby-panel-lite/
-cd /opt/emby-panel-lite
-sudo DATA_DIR=/opt/emby-panel-lite/data PORT=8788 node backend/server.mjs
-```
-
-生产服务文件见 `deploy/relay-desk.service`。前端已经构建并嵌入 Go 二进制，部署时不需要运行 Vite 或 Node.js。
+生产服务文件见 `deploy/relay-desk.service`。前端已经构建并嵌入 Go 二进制，部署时不需要运行 Vite 或 Node.js。生产环境使用二进制和 systemd。
 
 ## 数据库
 
@@ -74,88 +67,6 @@ data/emby-panel.db-shm
 ```
 
 如果服务已经停止，只需要备份 `emby-panel.db`。
-## Docker 部署
-
-项目提供了 Docker 镜像和 Compose 配置。源码推送到 `main` 后，GitHub Actions 会自动构建并发布：
-
-```text
-ghcr.io/svendou/emby-panel-lite:latest
-```
-
-服务器不需要反复拉取整个 Git 项目，只拉取镜像中发生变化的层：
-
-```bash
-cd /opt/emby-panel-lite-docker
-mkdir -p data
-curl -fsSL https://raw.githubusercontent.com/svendou/emby-panel-lite/main/docker-compose.yml -o docker-compose.yml
-docker compose pull
-docker compose up -d
-```
-
-更新时执行：
-
-```bash
-docker compose pull
-docker compose up -d --remove-orphans
-```
-
-SQLite 数据保存在 `./data`，容器更新不会丢失。面板映射到 `58442`，公共代理映射到 `58443`。云安全组需要放行 TCP `58442` 和 `58443`。
-
-如果 GHCR 镜像是私有的，服务器首次拉取前登录一次：
-
-```bash
-echo "$GITHUB_TOKEN" | docker login ghcr.io -u svendou --password-stdin
-```
-
-之后更新只需要执行 `docker compose pull && docker compose up -d`。Docker 会复用没有变化的层。
-
-### 可直接使用的 docker-compose.yml 模板
-
-把下面内容保存为 `docker-compose.yml`。首次创建数据目录时，需要让容器用户 `100:101` 拥有写权限：
-
-```yaml
-services:
-  relay-desk:
-    image: ghcr.io/svendou/emby-panel-lite:latest
-    container_name: relay-desk
-    restart: unless-stopped
-    environment:
-      DATA_DIR: /data
-      LISTEN_ADDR: 0.0.0.0:58442
-      PROXY_ADDR: 0.0.0.0:58443
-      PUBLIC_BASE_URL: http://你的服务器IP:58443
-    ports:
-      - "58442:58442"
-      - "58443:58443"
-    volumes:
-      - ./data:/data
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:58442/api/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-```
-
-启动命令：
-
-```bash
-mkdir -p data
-sudo chown -R 100:101 data
-docker compose pull
-docker compose up -d
-docker compose ps
-```
-
-以后更新只需要：
-
-```bash
-docker compose pull
-docker compose up -d --remove-orphans
-```
-
-如果需要从源码本地构建，把 `image:` 换成 `build: .`，然后执行 `docker compose up -d --build`。
-
 ## 二进制管理脚本
 
 Release 会提供 `relay-desk-linux-amd64`、`relay-desk-linux-arm64`、SHA256 文件和管理脚本。脚本不会拉取完整源码：
