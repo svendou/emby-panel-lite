@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 set -eu
 
 REPO="${REPO:-svendou/emby-panel-lite}"
@@ -124,7 +124,7 @@ logs_service() { journalctl -u "$APP_NAME.service" -n "${LINES:-100}" -f; }
 show_account_status() {
   require_root
   [ -x "$BINARY" ] || { say "程序尚未安装"; return 1; }
-  "$BINARY" --account-status
+  DATA_DIR="$DATA_DIR" "$BINARY" --account-status
 }
 reset_account() {
   require_root; require_command systemctl
