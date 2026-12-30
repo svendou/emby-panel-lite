@@ -103,13 +103,13 @@ func main() {
 		log.Fatal(err)
 	}
 
-	user, initialPassword, created, err := ensurePanelAccount(db)
+	user, _, created, err := ensurePanelAccount(db)
 	if err != nil {
 		log.Fatal(err)
 	}
 	s := &Server{db: db, client: &http.Client{Timeout: 10 * time.Second}, portServers: map[int]*http.Server{}, sessions: map[string]time.Time{}}
 	if created {
-		log.Printf("panel account initialized: %s / %s", user, initialPassword)
+		log.Printf("panel account initialized: %s", user)
 	}
 	go s.healthLoop(context.Background())
 
