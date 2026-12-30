@@ -1,0 +1,221 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestEarlyStallRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		elapsed, position float64
+		score             int
+		retry             bool
+	}{
+		{"slow-load", 56.6177, 1, 44, true}, {"reopen", 15.4273, 2, 49, true}, {"frozen", 16, 0, 14, true},
+		{"brief", 14, 1, 53, false}, {"normal", 15, 15, 100, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, rt := routingTest(t)
+			t0 := time.Now()
+			m := mediaContext{identity{Node: 1, Device: "d", Item: "movie", Session: "one"}, "low"}
+			rt.report(m.identity, observation{kind: "start", valid: true, rate: 1}, t0)
+			if !strings.Contains(request(t, rt.api, "GET", "/api/routing", "", 200), `"Status":"pending"`) {
+				t.Fatal("missing pending session")
+			}
+			a, _ := rt.pick(m, "cdn", t0.Add(time.Second))
+			at := t0.Add(time.Duration(tc.elapsed * 1e9))
+			rt.report(m.identity, observation{kind: "progress", valid: true, position: tc.position, rate: 1}, at)
+			v := a.current()
+			if !v.Provisional || v.Score != tc.score || v.Confidence != "low" || a.wantsRetry(v) != tc.retry {
+				t.Fatal(v)
+			}
+			if a2, vps := rt.pick(m, "cdn", at); a2 != a || vps {
+				t.Fatal("changed an existing stream")
+			}
+			rt.report(m.identity, observation{kind: "progress", paused: true, valid: true}, at.Add(time.Second))
+			rt.report(m.identity, observation{kind: "stop"}, at.Add(2*time.Second))
+			var raw string
+			mustOK(t, s.db.QueryRow("SELECT summary FROM playback_attempts").Scan(&raw))
+			var saved summary
+			mustOK(t, json.Unmarshal([]byte(raw), &saved))
+			if saved.Score != tc.score || saved.Status == "short_play_ignored" {
+				t.Fatal(raw)
+			}
+			if st := rt.load(a.key); st.Total != 0 || st.Failures != 0 || st.Risk || len(st.Preferences) > 0 {
+				t.Fatal("polluted history", st)
+			}
+			m.Session = "two"
+			second, vps := rt.pick(m, "cdn", at.Add(5*time.Second))
+			if vps != tc.retry || vps && second.Reason != "retry" {
+				t.Fatal(second)
+			}
+			rt.report(m.identity, observation{kind: "stop"}, at.Add(6*time.Second))
+			m.Session = "three"
+			if _, vps = rt.pick(m, "cdn", at.Add(7*time.Second)); vps {
+				t.Fatal("retry consumed twice")
+			}
+		})
+	}
+}
+
+func TestEarlyStallIsolation(t *testing.T) {
+	for _, change := range []string{"band", "item", "device", "source", "expired", "missing-stop", "recovered", "pause", "seek", "rate", "missing", "gap"} {
+		t.Run(change, func(t *testing.T) {
+			_, rt := routingTest(t)
+			now := time.Now()
+			m := mediaContext{identity{Node: 1, Device: "d", Item: "movie", Session: "a"}, "high"}
+			rt.pick(m, "cdn", now)
+			rt.report(m.identity, observation{kind: "start", valid: true, rate: 1}, now)
+			event := observation{kind: "progress", valid: true, rate: 1, position: 1}
+			at := now.Add(16 * time.Second)
+			switch change {
+			case "pause":
+				event.paused = true
+			case "seek":
+				event.seek = true
+			case "rate":
+				event.rate = 2
+			case "missing":
+				event.valid = false
+			case "gap":
+				at = now.Add(100 * time.Second)
+			}
+			rt.report(m.identity, event, at)
+			if change == "recovered" {
+				at = at.Add(10 * time.Second)
+				event.position = 11
+				rt.report(m.identity, event, at)
+			}
+			if change != "missing-stop" {
+				rt.report(m.identity, observation{kind: "stop"}, at)
+			}
+			m.Session = "b"
+			source := "cdn"
+			switch change {
+			case "band":
+				m.Band = "low"
+			case "item":
+				m.Item = "other"
+			case "device":
+				m.Device = "other"
+			case "source":
+				source = "other"
+			case "expired":
+				at = at.Add(retryWindow)
+			}
+			_, relay := rt.pick(m, source, at.Add(2*time.Second))
+			if relay != (change == "missing-stop") {
+				t.Fatal(change, relay)
+			}
+		})
+	}
+}
+
+func TestPlaybackHistoryPages(t *testing.T) {
+	s, rt := routingTest(t)
+	insert := func(n int, offset int) {
+		t.Helper()
+		for i := range n {
+			_, err := s.db.Exec(`INSERT INTO playback_attempts(node,device,at,summary) VALUES(1,'d',unixepoch()+?,?)`, offset, fmt.Sprintf(`{"Node":1,"At":%d,"Score":-1,"Status":"short_play_ignored","Samples":1,"Startup":56.6,"Ratio":0.02}`, i+1))
+			mustOK(t, err)
+			_, err = s.db.Exec(`INSERT INTO playback_usage(node,at,last,mode,route,client,state) VALUES(1,unixepoch()+?,unixepoch(),'direct','direct','Emby','stopped')`, offset)
+			mustOK(t, err)
+		}
+	}
+	insert(1, -86401)
+	insert(41, 0)
+	for _, path := range []string{"/api/routing", "/api/usage"} {
+		handler := rt.api
+		if path == "/api/usage" {
+			handler = rt.usageAPI
+		}
+		request(t, handler, "GET", path+"?before=-1", "", 400)
+		before := int64(0)
+		for page, want := range []int{20, 20, 1} {
+			body := request(t, handler, "GET", fmt.Sprintf("%s?node=1&before=%d", path, before), "", 200)
+			var data struct {
+				NextBefore int64
+				Items      []usageRow
+				Recent     []summary
+			}
+			mustOK(t, json.Unmarshal([]byte(body), &data))
+			if len(data.Items)+len(data.Recent) != want || (page == 2) != (data.NextBefore == 0) {
+				t.Fatal(page, body)
+			}
+			for i, v := range data.Recent {
+				if v.At != int64(41-20*page-i) || !v.Provisional || v.Score != 44 {
+					t.Fatal(v)
+				}
+			}
+			for i, v := range data.Items {
+				if v.ID != int64(42-20*page-i) {
+					t.Fatal(v)
+				}
+			}
+			if page == 0 {
+				if path == "/api/routing" {
+					_, err := s.db.Exec(`INSERT INTO playback_attempts(node,device,at,summary) VALUES(1,'d',unixepoch(),'{"Node":1}')`)
+					mustOK(t, err)
+				} else {
+					_, err := s.db.Exec(`INSERT INTO playback_usage(node,at,last,mode,route,client,state) VALUES(1,unixepoch(),unixepoch(),'smart','direct','','playing')`)
+					mustOK(t, err)
+				}
+			}
+			before = data.NextBefore
+		}
+	}
+	mustOK(t, rt.clean(context.Background()))
+	for _, table := range []string{"playback_attempts", "playback_usage"} {
+		var count int
+		mustOK(t, s.db.QueryRow("SELECT count(*) FROM "+table).Scan(&count))
+		if count != 42 {
+			t.Fatal(table, count)
+		}
+	}
+	if n := nextClean(time.Date(2026, 12, 31, 23, 59, 55, 0, viewZone)); n.Hour() != 0 || n.Day() != 1 {
+		t.Fatal(n)
+	}
+}
+
+func TestUsageModes(t *testing.T) {
+	for _, mode := range []strategy{smart, forceRelay, forceDirect} {
+		t.Run(string(mode), func(t *testing.T) {
+			s := mediaPanel(t, func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "Sessions") {
+					w.WriteHeader(204)
+					return
+				}
+				http.Redirect(w, r, "https://cdn.example.org/v?token=secret", 302)
+			}, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(206); fmt.Fprint(w, "media") })
+			enableSmartRouting(t, s)
+			_, err := s.db.Exec("UPDATE node_entries SET policy=?,full_proxy=?", mode.learningMode(), mode == forceRelay)
+			mustOK(t, err)
+			base := "https://nabcdef1.example.test/"
+			status := 302
+			if mode == forceRelay {
+				status = 206
+			}
+			for range 4 {
+				getMedia(t, s, base+"Videos/8/stream?DeviceId=private&PlaySessionId=secret", "bytes=0-4095", status)
+			}
+			for _, suffix := range []string{"", "/Progress", "/Stopped"} {
+				request(t, s.fixtureMedia, "POST", base+"Sessions/Playing"+suffix, `{"DeviceId":"private","PlaySessionId":"secret","ItemId":"8"}`, 204)
+			}
+			body := request(t, s.smart.usageAPI, "GET", "/api/usage", "", 200)
+			var data struct{ Items []usageRow }
+			mustOK(t, json.Unmarshal([]byte(body), &data))
+			if len(data.Items) != 1 || data.Items[0].Mode != mode || data.Items[0].State != "stopped" || (data.Items[0].Route == "vps") != (mode == forceRelay) || strings.Contains(body, "private") || strings.Contains(body, "secret") {
+				t.Fatal(body)
+			}
+			if mode != smart && len(s.smart.active) != 0 {
+				t.Fatal("non-smart learning")
+			}
+		})
+	}
+}

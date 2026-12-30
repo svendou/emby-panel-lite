@@ -58,7 +58,7 @@ func TestRangeRenewalAndSparseSamples(t *testing.T) {
 func fillBusyHistory(t *testing.T, s *Server, node int64) {
 	t.Helper()
 	_, err := s.db.Exec(`WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM c WHERE x<42)
- INSERT INTO playback_attempts(node,device,at,summary) SELECT ?,'busy',1,? FROM c`, node, fmt.Sprintf(`{"Node":%d}`, node))
+ INSERT INTO playback_attempts(node,device,at,summary) SELECT ?,'busy',unixepoch(),? FROM c`, node, fmt.Sprintf(`{"Node":%d}`, node))
 	mustOK(t, err)
 }
 
@@ -72,7 +72,7 @@ func TestRoutingIsolation(t *testing.T) {
 	if node.Strategy != smart {
 		t.Fatal(node)
 	}
-	_, err = s.db.Exec(`UPDATE nodes SET enabled=1 WHERE id=2; INSERT INTO playback_attempts(node,device,at,summary) VALUES(2,'quiet',1,'{"Node":2}');`)
+	_, err = s.db.Exec(`UPDATE nodes SET enabled=1 WHERE id=2; INSERT INTO playback_attempts(node,device,at,summary) VALUES(2,'quiet',unixepoch(),'{"Node":2}');`)
 	mustOK(t, err)
 	fillBusyHistory(t, s, 1)
 	query := func() string { return request(t, rt.api, "GET", "/api/routing?node=2", "", 200) }
@@ -100,7 +100,7 @@ func TestSmartNodeScope(t *testing.T) {
 	run := func(sql string) { t.Helper(); _, err := s.db.Exec(sql); mustOK(t, err) }
 	run(`INSERT INTO nodes(name,target_url,enabled) VALUES ('direct','https://direct.test',1),('relay','https://relay.test',1),('paused','https://paused.test',0);
  INSERT INTO node_entries(node_id,short_id,policy,full_proxy) VALUES(2,'direct01','',0),(3,'relay001','',1),(4,'paused01','smart',0);
- INSERT INTO playback_attempts(node,device,at,summary) VALUES(1,'one',1,'{"Node":1}');`)
+ INSERT INTO playback_attempts(node,device,at,summary) VALUES(1,'one',unixepoch(),'{"Node":1}');`)
 	fillBusyHistory(t, s, 2)
 	for id := int64(1); id <= 4; id++ {
 		rt.pick(mediaContext{identity{Node: id, Device: "test", Item: "item"}, "low"}, "cdn", time.Now())
@@ -147,7 +147,7 @@ func TestSmartNodeScope(t *testing.T) {
 	rt.finish(rt.active[0], time.Now())
 	run("UPDATE node_entries SET policy='smart' WHERE node_id=1")
 	check("", counts{nodes: 1, recent: 1})
-	run(`INSERT INTO playback_attempts(node,device,at,summary) VALUES(1,'other',2,'{"Node":1,"Device":"other"}')`)
+	run(`INSERT INTO playback_attempts(node,device,at,summary) VALUES(1,'other',unixepoch(),'{"Node":1,"Device":"other"}')`)
 	post(`{"node":1,"device":"one"}`, 200)
 	check("", counts{nodes: 1, recent: 1})
 	if !strings.Contains(request(t, rt.api, "GET", "/api/routing", "", 200), `"Device":"other"`) {
@@ -206,6 +206,9 @@ func TestDelayedSmartCallbacksAfterPause(t *testing.T) {
 			request(t, s.fixtureMedia, tc.method, link, tc.body, tc.status)
 			if len(s.smart.active) != 0 || len(s.smart.metadata) != 0 {
 				t.Fatal("stale callback recreated learning state")
+			}
+			if len(s.smart.usage.sessions) != 0 {
+				t.Fatal("stale callback recorded usage")
 			}
 		})
 	}

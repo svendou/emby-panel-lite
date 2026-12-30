@@ -118,9 +118,9 @@ func requestFields(r *http.Request, p *playback) (string, map[string]string) {
 	}
 	return client, fields
 }
-func (d *playbackDiagnostics) observe(node int64, full bool, rest string, p *playback, r *http.Request, learner *router) *observedSession {
+func (d *playbackDiagnostics) observe(node int64, full bool, rest string, p *playback, r *http.Request, rt *router) *observedSession {
 	generation := d.active.Load()
-	if generation == 0 && (learner == nil || p.active()) {
+	if generation == 0 && rt == nil {
 		return nil
 	}
 	route := mediaPath(rest)
@@ -145,6 +145,16 @@ func (d *playbackDiagnostics) observe(node int64, full bool, rest string, p *pla
 	client, fields := requestFields(r, p)
 	e.client = client
 	if kind == "stream" {
+		if rt != nil && !p.probeOnly {
+			id := rt.identify(node, fields, p.epoch)
+			if p.routing != nil {
+				id = p.routing.identity
+			}
+			p.recordStream = func(route string) { rt.recordUsage(id, p.mode, e, route, time.Now()) }
+		}
+		if generation == 0 {
+			return nil
+		}
 		resource := rest
 		if p.target != nil {
 			resource = p.target.Host + p.target.EscapedPath()
@@ -153,7 +163,7 @@ func (d *playbackDiagnostics) observe(node int64, full bool, rest string, p *pla
 		e.identify(fields)
 		return d.record(e, time.Now())
 	}
-	if learner != nil {
+	if rt != nil {
 		p.acceptedReport = make(chan func(), 1)
 	}
 	finish := func(raw []byte) {
@@ -161,10 +171,15 @@ func (d *playbackDiagnostics) observe(node int64, full bool, rest string, p *pla
 		e.identify(fields)
 		e.readProgress(fields)
 		now := time.Now()
-		if learner != nil {
+		if rt != nil {
 			// Do not teach the router from a report rejected by the upstream.
-			id := learner.identify(node, fields, p.epoch)
-			p.acceptedReport <- func() { learner.report(id, e, now) }
+			id := rt.identify(node, fields, p.epoch)
+			p.acceptedReport <- func() {
+				if p.mode == smart {
+					rt.report(id, e, now)
+				}
+				rt.recordUsage(id, p.mode, e, "", now)
+			}
 		}
 		d.record(e, now)
 	}

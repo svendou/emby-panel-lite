@@ -35,9 +35,12 @@ type interval struct{ advance, expected float64 }
 type quality struct {
 	first, base, started, seekAt                              time.Time
 	position, rate, startup, seek, advance, expected, seconds float64
-	window                                                    [5]interval
-	samples, slow, recovered                                  int
-	stalled, hadDegradation, positive, failed                 bool
+	// Require consecutive, valid, very slow intervals for an early retry.
+	severeSeconds                             float64
+	earlyStall                                bool
+	window                                    [5]interval
+	samples, slow, recovered                  int
+	stalled, hadDegradation, positive, failed bool
 }
 
 func (q *quality) update(e observation, t time.Time) {
@@ -54,6 +57,7 @@ func (q *quality) update(e observation, t time.Time) {
 		return
 	}
 	if e.paused || !e.valid || e.skip && !e.seek {
+		q.severeSeconds = 0
 		q.base = time.Time{}
 		q.seekAt = time.Time{}
 		q.slow = 0
@@ -77,12 +81,15 @@ func (q *quality) update(e observation, t time.Time) {
 	}
 	q.position, q.rate, q.base = e.position, e.rate, t
 	if e.seek || !gap && (delta < -2 || delta > expected+math.Max(3, expected*.35)) {
+		q.severeSeconds = 0
+		q.earlyStall = false
 		q.seekAt = t
 		q.first = time.Time{}
 		q.slow = 0
 		return
 	}
 	if gap || delta < 0 {
+		q.severeSeconds = 0
 		q.slow = 0
 		return
 	}
@@ -98,6 +105,15 @@ func (q *quality) update(e observation, t time.Time) {
 		if !q.first.IsZero() {
 			q.startup = t.Sub(q.first).Seconds()
 		}
+	}
+	if delta <= expected*.25 {
+		q.severeSeconds += dt
+		if q.severeSeconds >= 15 {
+			q.earlyStall = true
+		}
+	} else {
+		q.severeSeconds = 0
+		q.earlyStall = false
 	}
 	q.window[q.samples%len(q.window)] = interval{delta, expected}
 	q.advance += delta
@@ -136,6 +152,7 @@ func (q quality) smooth() float64 {
 }
 
 type estimate struct {
+	Provisional                   bool `json:",omitempty"`
 	Status, Confidence            string
 	Score, Samples                int
 	Ratio, Startup, Seek, Seconds float64
@@ -160,24 +177,21 @@ func (q quality) assess(rules bandRules) estimate {
 		out.Confidence = "high"
 		return out
 	}
+	if q.samples == 0 {
+		return out
+	}
+	out.Score = out.playbackScore()
 	if !q.positive || q.samples < rules.intervals || q.seconds < rules.seconds {
+		out.Provisional = true
+		if q.earlyStall {
+			out.Status = "suspected_stall"
+		}
 		return out
 	}
 	out.Confidence = "medium"
 	if q.samples >= rules.intervals*2 {
 		out.Confidence = "high"
 	}
-	total := 40 + .3*grade(out.Ratio, .98, 100, .95, 90, .9, 75, .8, 50, .6, 25)
-	weight := .7
-	if q.startup > 0 {
-		total += .2 * grade(-q.startup, -3, 100, -5, 90, -10, 70, -15, 40, -30, 20)
-		weight += .2
-	}
-	if q.seek > 0 {
-		total += .1 * grade(-q.seek, -3, 100, -5, 90, -10, 70, -20, 40, -math.MaxFloat64, 10)
-		weight += .1
-	}
-	out.Score = int(math.Round(total / weight))
 	out.Status = "healthy"
 	if out.Score < rules.threshold || q.seek > 10 || q.startup > 10 || out.Ratio < rules.minRatio {
 		out.Status = "observe"
@@ -186,4 +200,32 @@ func (q quality) assess(rules bandRules) estimate {
 		out.Status = "degraded"
 	}
 	return out
+}
+
+// With zero advance only the start (25% of availability) is confirmed.
+func (out estimate) playbackScore() int {
+	availability := 40.0
+	if out.Ratio == 0 {
+		availability = 10
+	}
+	total := availability + .3*grade(out.Ratio, .98, 100, .95, 90, .9, 75, .8, 50, .6, 25)
+	weight := .7
+	if out.Startup > 0 {
+		total += .2 * grade(-out.Startup, -3, 100, -5, 90, -10, 70, -15, 40, -30, 20)
+		weight += .2
+	}
+	if out.Seek > 0 {
+		total += .1 * grade(-out.Seek, -3, 100, -5, 90, -10, 70, -20, 40, -math.MaxFloat64, 10)
+		weight += .1
+	}
+	return int(math.Round(total / weight))
+}
+
+// Older summaries contain aggregate timings but no consecutive interval
+// history. Recalculate display scores only, without generating a retry.
+func (out *estimate) restoreReference() {
+	if out.Status == "short_play_ignored" && out.Score < 0 && out.Samples > 0 {
+		out.Score = out.playbackScore()
+		out.Provisional = true
+	}
 }

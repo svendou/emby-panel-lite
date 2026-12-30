@@ -1,20 +1,36 @@
 <script setup>
-import {ref,computed,onMounted,onUnmounted} from 'vue'
+import {ref,watch,computed,onMounted,onUnmounted} from 'vue'
 import Icon from './Icon.vue'
+import HistoryPager from './HistoryPager.vue'
 import RoutingToolbar from './RoutingToolbar.vue'
 defineEmits(['manage'])
 
-const props=defineProps({api:Function,storage:Boolean})
+const props=defineProps({api:Function,storage:Boolean,visible:Boolean})
 const data=ref(null), pending=ref(false), error=ref(''), filter=ref(0)
 const nodes=computed(()=>data.value?.smartNodes||[])
 const names=computed(()=>new Map(nodes.value.map(n=>[n.id,n.name])))
 const selected=computed(()=>nodes.value.length===1?nodes.value[0].id:filter.value)
-const rows=computed(()=>[...data.value.items,...data.value.recent].slice(0,12))
+const pages=ref([0])
+const groups=computed(()=>[
+  {title:'当前播放',rows:data.value.items,live:true},
+  {title:'分流历史',rows:data.value.recent,live:false}
+])
 const dialog=ref(null),target=ref(null)
 const band={unknown:'码率未知',low:'低码率',medium:'中码率',high:'高码率'}
-const status={unknown:'样本不足',observe:'观察中',healthy:'达标',degraded:'降级',failed:'请求失败',short_play_ignored:'短播忽略'}
+const status={unknown:'等待上报',pending:'等待选路',suspected_stall:'疑似卡顿',observe:'观察中',healthy:'达标',degraded:'降级',failed:'请求失败',short_play_ignored:'历史短播'}
 const reason={both_failed:'双线路异常，暂缓切换',retry:'同集快速重试',blocked:'临时熔断',peak:'时段风险',probe:'恢复试播',default:'优先直连'}
-const time=n=>n?new Date(n*1000).toLocaleString('zh-CN',{hour12:false}):'等待首次清理'
+function verdict(r,live){
+  if(!r.Route)return '已收到播放上报，尚未收到可分流的外部媒体请求。'
+  if(r.Status==='short_play_ignored')return '旧版记录，仅补算参考分。'
+  if(r.Recommendation==='both_failed')return '双线路异常，请检查片源和权限。'
+  if(r.Status==='suspected_stall' && r.Recommendation==='vps' && r.Route==='direct'){
+    return live?'直连推进缓慢，退出后 3 分钟内重开同一集可尝试 VPS。':'直连推进缓慢，本次记录符合快速重试条件。'
+  }
+  if(r.Provisional)return '参考分随有效进度更新，暂不计入长期统计。'
+  if(r.Score<0)return '尚未收到有效进度上报。'
+  return r.Recommendation==='vps'?'建议 VPS':'建议直连'
+}
+const time=n=>n?new Date(n*1000).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'}):'等待首次清理'
 const slot=h=>h+'–'+(h+2)+' 时'+(h===8?' · 早高峰候选':h>=18?' · 晚高峰候选':'')
 const fmt=n=>n?n.toFixed(1)+' 秒':'—'
 const mb=n=>(n/1048576).toFixed(1)+' MB'
@@ -24,25 +40,27 @@ function confirmClear(node,device){
   target.value={node,device,name:names.value.get(node),scope:device?'device':'node'}
   dialog.value.showModal()
 }
-const routingUrl=node=>'/api/routing?node='+node
+const routingUrl=(node,stack)=>'/api/routing?node='+node+'&before='+stack.at(-1)
 function clearLearning(){
   const {node,scope,device}=target.value
   dialog.value.close()
   const body={node,device:scope==='node'?'':device}
-  return load(filter.value,()=>props.api(routingUrl(filter.value),'POST',body,{'X-Panel-Action':'reset-learning'}))
+  return load(filter.value,[0],()=>props.api(routingUrl(filter.value,[0]),'POST',body,{'X-Panel-Action':'reset-learning'}))
 }
-function refresh(node=filter.value){
-  return load(node,()=>props.api(routingUrl(node)))
+function refresh(node=filter.value,stack=pages.value){
+  return load(node,stack,()=>props.api(routingUrl(node,stack)))
 }
-async function load(node,request){
+async function load(node,stack,request){
   if(pending.value)return
   pending.value=true
   try{
     let result=await request()
     if(node && !result.smartNodes.some(n=>n.id===node)){
       node=0
-      result=await props.api(routingUrl(node))
+      stack=[0]
+      result=await props.api(routingUrl(node,stack))
     }
+    pages.value=stack
     filter.value=node
     data.value=result
     error.value=''
@@ -52,12 +70,13 @@ async function load(node,request){
   }finally{pending.value=false}
 }
 function poll(){
-  if(!document.hidden && !dialog.value?.open)refresh()
+  if(props.visible && !document.hidden && !dialog.value?.open)refresh()
 }
+watch(()=>props.visible,poll)
 onMounted(()=>{
   refresh()
   if(!props.storage){
-    timer=setInterval(poll,15000)
+    timer=setInterval(poll,5000)
     document.addEventListener('visibilitychange',poll)
   }
 })
@@ -81,51 +100,73 @@ onUnmounted(()=>{
   </template>
   <section v-else class="card diag-card routing" aria-label="智能分流">
     <div class="diag-head">
-      <h2><Icon name="route"/>智能分流</h2>
+      <h2><Icon name="route"/>智能节点</h2>
       <button class="icon" title="刷新智能分流" aria-label="刷新智能分流" :disabled="pending" @click="refresh()"><Icon name="refresh" :class="{spin:pending}"/></button>
     </div>
     <p v-if="error" role="alert">{{error}}</p>
     <div v-else-if="!data" class="diag-loading" role="status" aria-label="读取智能节点"></div>
     <template v-else>
       <div class="diag-toolbar">
-        <RoutingToolbar v-if="nodes.length" :key="[nodes.length,selected].join('-')" :nodes="nodes" :selected="selected" :pending="pending" @select="refresh" @clear="confirmClear"/>
+        <RoutingToolbar v-if="nodes.length" :key="[nodes.length,selected].join('-')" :nodes="nodes" :selected="selected" :pending="pending" @select="refresh($event,[0])" @clear="confirmClear"/>
         <span v-else>未启用智能分流</span>
         <span class="slot">北京时间 · {{slot(data.slot)}}</span>
       </div>
       <p v-if="data.failure||data.pressure" role="alert">统计存储异常，请在设置中检查 SQLite。</p>
-      <div v-if="!rows.length" class="diag-center">
+      <div v-if="!nodes.length" class="diag-center">
         <svg width="144" height="64" viewBox="0 0 144 64" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
           <path d="M18 32H52C84 32 68 12 98 12H126M52 32C84 32 68 52 98 52H126" stroke-opacity=".55"/>
           <circle cx="18" cy="32" r="7"/><circle cx="126" cy="12" r="5"/><circle cx="126" cy="52" r="5"/>
           <rect x="43" y="23" width="18" height="18" rx="5" fill="var(--surface)" transform="rotate(45 52 32)"/>
           <path d="M96 8l4 4-4 4m0 32 4 4-4 4"/>
         </svg>
-        <h3>{{nodes.length?'等待播放':'还没有智能节点'}}</h3>
-        <p>{{nodes.length?'播放后可查看线路、评分和选路原因。':'在节点设置中选择「智能分流」并启用节点。'}}</p>
+        <h3>还没有智能节点</h3>
+        <p>在节点设置中选择「智能分流」并启用节点。</p>
         <button v-if="!nodes.length" class="link" @click="$emit('manage')">管理节点<Icon name="arrow"/></button>
       </div>
-      <details v-for="(r,i) in rows" :key="[r.Node,r.Device,r.At,i].join('-')">
-        <summary>
-          <span class="route-name"><b>{{names.get(r.Node)}}</b><small>{{band[r.Band]}} · {{i<data.items.length?'播放中':time(r.At)}}</small></span>
-          <span :class="r.Route==='vps'?'warning':'online'">{{r.Route==='vps'?'VPS':'直连'}}</span>
-          <span class="score">{{r.Score>=0?r.Score+' 分':status[r.Status]}}<small v-if="r.Score>=0">{{status[r.Status]}}</small></span>
-          <Icon name="down"/>
-        </summary>
+      <template v-else>
+        <section v-for="group in groups" :key="group.title" class="route-group" :aria-label="group.title">
+          <div class="line group-title">
+            <h3>{{group.title}}<span v-if="group.live" class="live-count">{{group.rows.length}}</span></h3>
+            <span>{{group.live?'每 5 秒刷新':'最近 24 小时'}}</span>
+          </div>
+          <p v-if="!group.rows.length" class="empty-group">{{group.live?'暂无播放会话。请通过智能节点打开视频。':pages.length>1?'本页记录已过期。':'暂无已结束的分流记录。'}}</p>
+          <div v-else class="route-line route-labels"><span v-for="label in ['节点','开始时间','码率','线路','推进率','评分与状态']" :key="label">{{label}}</span></div>
+          <details v-for="(r,i) in group.rows" :key="[r.Node,r.Device,r.At,r.Source,i].join('-')">
+            <summary class="route-line">
+              <b class="route-name">{{names.get(r.Node)}}</b>
+              <span class="route-time">{{time(r.At)}}</span>
+              <span class="rate">{{band[r.Band]||'码率未知'}}</span>
+              <span class="route-type" :class="r.Route==='vps'?'warning':r.Route==='direct'?'online':''">{{r.Route==='vps'?'VPS':r.Route==='direct'?'直连':'未选路'}}</span>
+              <span class="ratio">{{r.Samples?Math.round(r.Ratio*100)+'%':'—'}}</span>
+              <span class="score" :class="{offline:['failed','degraded','suspected_stall'].includes(r.Status)}">
+                {{r.Score>=0?r.Score+' 分':status[r.Status]}}
+                <small v-if="r.Score>=0">{{r.Provisional?'参考分':status[r.Status]}}{{r.Status==='suspected_stall'?' · 疑似卡顿':''}}</small>
+              </span>
+              <Icon name="down"/>
+            </summary>
+            <div class="expanded">
+            <p :class="{warning:r.Status==='suspected_stall'}">{{verdict(r,group.live)}}</p>
+            <template v-if="r.Route">
         <div class="reading-grid">
           <span>首段推进<b>{{fmt(r.Startup)}}</b></span>
           <span>推进率<b>{{r.Samples?Math.round(r.Ratio*100)+'%':'—'}}</b></span>
           <span>拖动恢复<b>{{fmt(r.Seek)}}</b></span>
         </div>
-        <p>{{reason[r.Reason]}} · {{r.Recommendation==='both_failed'?'双线路异常，请检查片源和权限':r.Recommendation==='vps'?'建议 VPS':'建议直连'}} · 置信度 {{({low:'低',medium:'中',high:'高'})[r.Confidence]}}</p>
+        <p>{{reason[r.Reason]}} · 有效区间 {{r.Samples||0}} 次 · 置信度 {{({low:'低',medium:'中',high:'高'})[r.Confidence]}}</p>
         <p>{{r.AutomaticThreshold?'自动达标线':'历史达标线'}} {{r.Threshold}} 分<template v-if="r.AutomaticThreshold"> · {{r.FeedbackCount}} 次有效反馈 · {{r.ThresholdAdjusted?'已调整':'初始值'}}</template></p>
         <p>{{slot(r.Slot)}} · 样本 {{r.Total}} 次 / {{r.Days}} 天{{r.Risk?' · 高风险时段':''}}<template v-if="r.ProbeAfter"> · 允许试播 {{time(r.ProbeAfter)}}</template></p>
-        <p><template v-if="i<data.items.length">{{time(r.At)}} · </template>设备 {{shortId(r.Device)}} · 源 {{shortId(r.Source)}}</p>
+        <p>设备 {{shortId(r.Device)}} · 源 {{shortId(r.Source)}}</p>
         <p v-if="r.Upstream">上游 HTTP {{r.Upstream}} · 响应头 {{r.FirstByteMS}} ms</p>
         <div class="record-actions">
           <button v-if="r.Device" class="link" :disabled="pending" @click="confirmClear(r.Node,r.Device)">清除此设备记录</button>
           <button class="link danger" :disabled="pending" @click="confirmClear(r.Node)">清除本节点记录</button>
         </div>
-      </details>
+            </template>
+            </div>
+          </details>
+          <HistoryPager v-if="!group.live" :pages="pages" :next="data.nextBefore" :pending="pending" @turn="refresh(filter,$event)"/>
+        </section>
+      </template>
     </template>
     <dialog ref="dialog" @close="target=null" class="delete" aria-labelledby="clear-learning">
       <div class="dialog-inner">
@@ -148,7 +189,18 @@ onUnmounted(()=>{
 .diag-center svg {color:var(--gold);margin-bottom:10px}
 details {border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 details:last-of-type {border:0}
-summary {display:grid;grid-template-columns:minmax(0,1fr) auto minmax(4em,auto) 18px;align-items:center;gap:14px;padding:17px 0}
+.group-title {padding:22px 0 14px;font-size:14px;color:var(--muted)}
+.group-title h3 {color:var(--ink)}
+.live-count {padding:2px 9px;margin-left:8px;border-radius:9px;background:#7ddcbb12;color:var(--green);font-size:13px}
+.empty-group {padding:18px;background:var(--subtle);border-radius:12px;margin-bottom:14px;text-align:center}
+.route-line {display:grid;grid-template-columns:minmax(0,1.25fr) minmax(155px,1.35fr) .75fr .65fr .65fr minmax(135px,1fr) 18px;align-items:center;gap:12px;padding:15px 0}
+.route-labels {color:var(--muted);font-size:13px;background:var(--subtle);padding-block:10px}
+.route-labels span:last-child{text-align:right}
+.route-line>:first-child {padding-left:10px}
+.route-time,.rate {color:var(--muted)}
+.expanded {padding:4px 12px 10px}
+.reading-grid {margin-top:12px}
+.score.offline small {color:inherit}
 summary::-webkit-details-marker {display:none}
 summary:hover b {color:var(--gold)}
 summary b {font-size:16px}
@@ -158,9 +210,23 @@ details[open] summary svg {transform:rotate(180deg)}
 .score {text-align:right}
 details p {margin-bottom:7px;line-height:1.7}
 .record-actions {display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 14px}
+@media(max-width:860px){
+  .route-labels {display:none}
+  .route-line {grid-template-columns:minmax(0,1fr) auto auto 18px;gap:6px 12px}
+  .route-line>:first-child {padding:0}
+  .route-time {grid-column:1/3;grid-row:2;font-size:13px}
+  .rate {grid-column:2;grid-row:1;font-size:13px}
+  .route-type {grid-column:3;grid-row:1;text-align:right}
+  .score {grid-column:3;grid-row:2}
+  .ratio {display:none}
+  .route-line svg {grid-column:4;grid-row:1/3}
+  .expanded {padding-inline:0}
+}
 @media(max-width:500px){
   .slot {text-align:left}
   .routing .diag-toolbar {display:grid;grid-template-columns:minmax(0,1fr)}
-  summary {gap:8px}
+  .route-line {gap:6px}
+  .score {max-width:8em}
+  .score small {font-size:12px}
 }
 </style>

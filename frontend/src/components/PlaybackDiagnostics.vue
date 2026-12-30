@@ -1,8 +1,8 @@
 <script setup>
-import {computed,onMounted,onUnmounted,ref} from 'vue'
+import {computed,onMounted,onUnmounted,ref,watch} from 'vue'
 import Icon from './Icon.vue'
 
-const props=defineProps(['api','nodes'])
+const props=defineProps(['api','nodes','visible'])
 const data=ref(null)
 const error=ref('')
 const pending=ref('')
@@ -28,7 +28,7 @@ function assessment(row){
 }
 let timeout,closed=false
 async function sync(action=''){
-  if(closed || pending.value)return
+  if(closed || pending.value || (!props.visible&&!action))return
   clearTimeout(timeout)
   pending.value=action || 'refresh'
   try{
@@ -38,7 +38,7 @@ async function sync(action=''){
   }catch(e){error.value=e.message}
   finally{
     pending.value=''
-    if(!closed && !document.hidden && (active.value || rows.value.length || error.value)){
+    if(!closed && props.visible && !document.hidden && (active.value || rows.value.length || error.value)){
       timeout=setTimeout(()=>sync(),active.value?5000:15000)
     }
   }
@@ -47,6 +47,7 @@ function visible(){
   if(document.hidden)clearTimeout(timeout)
   else sync()
 }
+watch(()=>props.visible,shown=>{if(shown)sync();else clearTimeout(timeout)})
 onMounted(()=>{document.addEventListener('visibilitychange',visible);sync()})
 onUnmounted(()=>{closed=true;clearTimeout(timeout);document.removeEventListener('visibilitychange',visible)})
 </script>
@@ -138,7 +139,14 @@ onUnmounted(()=>{closed=true;clearTimeout(timeout);document.removeEventListener(
 
 <style scoped>
 .observer {display:grid;grid-template-columns:minmax(0,1fr);gap:20px;container-type:inline-size}
-.watch:has(.counts) {min-height:0}
+.watch {min-height:0}
+.counts {background:var(--subtle);border:1px solid var(--line);border-radius:16px;padding:18px}
+.counts>div+div {padding-left:18px;border-left:1px solid var(--line)}
+.notes {margin-top:10px}
+@container(max-width:580px){
+  .counts {padding:12px}
+  .counts>div+div {padding-left:0;border:0}
+}
 .watch-actions,.watch-actions span {display:flex;align-items:center;gap:12px}
 .watch-actions span {font-size:13px;color:var(--muted);gap:7px}
 .watch-actions .online {color:var(--green)}
@@ -192,7 +200,7 @@ onUnmounted(()=>{closed=true;clearTimeout(timeout);document.removeEventListener(
   .identity-line {align-items:start;gap:8px}
   .diag-toolbar button {padding-inline:10px}
 }
-@container(max-width:370px){
+@container(max-width:460px){
   .counts {grid-template-columns:repeat(2,minmax(0,1fr))}
   .watch-actions {gap:6px}
   .diag-toolbar {font-size:13px}

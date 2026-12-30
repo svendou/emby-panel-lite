@@ -18,7 +18,7 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 
 	epoch, err := s.smart.capturePolicy(id, func() (bool, error) {
 		err := s.db.QueryRow(`SELECT target_url,enabled,coalesce(full_proxy,0),coalesce(policy,'') FROM nodes LEFT JOIN node_entries ON node_id=id WHERE id=?`, id).Scan(&target, &enabled, &full, &policy)
-		return enabled != 0 && policy == smart, err
+		return enabled != 0, err
 	})
 	if err != nil {
 		http.Error(w, "relay not found", 404)
@@ -35,8 +35,13 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 	}
 
 	play := newPlayback(s, id, upstream, rest, r)
-	if epoch != nil {
-		play.epoch = epoch
+	play.epoch = epoch
+	play.mode = forceDirect
+	if full {
+		play.mode = forceRelay
+	}
+	if epoch != nil && policy == smart {
+		play.mode = smart
 		s.smart.attach(id, rest, play, r)
 		full = true
 	}
@@ -44,11 +49,7 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 		http.Error(w, "invalid or expired media link", http.StatusForbidden)
 		return
 	}
-	var learner *router
-	if epoch != nil {
-		learner = s.smart
-	}
-	observed := s.diagnostics.observe(id, full, rest, play, r, learner)
+	observed := s.diagnostics.observe(id, full, rest, play, r, s.smart)
 	requestPath := "/"
 	if rest != "" {
 		requestPath += rest
@@ -108,6 +109,17 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 			}
 		}
 		play.success = resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent
+		if play.recordStream != nil {
+			if play.routing != nil && play.routing.direct {
+				play.recordStream("direct")
+			} else if !full && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+				if u, err := resp.Location(); err == nil && !play.same(u) && (u.Scheme == "https" || u.Scheme == "http") {
+					play.recordStream("direct")
+				}
+			} else if play.success && !full {
+				play.recordStream("vps")
+			}
+		}
 		if play.routing != nil && play.routing.direct {
 			if observed != nil {
 				s.diagnostics.redirect(observed)
@@ -117,6 +129,9 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 		if full && play.active() {
 			err := play.modify(resp)
 			play.success = play.success && err == nil
+			if play.success && play.recordStream != nil {
+				play.recordStream("vps")
+			}
 			return err
 		}
 		if info {

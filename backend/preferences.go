@@ -36,6 +36,9 @@ func (a *attempt) wantsRetry(v summary) bool {
 	if a.Route != "direct" || a.Reason == "both_failed" {
 		return false
 	}
+	if v.Status == "suspected_stall" {
+		return a.Device != "" && a.id.Item != ""
+	}
 	if v.bad() {
 		return true
 	}

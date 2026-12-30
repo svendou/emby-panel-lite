@@ -74,11 +74,11 @@ type attempt struct {
 	id  identity
 	key string
 
-	rules          bandRules
-	q              quality
-	last, locked   time.Time
-	probe, stopped bool
-	previous       retryEvidence
+	rules                      bandRules
+	q                          quality
+	last, locked               time.Time
+	probe, stopped, superseded bool
+	previous                   retryEvidence
 }
 type overrideKey struct {
 	node                       int64
@@ -95,6 +95,7 @@ type router struct {
 	active     []*attempt
 	retry      map[overrideKey]retryEvidence
 	metadata   map[identity]hint
+	usage      usageTracker
 	health     storageHealth
 	writeError atomic.Bool
 }
@@ -299,6 +300,7 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 		}
 		slices.SortStableFunc(previous, func(x, y *attempt) int { return x.last.Compare(y.last) })
 		for _, prev := range previous {
+			prev.superseded = true
 			rt.finish(prev, prev.last)
 		}
 	}
@@ -405,10 +407,13 @@ func (rt *router) finish(a *attempt, t time.Time) {
 	}
 	v := a.current()
 	bad := v.bad()
-	if v.Status == "unknown" && a.q.positive && t.Sub(a.q.started) < 3*time.Minute {
-		v.Status = "short_play_ignored"
+	// Do not arm a provisional retry on a timer or an idle Range rollover.
+	// A stop or a distinct replacement session confirms the replay boundary.
+	canRetry := !v.Provisional || a.stopped || a.superseded
+	if !canRetry {
+		v.Recommendation = a.Route
 	}
-	if a.wantsRetry(v) && a.id.Item != "" {
+	if canRetry && a.wantsRetry(v) && a.id.Item != "" {
 		k := a.override()
 		if _, exists := rt.retry[k]; exists || len(rt.retry) < 256 {
 			rt.retry[k] = retryEvidence{until: t.Add(retryWindow), slot: a.Slot, score: v.Score}

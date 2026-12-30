@@ -218,11 +218,11 @@ dd code {white-space:pre-wrap}
   .usage span {display:inline;color:var(--muted);margin-right:6px}
   .ledger:not(.compact) article:first-of-type {border-top:0}
 }
-@media(max-width:850px) {
+@media(max-width:980px) {
   .site-nav {display:grid;grid-template-columns:1fr auto;gap:6px;padding:7px;top:6px;margin-top:8px}
   .brand {justify-self:start;font-size:16px}
-  nav {grid-row:2;grid-column:1/-1;justify-content:space-between}
-  nav button {padding:6px;flex:1;min-height:42px}
+  nav {grid-row:2;grid-column:1/-1;justify-content:space-between;min-width:0;overflow-x:auto;scrollbar-width:thin}
+  nav button {padding:6px;flex:1 0 auto;min-height:42px}
   .settings {grid-template-columns:1fr}
   .profile {width:100%}
   input:not([type=radio]) {font-size:16px}
@@ -262,6 +262,12 @@ dd code {white-space:pre-wrap}
   .client .copy-line {display:grid;justify-content:stretch}
   .credentials .line {gap:2px;flex-wrap:wrap}
   .quota {font-size:13px;flex-wrap:wrap}
+}
+@media(max-width:445px) {
+  nav {display:grid;grid-template-columns:1fr 1fr 1fr 1.5fr;gap:2px;overflow:visible}
+  nav button {font-size:13px;min-height:34px;padding:4px 2px}
+  nav button:nth-child(6) {grid-column:span 2}
+  html {scroll-padding-top:158px}
 }
 @media(max-width:385px) {
   nav {gap:0}

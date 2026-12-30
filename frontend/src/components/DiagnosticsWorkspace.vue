@@ -15,21 +15,21 @@ const watching=ref(false)
       <button :aria-pressed="!watching" @click="watching=false"><Icon name="route"/>智能分流</button>
       <button :aria-pressed="watching" @click="watching=true"><Icon name="activity"/>实时观察</button>
     </div>
-    <div :class="{'diag-hidden':watching}">
-      <RoutingPanel :api="api" @manage="$emit('manage')"/>
+    <div v-show="!watching">
+      <RoutingPanel :visible="!watching" :api="api" @manage="$emit('manage')"/>
     </div>
-    <div :class="{'diag-hidden':!watching}">
-      <PlaybackDiagnostics :api="api" :nodes="nodes"/>
+    <div v-show="watching">
+      <PlaybackDiagnostics :visible="watching" :api="api" :nodes="nodes"/>
     </div>
   </div>
 </template>
 
 <style>
 .diagnostics {
-  display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,1fr);
+  display:grid;grid-template-columns:minmax(0,1fr);
   align-items:start;gap:20px;--inset:clamp(18px,1.85vw,26px)
 }
-.diag-switch {display:none}
+.diag-switch {width:min(100%,350px)}
 .diag-card {padding:var(--inset);min-height:400px;display:flex;flex-direction:column}
 .diag-card :is(p,summary,button) {font-size:14px}
 .diag-card summary {cursor:pointer}
@@ -47,12 +47,8 @@ const watching=ref(false)
 .diag-center {flex:1;display:grid;place-content:center;text-align:center;justify-items:center;gap:8px;padding:24px 0 14px}
 .diag-center p {max-width:24em;line-height:1.7}
 .diag-loading {height:190px;margin-top:20px;border-radius:14px;background:linear-gradient(var(--subtle) 44px,transparent 44px 60px,var(--subtle) 60px)}
-@media(max-width:900px){
-  .diagnostics {grid-template-columns:minmax(0,1fr);gap:14px}
-  .diag-hidden {display:none}
   .diag-switch {display:grid;grid-template-columns:1fr 1fr;border-radius:14px;background:var(--field);padding:4px;border:1px solid var(--line)}
   .diag-switch [aria-pressed=true] {color:var(--gold);background:#eed5a915;border-color:#eed5a931;box-shadow:var(--shine)}
-}
 @media(max-width:460px){
   .diagnostics {--inset:16px}
   .diag-card {min-height:356px}

@@ -13,6 +13,7 @@ import (
 type storageHealth struct {
 	traffic      sync.Mutex
 	trafficError atomic.Bool
+	usageError   atomic.Bool
 	Next         atomic.Int64
 	Last         atomic.Int64
 	Failed       atomic.Bool
@@ -37,6 +38,14 @@ func migrateRouting(db *sql.DB) error {
  END;
  CREATE TRIGGER IF NOT EXISTS traffic_add AFTER INSERT ON traffic_events BEGIN UPDATE traffic_size SET n=n+1 WHERE id=1; END;
  CREATE TRIGGER IF NOT EXISTS traffic_sub AFTER DELETE ON traffic_events BEGIN UPDATE traffic_size SET n=n-1 WHERE id=1; END;
+ CREATE TABLE IF NOT EXISTS playback_usage(id INTEGER PRIMARY KEY AUTOINCREMENT,node INTEGER NOT NULL,at INTEGER NOT NULL,last INTEGER NOT NULL,mode TEXT NOT NULL,route TEXT NOT NULL,client TEXT NOT NULL,state TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS usage_time ON playback_usage(at);
+ CREATE INDEX IF NOT EXISTS usage_node ON playback_usage(node,id);
+ CREATE TRIGGER IF NOT EXISTS usage_limit AFTER INSERT ON playback_usage BEGIN
+ DELETE FROM playback_usage WHERE id<=new.id-50000;
+ END;
+ CREATE TRIGGER IF NOT EXISTS delete_node_usage AFTER DELETE ON nodes BEGIN DELETE FROM playback_usage WHERE node=old.id; END;
+ CREATE TRIGGER IF NOT EXISTS reset_node_usage AFTER UPDATE OF target_url ON nodes WHEN old.target_url<>new.target_url BEGIN DELETE FROM playback_usage WHERE node=old.id; END;
  CREATE TABLE IF NOT EXISTS playback_attempts(id INTEGER PRIMARY KEY,node INTEGER,device TEXT,at INTEGER,summary TEXT);
  CREATE INDEX IF NOT EXISTS attempt_recent ON playback_attempts(node,id);
  CREATE INDEX IF NOT EXISTS attempt_time ON playback_attempts(at);
@@ -125,7 +134,8 @@ func (rt *router) clean(ctx context.Context) error {
 	}
 	for _, q := range []string{
 		"DELETE FROM traffic_daily WHERE day<date('now','-179 days')",
-		"DELETE FROM playback_attempts WHERE at<unixepoch('now','-30 days')",
+		"DELETE FROM playback_attempts WHERE at<=unixepoch('now','-1 day')",
+		"DELETE FROM playback_usage WHERE at<=unixepoch('now','-1 day')",
 		"DELETE FROM route_days WHERE day<(unixepoch('now')+28800)/86400-179",
 		"DELETE FROM route_state WHERE updated<unixepoch('now','-180 days')",
 	} {
@@ -149,7 +159,7 @@ func (rt *router) clean(ctx context.Context) error {
 }
 func nextClean(t time.Time) time.Time {
 	t = t.In(viewZone)
-	next := time.Date(t.Year(), t.Month(), t.Day(), 3, 0, 0, 0, viewZone)
+	next := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, viewZone)
 	if !next.After(t) {
 		next = next.AddDate(0, 0, 1)
 	}
