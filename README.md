@@ -100,3 +100,11 @@ docker compose up -d --remove-orphans
 ```
 
 SQLite 数据保存在 `./data`，容器更新不会丢失。面板只映射到本机 `127.0.0.1:8788`，公共代理映射到 `58443`。云安全组需要放行 TCP `58443`。
+
+如果 GHCR 镜像是私有的，服务器首次拉取前登录一次：
+
+```bash
+echo "$GITHUB_TOKEN" | docker login ghcr.io -u svendou --password-stdin
+```
+
+之后更新只需要执行 `docker compose pull && docker compose up -d`。Docker 会复用没有变化的层。

@@ -1,0 +1,11 @@
+.git
+.github
+.gitignore
+data
+relay-desk-linux
+frontend/node_modules
+frontend/dist
+backend/web/assets
+*.db
+*.db-wal
+*.db-shm
