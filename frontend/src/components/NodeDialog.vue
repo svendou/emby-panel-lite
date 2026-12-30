@@ -9,6 +9,9 @@ const n = props.node
 const form = ref({name:n?.name || '', targetUrl:n?.targetUrl || '', ingress:n?.ingress || 'root',
   port:n?.ingress === 'port' ? String(n.publicPort) : ''})
 const modes = {root:'全量反代', path:'路径入口', port:'独立端口'}
+const viaDomain=props.settings.accessMode && props.settings.accessMode!=='direct'
+if(viaDomain && n?.ingress!=='port')delete modes.port
+else if(viaDomain)modes.port='保留端口设置'
 const title = props.kind === 'client' ? '客户端配置' : props.kind === 'delete' ? '删除节点' : n ? '编辑节点' : '添加节点'
 const endpoint = n ? '/api/nodes/' + n.id : '/api/nodes'
 const entry = computed(() => {
@@ -22,6 +25,25 @@ const busy = ref(false)
 const error = ref('')
 const notice = ref('')
 const shown = ref(false)
+const checking=ref(false),result=ref(''),passed=ref(false)
+async function checkEntry(){
+  if(checking.value)return
+  checking.value=true
+  result.value=''
+  passed.value=false
+  try{
+    if(location.protocol==='https:' && n.publicUrl.startsWith('http:'))throw Error('浏览器限制 HTTPS 页面检测 HTTP 入口，请先配置入口证书。')
+    const res=await fetch(n.publicUrl+'/emby/System/Info/Public',{credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(9000)})
+    if(!res.ok)throw Error('入口返回 HTTP '+res.status)
+    const info=await res.json()
+    if(!info.ServerName&&!info.Id)throw Error('入口没有返回 Emby 服务信息，请检查路径和反代。')
+    const addresses=[info.WanAddress,info.LocalAddress,...(info.LocalAddresses||[]),...(info.RemoteAddresses||[])].filter(Boolean)
+    if(addresses.some(url=>url.replace(/\/$/,'')!==n.publicUrl))throw Error('入口可达，但服务返回了其他地址，客户端可能会绕过反代。')
+    result.value='当前浏览器可达 · '+(info.ServerName||'Emby')+'。此检测不含登录和播放。'
+    passed.value=true
+  }catch(e){result.value=e instanceof TypeError || e.name==='TimeoutError'?'浏览器未能验证入口，请检查网络、证书、端口及跨域限制。':e.message}
+  finally{checking.value=false}
+}
 const secret = ref({username:'',password:''})
 const replace = ref(!n?.hasCredentials)
 const remove = ref(false)
@@ -99,6 +121,8 @@ async function submit() {
             <button v-if="key !== 'HTTPS'" class="icon" :aria-label="'复制'+key" @click="copyValue(value,key)"><Icon name="copy"/></button></dd></div>
         </dl>
         <p v-if="entry?.HTTPS === '关闭'" class="warning">该入口使用 HTTP，公网登录会明文传输凭据。</p>
+        <div class="line"><h3>客户端入口</h3><button class="soft" :disabled="checking||!n.enabled" @click="checkEntry">{{checking?'检测中…':'检测入口'}}</button></div>
+        <p role="status" :class="result?(passed?'online':'warning'):''">{{result||'从当前浏览器检查 Emby 公共接口，不发送登录凭据。'}}</p>
         <div class="line"><h3>Emby 账号</h3>
           <button v-if="n.hasCredentials" class="soft" :disabled="busy" @click="shown ? hideSecret() : reveal()">{{ shown ? '隐藏' : '查看账号密码' }}</button>
           <span v-else>未保存</span>
@@ -125,7 +149,8 @@ async function submit() {
               </label>
             </div>
           </fieldset>
-          <label v-if="form.ingress==='port'">独立端口<input v-model="form.port" inputmode="numeric" type="text" maxlength="5" placeholder="1 – 65535"></label>
+          <p v-if="viaDomain">当前使用 {{settings.publicBase}} 和节点短地址。{{form.ingress==='port'?'独立端口仅在恢复直连后启用。':''}}</p>
+          <label v-else-if="form.ingress==='port'">独立端口<input v-model="form.port" inputmode="numeric" type="text" maxlength="5" placeholder="1 – 65535"></label>
           <div v-else class="line readonly">共享代理端口 <b><Icon name="lock"/>{{ settings.proxyPort }}</b></div>
           <div class="credentials">
             <div class="line"><h3>Emby 账号 <span>选填</span></h3>

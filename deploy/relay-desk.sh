@@ -10,6 +10,8 @@ ENV_FILE="$CONFIG_DIR/relay-desk.env"
 BINARY="$INSTALL_DIR/$APP_NAME"
 PREVIOUS="$INSTALL_DIR/$APP_NAME.previous"
 SERVICE_FILE="/etc/systemd/system/$APP_NAME.service"
+GATEWAY=emby-panel-lite-gateway
+UNIT_DIR=/etc/systemd/system
 PANEL_PORT_DEFAULT="58442"
 PROXY_PORT_DEFAULT="58443"
 
@@ -55,14 +57,69 @@ download_binary() {
   asset="$(asset_name)"; tmp="$(mktemp)"; sum="$(mktemp)"
   trap 'rm -f "$tmp" "$sum"' EXIT INT TERM
   say "下载 Release 二进制: $asset"
-  curl -fL --retry 3 --connect-timeout 15 "$(release_base)/$asset" -o "$tmp"
-  curl -fL --retry 3 --connect-timeout 15 "$(release_base)/$asset.sha256" -o "$sum"
+  curl -fL --retry 3 --connect-timeout 15 "$(release_base)/$asset" -o "$tmp" || die "下载二进制失败"
+  curl -fL --retry 3 --connect-timeout 15 "$(release_base)/$asset.sha256" -o "$sum" || die "下载校验文件失败"
   expected="$(awk '{print $1}' "$sum")"; actual="$(sha256sum "$tmp" | awk '{print $1}')"
   [ -n "$expected" ] && [ "$expected" = "$actual" ] || die "SHA256 校验失败"
   chmod 0755 "$tmp"; mkdir -p "$INSTALL_DIR"
   [ -f "$BINARY" ] && cp -p "$BINARY" "$PREVIOUS" || true
-  mv "$tmp" "$BINARY"
+  mv "$tmp" "$BINARY" || die "安装二进制失败"
   trap - EXIT INT TERM; rm -f "$sum"
+}
+
+write_gateway_units() {
+  cat > "$UNIT_DIR/$GATEWAY.socket" <<EOF
+[Unit]
+Description=Emby Panel Lite local gateway control
+
+[Socket]
+ListenStream=/run/$GATEWAY.sock
+SocketMode=0600
+Accept=yes
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
+EOF
+  cat > "$UNIT_DIR/$GATEWAY@.service" <<EOF
+[Unit]
+Description=Emby Panel Lite gateway request
+
+[Service]
+Environment=PANEL_PORT=$PANEL_PORT
+Environment=PROXY_PORT=$PROXY_PORT
+ExecStart=$BINARY --gateway-helper
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=12min
+PrivateTmp=true
+EOF
+  cat > "$UNIT_DIR/$GATEWAY-renew.service" <<EOF
+[Unit]
+Description=Renew Emby Panel Lite domain certificate
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$BINARY --gateway-renew
+TimeoutStartSec=10min
+Restart=on-failure
+RestartSec=1h
+PrivateTmp=true
+EOF
+  cat > "$UNIT_DIR/$GATEWAY-renew.timer" <<EOF
+[Unit]
+Description=Check Emby Panel Lite domain certificates twice daily
+
+[Timer]
+OnCalendar=*-*-* 00,12:00:00
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
 }
 
 write_service() {
@@ -92,7 +149,10 @@ ReadWritePaths=$DATA_DIR
 [Install]
 WantedBy=multi-user.target
 EOF
-  chmod 0644 "$SERVICE_FILE"; systemctl daemon-reload
+  write_gateway_units
+  chmod 0644 "$SERVICE_FILE" "$UNIT_DIR/$GATEWAY.socket" "$UNIT_DIR/$GATEWAY@.service" "$UNIT_DIR/$GATEWAY-renew.service" "$UNIT_DIR/$GATEWAY-renew.timer"
+  systemctl daemon-reload
+  systemctl enable --now "$GATEWAY.socket" "$GATEWAY-renew.timer" || die "托管助手或续期定时器启动失败"
 }
 
 account_was_initialized() {
@@ -103,15 +163,88 @@ account_was_initialized() {
   printf '%s' "$status" | grep -q '^密码: 已设置'
 }
 
+choose_install_access() {
+  ACCESS_CHOICE=keep
+  INSTALL_PACKAGES=no
+  if [ -f "$DATA_DIR/emby-panel.db" ]; then
+    choose_menu '部署入口' '保留现有入口（仅更新）' '域名托管 · Nginx + HTTPS' '自定义反代 · 已有 HTTPS' '取消'
+  else
+    choose_menu '部署入口' 'IP 直连 · 独立端口' '域名托管 · Nginx + HTTPS' '自定义反代 · 已有 HTTPS' '取消'
+  fi
+  case "$MENU_RESULT" in
+    0) return 0 ;;
+    1) ACCESS_CHOICE=managed ;;
+    2) ACCESS_CHOICE=custom ;;
+    *) return 1 ;;
+  esac
+  say "后台只监听 127.0.0.1，无需放行 $PANEL_PORT、$PROXY_PORT。"
+  printf '管理面板域名（例如 panel.example.com）: '; read -r PANEL_DOMAIN || return 1
+  printf '影视入口域名（例如 emby.example.com）: '; read -r MEDIA_DOMAIN || return 1
+  if [ "$ACCESS_CHOICE" = managed ]; then
+    printf 'VPS 公网 IPv4 [%s]: ' "$PUBLIC_HOST"; read -r input_ip || return 1
+    PUBLIC_HOST="${input_ip:-$PUBLIC_HOST}"
+    [[ "$PUBLIC_HOST" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { say "请输入有效的 IPv4 地址"; return 1; }
+    say "请确认两个域名的 A 记录均指向 $PUBLIC_HOST，公网 TCP 80、443 可达。"
+    printf '允许缺少依赖时安装 Nginx 和 Certbot？[y/N] '; read -r ans || return 1
+    case "$ans" in y|Y|yes) INSTALL_PACKAGES=yes ;; esac
+    say "启用托管将启动 Nginx、创建独立站点，并在需要时申请及续期证书。"
+    say "请阅读 Let's Encrypt 服务条款 https://letsencrypt.org/repository/"
+    printf '确认管理这两个域名并同意条款和上述操作？[y/N] '; read -r ans || return 1
+    case "$ans" in y|Y|yes) ;; *) return 1 ;; esac
+  else
+    say "请先将两个 HTTPS 域名反代到本机 HTTP 端口 $PANEL_PORT、$PROXY_PORT，并转发 Host、X-Forwarded-Proto 和 X-Real-IP。"
+    printf '已完成反代配置？[y/N] '; read -r ans || return 1
+    case "$ans" in y|Y|yes) ;; *) return 1 ;; esac
+  fi
+}
+
+prepare_access() {
+  [ "$ACCESS_CHOICE" != keep ] || return 0
+  DATA_DIR="$DATA_DIR" PUBLIC_HOST="$PUBLIC_HOST" "$BINARY" --init-domain "$ACCESS_CHOICE" "$PANEL_DOMAIN" "$MEDIA_DOMAIN" "$PUBLIC_HOST" "$INSTALL_PACKAGES"
+}
+
+wait_access() {
+  if [ "$ACCESS_CHOICE" != keep ] && [ -f "$DATA_DIR/access-local" ]; then
+    say "正在配置入口，原有安全组不变。等待 HTTPS 校验，最长 13 分钟…"
+    previous_status=""
+    attempts=0
+    while [ "$attempts" -lt 390 ]; do
+      status="$(cat "$DATA_DIR/access-result" 2>/dev/null || true)"
+      if [ "$previous_status" != "$status" ]; then say "$status"; previous_status="$status"; fi
+      case "$status" in
+        完成*) break ;;
+        失败*) break ;;
+      esac
+      systemctl is-active --quiet "$APP_NAME.service" || break
+      sleep 2
+      attempts=$((attempts+1))
+      if [ $((attempts%10)) -eq 0 ]; then say "仍在等待 HTTPS 验证，已等待 $((attempts*2)) 秒"; fi
+    done
+  fi
+  if [ -f "$DATA_DIR/access-local" ]; then
+    say "可重试入口配置，或使用 SSH 隧道连接本机面板："
+    say "ssh -N -L 127.0.0.1:$PANEL_PORT:127.0.0.1:$PANEL_PORT root@$PUBLIC_HOST"
+    say "浏览器打开 http://127.0.0.1:$PANEL_PORT"
+  fi
+}
+
 install_or_update() {
   require_root; require_command systemctl;
+  ACCESS_CHOICE=keep
+  if [ "${1:-}" = interactive ]; then choose_install_access || return 0; fi
+  selected_ip="$PUBLIC_HOST"
   account_initialized=0; account_was_initialized && account_initialized=1 || true
   write_config; initial_panel_user="${PANEL_USER:-}"; initial_panel_password=""
   [ "$account_initialized" -eq 0 ] && initial_panel_password="${PANEL_PASSWORD:-}"
-  download_binary; write_service
+  download_binary || return 1
+  PUBLIC_HOST="$selected_ip"
+  prepare_access || return 1
+  write_service || return 1
   systemctl enable "$APP_NAME.service" >/dev/null
   if ! systemctl restart "$APP_NAME.service" 2>/dev/null; then
-    [ -f "$PREVIOUS" ] && cp -p "$PREVIOUS" "$BINARY" && systemctl restart "$APP_NAME.service" || true
+    if [ "$ACCESS_CHOICE" = keep ] && [ ! -f "$DATA_DIR/access-local" ] && [ -f "$PREVIOUS" ]; then
+      cp -p "$PREVIOUS" "$BINARY" && systemctl restart "$APP_NAME.service" || true
+    else die "启动失败，未自动恢复公网监听，请检查日志"; fi
   fi
   sleep 1
   systemctl is-active --quiet "$APP_NAME.service" || { systemctl status "$APP_NAME.service" --no-pager; die "服务启动失败，旧版本已尝试回滚"; }
@@ -123,6 +256,13 @@ install_or_update() {
     say "登录后可在账号管理中修改账号和密码"
   fi
   say "服务已运行"
+  wait_access
+  show_urls
+}
+
+show_urls() {
+  urls="$(DATA_DIR="$DATA_DIR" timeout 4s "$BINARY" --access-status 2>/dev/null || true)"
+  if [ -n "$urls" ]; then printf '%s\n' "$urls"; return; fi
   scheme=http
   if [ -s "$DATA_DIR/managed-tls/active.pem" ] || [ -s "$DATA_DIR/managed-tls/shared" ] || { [ -n "${TLS_CERT_FILE:-}" ] && [ -n "${TLS_KEY_FILE:-}" ]; }; then scheme=https; fi
   address="$(DATA_DIR="$DATA_DIR" timeout 3s "$BINARY" --public-host 2>/dev/null || true)"
@@ -130,6 +270,41 @@ install_or_update() {
   say "管理面板: $scheme://$address:$PANEL_PORT"
   say "公共代理: $scheme://$address:$PROXY_PORT"
   say "请在账号管理中修改面板账号和密码"
+}
+
+access_menu() {
+  require_root
+  [ -x "$BINARY" ] && [ -f "$UNIT_DIR/$GATEWAY.socket" ] || { say "请先使用服务管理安装或更新"; return 1; }
+  choose_menu '入口管理' '查看当前入口' '配置域名入口' '恢复 IP 直连' '仅保留本机访问（SSH 恢复）' '检查域名证书续期' '返回上一级'
+  case "$MENU_RESULT" in
+    0) show_urls ;;
+    4)
+      [ -s /var/lib/emby-panel-lite-gateway/owner.json ] || { say '当前没有托管站点'; return 0; }
+      systemctl list-timers "$GATEWAY-renew.timer" --no-pager
+      systemctl start "$GATEWAY-renew.service" || { journalctl -u "$GATEWAY-renew.service" -n 8 --no-pager; return 1; }
+      say "已检查托管证书，仅在需要时续期。复用的外部证书由原有任务续期。" ;;
+    1)
+      choose_install_access || return 0
+      [ "$ACCESS_CHOICE" != keep ] || return 0
+      prepare_access || return 1
+      systemctl restart "$APP_NAME.service" || return 1
+      wait_access
+      show_urls ;;
+    2|3)
+      action=--local-only
+      if [ "$MENU_RESULT" = 2 ]; then
+        action=--direct
+        say "恢复直连会重新监听面板、影视和原独立端口，未配置证书时使用 HTTP。"
+      fi
+      printf '将移除本项目托管的 Nginx 站点并重启服务，输入 YES 确认: '; read -r answer
+      [ "$answer" = YES ] || return 0
+      systemctl stop "$APP_NAME.service" || return 1
+      if ! "$BINARY" --gateway-remove || ! DATA_DIR="$DATA_DIR" "$BINARY" "$action"; then
+        systemctl start "$APP_NAME.service"; return 1
+      fi
+      systemctl start "$APP_NAME.service" || return 1
+      show_urls ;;
+  esac
 }
 
 start_service() { require_root; systemctl start "$APP_NAME.service"; say "已启动"; }
@@ -194,7 +369,7 @@ backup_data() {
   mkdir -p "$INSTALL_DIR/backups"
   stamp="$(date +%Y%m%d-%H%M%S)"
   out="$INSTALL_DIR/backups/relay-desk-$stamp.tar.gz"
-  (umask 077; tar --exclude='data/node-credentials.key' --exclude='data/managed-tls' -czf "$out" -C "$INSTALL_DIR" data) || return 1
+  (umask 077; tar --exclude='data/node-credentials.key' --exclude='data/managed-tls' --exclude='data/access-request' --exclude='data/access-result' -czf "$out" -C "$INSTALL_DIR" data) || return 1
   say "备份已创建: $out"
   if [ -f "$DATA_DIR/managed-tls/active.pem" ]; then say "备份不含 HTTPS 私钥，跨机恢复需重新申请 IP 证书"; fi
   if [ -f "$DATA_DIR/node-credentials.key" ]; then
@@ -206,7 +381,18 @@ restore_data() { require_root; archive="${1:-}"; [ -f "$archive" ] || die "用�
 uninstall_service() {
   require_root; purge=0; [ "${1:-}" = "--purge" ] && purge=1
   if [ "$purge" -eq 1 ]; then printf '这会删除服务、程序、配置和 SQLite 数据。输入 DELETE 确认: '; read answer; [ "$answer" = "DELETE" ] || die "已取消"; fi
+  if [ -s /var/lib/emby-panel-lite-gateway/owner.json ] && [ -x "$BINARY" ]; then
+    "$BINARY" --gateway-remove || die "清理托管入口失败，请检查 Nginx 专用配置。未卸载服务"
+    if [ "$purge" -eq 0 ]; then
+      DATA_DIR="$DATA_DIR" "$BINARY" --local-only || die "无法保存本机恢复模式"
+      say "已移除本项目托管站点。重装时请重新选择域名托管。"
+    fi
+  fi
+  systemctl disable --now "$GATEWAY.socket" "$GATEWAY-renew.timer" 2>/dev/null || true
+  systemctl stop "$GATEWAY-renew.service" 2>/dev/null || true
+  rm -f "$UNIT_DIR/$GATEWAY.socket" "$UNIT_DIR/$GATEWAY@.service" "$UNIT_DIR/$GATEWAY-renew.service" "$UNIT_DIR/$GATEWAY-renew.timer"
   systemctl disable --now "$APP_NAME.service" 2>/dev/null || true; rm -f "$SERVICE_FILE"; systemctl daemon-reload
+  if [ "$purge" -eq 1 ]; then rm -rf /var/lib/emby-panel-lite-gateway; fi
   if [ "$purge" -eq 1 ]; then rm -rf "$INSTALL_DIR" "$CONFIG_DIR"; else rm -f "$BINARY" "$PREVIOUS"; say "SQLite 数据仍保留在 $DATA_DIR"; fi
   say "已卸载服务和程序"
 }
@@ -217,6 +403,7 @@ usage() { cat <<EOF
   update              下载校验后的 Release 二进制并重启，失败自动回滚
   start|stop|restart  启停服务
   status              查看服务状态
+  access              选择域名托管、已有反代、IP 直连或 SSH 恢复模式
   logs                查看并跟踪日志
   backup              备份 SQLite 数据
   restore <文件>      停服并恢复 SQLite 备份
@@ -281,7 +468,7 @@ service_menu() {
   while :; do
     choose_menu '服务管理' '安装或更新' '启动服务' '停止服务' '重启服务' '查看状态' '查看日志' '返回上一级'
     case "$MENU_RESULT" in
-      0) install_or_update || say '操作失败' ;;
+      0) (set -e; install_or_update interactive) ;;
       1) start_service || say '操作失败' ;;
       2) stop_service || say '操作失败' ;;
       3) restart_service || say '操作失败' ;;
@@ -293,14 +480,26 @@ service_menu() {
   done
 }
 
+reset_security() {
+  require_root
+  [ -x "$BINARY" ] || die "请先安装服务"
+  printf '将清除面板 IP 白名单和两步验证，重启会中断播放。输入 RESET 确认: '
+  read security_confirm
+  [ "$security_confirm" = RESET ] || return 0
+  DATA_DIR="$DATA_DIR" timeout 8s "$BINARY" --reset-security || die "重置失败"
+  systemctl restart "$APP_NAME.service"
+  say "已恢复密码登录，请重新配置安全选项"
+}
+
 account_menu() {
   while :; do
-    choose_menu '账号管理' '查看账号状态' '修改账号和密码' '重置密码并显示新密码' '返回上一级'
+    choose_menu '账号管理' '查看账号状态' '修改账号和密码' '重置密码并显示新密码' '清除白名单和两步验证' '返回上一级'
     case "$MENU_RESULT" in
       0) show_account_status || say '操作失败' ;;
       1) change_account || say '操作失败' ;;
       2) reset_account || say '操作失败' ;;
-      3|-1) return 0 ;;
+      3) reset_security || say '操作失败' ;;
+      4|-1) return 0 ;;
     esac
     printf '\n按 Enter 返回菜单...'; read _
   done
@@ -335,20 +534,23 @@ interactive_menu() {
     if command -v systemctl >/dev/null 2>&1; then service_state="$(systemctl is-active "$APP_NAME.service" 2>/dev/null || true)"; else service_state="未知"; fi
     [ -n "$service_state" ] || service_state="未安装"
     if [ -x "$BINARY" ] && command -v timeout >/dev/null 2>&1; then app_version="$(timeout 2s "$BINARY" --version 2>/dev/null || printf '旧版本')"; elif [ -x "$BINARY" ]; then app_version="已安装"; else app_version="未安装"; fi
-    choose_menu "主菜单  |  状态: $service_state  |  版本: $app_version" '服务管理' '账号管理' '数据管理' '卸载管理' '退出'
+    choose_menu "主菜单  |  状态: $service_state  |  版本: $app_version" '服务管理' '账号管理' '数据管理' '入口管理' '卸载管理' '退出'
     case "$MENU_RESULT" in
       0) service_menu ;;
       1) account_menu ;;
       2) data_menu ;;
-      3) uninstall_menu ;;
-      4|-1) return 0 ;;
+      3) access_menu || say '入口操作失败'; printf '\n按 Enter 返回菜单...'; read -r _ ;;
+      4) uninstall_menu ;;
+      5|-1) return 0 ;;
     esac
   done
 }
 
 load_config
 case "${1:-menu}" in
-  install|update) install_or_update ;;
+  install) if [ -t 0 ]; then install_or_update interactive; else install_or_update; fi ;;
+  update) install_or_update ;;
+  access) access_menu ;;
   start) start_service ;;
   stop) stop_service ;;
   restart) restart_service ;;

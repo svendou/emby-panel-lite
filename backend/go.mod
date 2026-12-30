@@ -5,11 +5,13 @@ go 1.26.0
 toolchain go1.26.12
 
 require (
+	github.com/pquerna/otp v1.5.0
 	golang.org/x/crypto v0.62.0
 	modernc.org/sqlite v1.39.1
 )
 
 require (
+	github.com/boombuler/barcode v1.0.1-0.20190219062509-6c824513bacc // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect

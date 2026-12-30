@@ -116,6 +116,9 @@ func isTunnel(r *http.Request) bool {
 func (s *Server) enforceProtocol(next http.Handler, addr string, panel bool) http.Handler {
 	_, port, _ := net.SplitHostPort(addr)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.domainRequest(w, r, panel, next) {
+			return
+		}
 		m := &s.certs
 		cert := m.current.Load()
 		if m.shared.Load() && cert == nil && !(panel && isTunnel(r)) {

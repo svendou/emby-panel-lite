@@ -98,7 +98,9 @@ func (s *Server) certificateLoop(ctx context.Context) {
 	defer ticker.Stop()
 	for {
 		m := &s.certs
-		if m.shared.Load() {
+		if s.domain() {
+			s.checkDomainHealth()
+		} else if m.shared.Load() {
 			m.mu.Lock()
 			if m.shared.Load() {
 				m.reloadShared(s.setting("publicHost", ""))
@@ -166,6 +168,9 @@ func (s *Server) certificateAction(action, host string, agree bool) error {
 	m := &s.certs
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if s.configuring() {
+		return errors.New("域名模式下由反向代理管理证书")
+	}
 	if m.manual {
 		return errors.New("当前使用外部证书，请在服务器上管理")
 	}

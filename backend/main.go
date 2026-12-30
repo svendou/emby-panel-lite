@@ -34,6 +34,8 @@ var webFS embed.FS
 var version = "dev"
 
 type Server struct {
+	guard       loginGuard
+	access      accessManager
 	certs       certificateManager
 	db          *sql.DB
 	client      *http.Client
@@ -88,6 +90,11 @@ func main() {
 		case "--version", "version":
 			fmt.Println(version)
 			return
+		case "--gateway-helper", "--gateway-renew", "--gateway-remove":
+			if err := gatewayMain(os.Args[1]); err != nil {
+				log.Fatal(err)
+			}
+			return
 		case "--account-status":
 			printAccountStatus()
 			return
@@ -113,19 +120,43 @@ func main() {
 		log.Fatal(err)
 	}
 
+	s := &Server{db: db, dataDir: dataDir, client: &http.Client{Timeout: 10 * time.Second}, portServers: map[int]*http.Server{}, sessions: map[string]time.Time{}}
+	if err := s.loadAccess(); err != nil {
+		log.Fatal(err)
+	}
+	if err := s.initLocal(); err != nil {
+		log.Fatal(err)
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "--init-domain" || os.Args[1] == "--local-only" || os.Args[1] == "--direct") {
+		if err := s.bootstrapCommand(os.Args[1:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--access-status" {
+		if s.domain() {
+			fmt.Printf("管理面板: %s\n公共代理: %s\n", s.displayPanel(), s.publicBase())
+		} else if s.localOnly() {
+			fmt.Println("当前仅本机监听，请使用 SSH 隧道或在脚本中重试域名配置")
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--reset-security" {
+		if _, err := db.Exec("UPDATE panel_security SET secret=NULL,last_step=0,allowlist='' WHERE id=1"); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	user, _, created, err := ensurePanelAccount(db)
 	if err != nil {
 		log.Fatal(err)
 	}
-	s := &Server{db: db, dataDir: dataDir, client: &http.Client{Timeout: 10 * time.Second}, portServers: map[int]*http.Server{}, sessions: map[string]time.Time{}}
 	if created {
 		log.Printf("panel account initialized: %s", user)
 	}
 	if err := s.loadCertificates(); err != nil {
 		log.Fatal(err)
 	}
-	go s.certificateLoop(context.Background())
-	go s.healthLoop(context.Background())
 
 	panelMux := http.NewServeMux()
 	panelMux.HandleFunc("/api/health", s.health)
@@ -139,6 +170,8 @@ func main() {
 	panelMux.HandleFunc("/api/traffic", s.traffic)
 	panelMux.HandleFunc("/api/settings", s.settings)
 	panelMux.HandleFunc("/api/certificate", s.certificateAPI)
+	panelMux.HandleFunc("/api/access", s.accessAPI)
+	panelMux.HandleFunc("/api/security", s.securityAPI)
 	static, _ := fs.Sub(webFS, "web")
 	panelMux.Handle("/", http.FileServer(http.FS(static)))
 
@@ -148,12 +181,7 @@ func main() {
 		proxyMux.HandleFunc("/proxy/", s.proxy)
 		proxyMux.HandleFunc("/wfc/", s.proxy)
 		proxyMux.HandleFunc("/", s.shortProxy)
-		go func() {
-			log.Printf("public relay listening on %s", proxyAddr)
-			if err := s.serve(&http.Server{Addr: proxyAddr, Handler: proxyMux}, false); err != nil {
-				log.Printf("public relay stopped: %v", err)
-			}
-		}()
+		s.access.media = &endpoint{addr: proxyAddr, handler: proxyMux}
 	}
 	s.reconcilePortProxies()
 
@@ -162,11 +190,23 @@ func main() {
 		addr = ":8788"
 	}
 	log.Printf("relay desk listening on %s, database %s", addr, filepath.Join(dataDir, "emby-panel.db"))
-	log.Fatal(s.serve(&http.Server{Addr: addr, Handler: s.withSessionAuth(withCORS(panelMux))}, true))
+	s.access.panel = &endpoint{addr: addr, handler: s.withSessionAuth(withCORS(panelMux)), panel: true}
+	if err := s.bindPair(s.localOnly()); err != nil {
+		log.Fatal(err)
+	}
+	s.startBootstrap()
+	go s.certificateLoop(context.Background())
+	s.healthLoop(context.Background())
 }
 
 func (s *Server) withSessionAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.allowedPanel(r) {
+			http.Error(w, "来源 IP 不在管理白名单，请通过 SSH 隧道恢复", 403)
+			return
+		}
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		if strings.HasPrefix(r.URL.Path, "/api/") && r.Method != http.MethodGet && r.Header.Get("Sec-Fetch-Site") != "" && r.Header.Get("Sec-Fetch-Site") != "same-origin" {
 			http.Error(w, "请从面板操作", http.StatusForbidden)
 			return
@@ -209,6 +249,8 @@ CREATE INDEX IF NOT EXISTS idx_traffic_events_created ON traffic_events(created_
 CREATE INDEX IF NOT EXISTS idx_traffic_events_node ON traffic_events(node_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_enabled_port_nodes ON nodes(public_port) WHERE ingress='port' AND enabled=1;
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS panel_security(id INTEGER PRIMARY KEY CHECK(id=1),allowlist TEXT NOT NULL DEFAULT '',secret BLOB,last_step INTEGER NOT NULL DEFAULT 0);
+INSERT OR IGNORE INTO panel_security(id) VALUES(1);
 INSERT OR IGNORE INTO settings(key,value) VALUES
  ('publicPort','58443'),('panelPort','58442'),('proxyPort','58443'),('upstream','wfc.vban.xyz');`)
 	if err != nil {
@@ -304,12 +346,17 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
 		return
 	}
-	var input struct{ Username, Password string }
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	var input struct{ Username, Password, Code string }
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&input); err != nil {
 		jsonErr(w, http.StatusBadRequest, err)
 		return
 	}
 	var user, salt, digest string
+	ip := s.clientIP(r)
+	if !s.guard.attempt(ip) {
+		http.Error(w, "登录失败次数过多，请在 10 分钟后重试", 429)
+		return
+	}
 	if err := s.db.QueryRow(`SELECT value FROM settings WHERE key='panel_username'`).Scan(&user); err != nil {
 		jsonErr(w, http.StatusUnauthorized, errors.New("invalid username or password"))
 		return
@@ -320,6 +367,15 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusUnauthorized, errors.New("invalid username or password"))
 		return
 	}
+	if ok, needed := s.checkCode(input.Code); !ok {
+		if needed {
+			http.Error(w, "请输入验证器动态码", 428)
+		} else {
+			http.Error(w, "动态码无效或已使用，请等待下一组", 403)
+		}
+		return
+	}
+	s.guard.success(ip)
 	token, err := randomToken(32)
 	if err != nil {
 		jsonErr(w, http.StatusInternalServerError, err)
@@ -328,7 +384,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.authMu.Lock()
 	s.sessions[token] = time.Now().Add(24 * time.Hour)
 	s.authMu.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: "relay_session", Value: token, Path: "/api/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 86400, Secure: r.TLS != nil})
+	http.SetCookie(w, &http.Cookie{Name: "relay_session", Value: token, Path: "/api/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 86400, Secure: s.viaHTTPS(r, true)})
 	jsonOut(w, map[string]any{"ok": true, "username": user})
 }
 
@@ -423,6 +479,9 @@ func (s *Server) setting(key, fallback string) string {
 }
 
 func (s *Server) publicBase() string {
+	if c := s.access.active.Load(); c != nil {
+		return "https://" + c.Media
+	}
 	host := s.setting("publicHost", "")
 	if host == "" {
 		if base := strings.TrimRight(os.Getenv("PUBLIC_BASE_URL"), "/"); base != "" {
@@ -443,7 +502,10 @@ func (s *Server) publicBase() string {
 
 func (s *Server) nodeShape(n Node) Node {
 	n.Mode = modeFor(n.Ingress)
-	if n.Ingress == "port" {
+	if n.Ingress == "port" && s.domain() {
+		n.Mode = "共享短地址"
+	}
+	if n.Ingress == "port" && !s.domain() {
 		base, err := url.Parse(s.publicBase())
 		if err == nil {
 			base.Host = net.JoinHostPort(base.Hostname(), strconv.Itoa(n.PublicPort))
@@ -475,6 +537,15 @@ func (s *Server) proxyPort() string {
 }
 
 func (s *Server) reconcilePortProxies() {
+	if s.localOnly() {
+		s.portMu.Lock()
+		defer s.portMu.Unlock()
+		for port, srv := range s.portServers {
+			_ = srv.Close()
+			delete(s.portServers, port)
+		}
+		return
+	}
 	rows, err := s.db.Query(`SELECT id,public_port FROM nodes WHERE ingress='port' AND enabled=1`)
 	if err != nil {
 		return
@@ -621,7 +692,7 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		nextEnabled := enabled == 0
-		if nextEnabled && ingress == "port" {
+		if nextEnabled && ingress == "port" && !s.localOnly() {
 			listener, err := net.Listen("tcp", ":"+strconv.Itoa(publicPort))
 			if err != nil {
 				http.Error(w, "端口已被占用或无法监听", 409)
@@ -714,11 +785,19 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		out["proxyPort"] = s.proxyPort()
-		if _, port, err := net.SplitHostPort(os.Getenv("LISTEN_ADDR")); err == nil {
-			out["panelPort"] = port
-		}
+		out["panelPort"] = panelPort()
 		out["publicBase"] = s.publicBase()
-		out["certificateWarning"] = s.certs.warning()
+		out["panelURL"] = s.displayPanel()
+		out["accessMode"] = "direct"
+		if s.access.local.Load() {
+			out["localOnly"] = "true"
+		}
+		if c := s.access.active.Load(); c != nil {
+			out["accessMode"] = c.Mode
+			out["certificateWarning"] = s.domainWarning()
+		} else {
+			out["certificateWarning"] = s.certs.warning()
+		}
 		jsonOut(w, out)
 		return
 	}
@@ -731,7 +810,7 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		s.certs.mu.Lock()
 		defer s.certs.mu.Unlock()
 		if host, ok := input["publicHost"]; ok && host != s.setting("publicHost", "") {
-			if s.certs.busy || s.certs.shared.Load() || (!s.certs.manual && s.certs.current.Load() != nil) {
+			if s.configuring() || s.certs.busy || s.certs.shared.Load() || (!s.certs.manual && s.certs.current.Load() != nil) {
 				http.Error(w, "请先停用自动 HTTPS 再更改公网 IP", 409)
 				return
 			}
@@ -928,11 +1007,13 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 	upstream.Path = targetPath
 	clientHost := r.Host
 	scheme := "http"
-	if r.TLS != nil {
+	if s.viaHTTPS(r, false) {
 		scheme = "https"
 	}
 
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	info, publicInfo := discoveryPath(rest)
+	info = info && r.Method == http.MethodGet
 	proxy.FlushInterval = -1
 	director := proxy.Director
 	proxy.Director = func(req *http.Request) {
@@ -943,6 +1024,12 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 		req.Host = upstream.Host
 		req.Header.Set("X-Relay-Node", strconv.FormatInt(id, 10))
 		req.Header.Set("X-Forwarded-Proto", scheme)
+		if info {
+			req.Header.Set("Accept-Encoding", "identity")
+			for _, h := range []string{"If-Modified-Since", "If-None-Match", "Range", "If-Range"} {
+				req.Header.Del(h)
+			}
+		}
 		cookies := req.Cookies()
 		req.Header.Del("Cookie")
 		for _, c := range cookies {
@@ -952,6 +1039,14 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 		}
 	}
 	proxy.ModifyResponse = func(resp *http.Response) error {
+		if info {
+			if publicInfo {
+				s.probeOrigin(resp, r.Header.Get("Origin"))
+			}
+			if err := rewriteDiscovery(resp, s.advertisedAddress(r, entry)); err != nil {
+				return err
+			}
+		}
 		if location := resp.Header.Get("Location"); location != "" {
 			if parsed, err := url.Parse(location); err == nil && parsed.Host == upstream.Host {
 				parsed.Scheme = scheme

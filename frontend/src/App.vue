@@ -2,6 +2,8 @@
 import {computed, onMounted, onUnmounted, ref, watch} from 'vue'
 import NodeDialog from './components/NodeDialog.vue'
 import CertificatePanel from './components/CertificatePanel.vue'
+import AccessPanel from './components/AccessPanel.vue'
+import SecurityPanel from './components/SecurityPanel.vue'
 import Icon from './components/Icon.vue'
 
 const nav = {overview:'总览',nodes:'节点',traffic:'流量',account:'账号管理',settings:'设置'}
@@ -9,6 +11,7 @@ const headings = {overview:'服务总览',nodes:'线路节点',traffic:'流量�
 const view = ref('overview')
 const auth = ref(null)
 const login = ref({username:'',password:''})
+const needCode=ref(false)
 const account = ref({username:'',password:'',confirm:''})
 const username = ref('')
 const message = ref('')
@@ -50,6 +53,8 @@ function reset() {
   clearTimeout(pollTimer)
   modal.value=null
   auth.value=false
+  needCode.value=false
+  login.value.code=''
   login.value.password=''
   account.value={username:'',password:'',confirm:''}
   nodes.value=[]
@@ -62,7 +67,7 @@ function reset() {
 }
 async function api(path,method='GET',body,headers={}) {
   const controller = new AbortController()
-  const timer=setTimeout(()=>controller.abort(),path.endsWith('refresh')?90000:15000)
+  const timer=setTimeout(()=>controller.abort(),path.endsWith('refresh')||path==='/api/access'?90000:15000)
   try {
     const res=await fetch(path,{method,cache:'no-store',credentials:'same-origin',signal:controller.signal,
       headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)})
@@ -70,6 +75,7 @@ async function api(path,method='GET',body,headers={}) {
       location.replace('https://'+location.host+'/')
       throw Error('HTTPS 已启用，正在切换…')
     }
+    if(res.status===428 && path==='/api/login')needCode.value=true
     if (res.status===401) {
       if (path==='/api/login') throw Error('账号或密码错误')
       reset()
@@ -119,11 +125,14 @@ async function refresh(probe=false,initial=false){
   }
 }
 async function enter(user) {
+  needCode.value=false
+  login.value.code=''
   username.value=account.value.username=user
   login.value.password=''
   await refresh(false,true)
   if (message.value) return
   auth.value=true
+  if(location.hash==='#confirm-access')view.value='settings'
   schedule()
 }
 async function signIn() {
@@ -233,6 +242,7 @@ onUnmounted(()=>{
       <h1>登录管理面板</h1>
       <label>账号<input v-model="login.username" autocomplete="username" required autofocus placeholder="输入管理账号"></label>
       <label>密码<input v-model="login.password" type="password" autocomplete="current-password" required placeholder="输入管理密码"></label>
+      <label v-if="needCode">验证器动态码<input v-model="login.code" autocomplete="one-time-code" inputmode="numeric" maxlength="6" required placeholder="输入 6 位动态码"></label>
       <p v-if="message" :role="message.startsWith('已保存')?'status':'alert'">{{ message }}</p>
       <button class="primary" :disabled="working">{{ working?'登录中…':'登录' }}<Icon name="arrow"/></button>
     </form>
@@ -282,7 +292,7 @@ onUnmounted(()=>{
         <section v-if="view==='nodes'||view==='overview'" class="card ledger" :class="{compact:view==='overview'}">
           <div v-if="view==='overview'" class="line panel-title"><h2>节点状态</h2><button class="link" @click="view='nodes'">管理节点<Icon name="arrow"/></button></div>
           <div class="row columns" v-if="visible.length" aria-hidden="true">
-            <span>节点 / 入口模式</span><span>客户端地址 / 上游</span><span>累计流量</span><span>状态</span><span>操作</span>
+            <span>节点 / 入口模式</span><span>客户端地址 / 上游</span><span>累计流量</span><span>上游状态</span><span>操作</span>
           </div>
           <article class="row" v-for="node in visible" :key="node.id">
             <div class="identity">
@@ -326,7 +336,8 @@ onUnmounted(()=>{
           <p v-else>暂无流量记录</p>
           <div class="line quota" v-if="view==='traffic'"><span>月度参考额度 {{ size(traffic.quota) }}</span><b>已使用 {{percent}}%</b></div>
         </section>
-        <form class="card profile" v-if="view==='account'" @submit.prevent="saveAccount">
+        <section v-if="view==='account'" class="settings">
+        <form class="card profile" @submit.prevent="saveAccount">
           <h2><Icon name="user"/>当前账号 · {{ username }}</h2>
           <label>管理账号<input v-model="account.username" autocomplete="username" required></label>
           <div class="pair">
@@ -335,7 +346,10 @@ onUnmounted(()=>{
           </div>
           <button class="primary" :disabled="working">保存并重新登录</button>
         </form>
+        <SecurityPanel :api="api"/>
+        </section>
         <section v-if="view==='settings'" class="settings">
+          <AccessPanel :settings="settings" :api="api">
           <form class="card profile" @submit.prevent="saveHost">
             <h2><Icon name="link"/>代理入口</h2>
             <label>公网 IP 或域名<input v-model="host" :readonly="hostLocked" required placeholder="填写主机，不含协议和端口"></label>
@@ -345,6 +359,7 @@ onUnmounted(()=>{
             <button v-else class="primary" :disabled="working">保存公网地址</button>
           </form>
           <CertificatePanel :key="settings.publicHost" :api="api" :host="host" @lock="hostLocked=$event" @changed="refresh(false,true)" />
+          </AccessPanel>
           <article class="card profile">
             <h2><Icon name="database"/>数据存储</h2>
             <dl>

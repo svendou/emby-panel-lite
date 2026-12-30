@@ -190,13 +190,17 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		in.Enabled = old.Enabled
 	}
 	if in.Ingress == "port" {
+		if s.localOnly() && (old.Ingress != "port" || in.PublicPort != old.PublicPort) {
+			http.Error(w, "域名模式统一使用影视入口", 409)
+			return
+		}
 		port := strconv.Itoa(in.PublicPort)
 		_, panel, _ := net.SplitHostPort(os.Getenv("LISTEN_ADDR"))
 		if in.PublicPort < 1 || in.PublicPort > 65535 || port == panel || port == os.Getenv("PANEL_PORT") || port == s.proxyPort() {
 			http.Error(w, "请使用 1 到 65535 之间的端口，避开面板和公共代理端口", 400)
 			return
 		}
-		if in.Enabled && (old.Ingress != "port" || old.PublicPort != in.PublicPort) {
+		if !s.domain() && in.Enabled && (old.Ingress != "port" || old.PublicPort != in.PublicPort) {
 			listener, err := net.Listen("tcp", ":"+port)
 			if err != nil {
 				http.Error(w, "端口已被占用或无法监听", 409)
