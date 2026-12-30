@@ -220,7 +220,7 @@ choose_menu() {
       down) menu_index=$((menu_index + 1)); [ "$menu_index" -ge "$menu_count" ] && menu_index=0 ;;
       enter) MENU_RESULT=$menu_index; return 0 ;;
       0) MENU_RESULT=-1; return 0 ;;
-      [0-9]*) MENU_RESULT=$key; return 0 ;;
+      [1-9]) MENU_RESULT=$((key - 1)); return 0 ;;
     esac
   done
 }
