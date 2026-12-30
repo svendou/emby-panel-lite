@@ -221,10 +221,13 @@ func (s *Server) setting(key, fallback string) string {
 }
 
 func (s *Server) publicBase() string {
-	if value := strings.TrimRight(os.Getenv("PUBLIC_BASE_URL"), "/"); value != "" {
-		return value
+	host := s.setting("publicHost", "")
+	if host == "" {
+		if base := strings.TrimRight(os.Getenv("PUBLIC_BASE_URL"), "/"); base != "" {
+			return base
+		}
+		host = "127.0.0.1"
 	}
-	host := s.setting("publicHost", "127.0.0.1")
 	port := os.Getenv("PROXY_PORT")
 	if port == "" {
 		port = s.setting("publicPort", "58443")
