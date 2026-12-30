@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -27,8 +29,10 @@ import (
 var webFS embed.FS
 
 type Server struct {
-	db     *sql.DB
-	client *http.Client
+	db          *sql.DB
+	client      *http.Client
+	portMu      sync.Mutex
+	portServers map[int]*http.Server
 }
 
 type Node struct {
@@ -82,7 +86,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	s := &Server{db: db, client: &http.Client{Timeout: 10 * time.Second}}
+	s := &Server{db: db, client: &http.Client{Timeout: 10 * time.Second}, portServers: map[int]*http.Server{}}
 	go s.healthLoop(context.Background())
 
 	panelMux := http.NewServeMux()
@@ -98,20 +102,50 @@ func main() {
 	if proxyAddr != "" {
 		proxyMux := http.NewServeMux()
 		proxyMux.HandleFunc("/proxy/", s.proxy)
+		proxyMux.HandleFunc("/wfc/", s.proxy)
 		go func() {
 			log.Printf("public relay listening on %s", proxyAddr)
-			if err := http.ListenAndServe(proxyAddr, proxyMux); err != nil {
+			if err := s.listen(proxyAddr, proxyMux, false); err != nil {
 				log.Printf("public relay stopped: %v", err)
 			}
 		}()
 	}
+	s.reconcilePortProxies()
 
 	addr := os.Getenv("LISTEN_ADDR")
 	if addr == "" {
 		addr = ":8788"
 	}
 	log.Printf("relay desk listening on %s, database %s", addr, filepath.Join(dataDir, "emby-panel.db"))
-	log.Fatal(http.ListenAndServe(addr, withCORS(panelMux)))
+	log.Fatal(s.listen(addr, withBasicAuth(withCORS(panelMux)), true))
+}
+
+func (s *Server) listen(addr string, handler http.Handler, panel bool) error {
+	cert, key := os.Getenv("TLS_CERT_FILE"), os.Getenv("TLS_KEY_FILE")
+	if cert != "" && key != "" {
+		log.Printf("https listener on %s", addr)
+		return http.ListenAndServeTLS(addr, cert, key, handler)
+	}
+	if panel {
+		log.Printf("http panel listener on %s", addr)
+	}
+	return http.ListenAndServe(addr, handler)
+}
+
+func withBasicAuth(next http.Handler) http.Handler {
+	user, pass := os.Getenv("PANEL_USER"), os.Getenv("PANEL_PASSWORD")
+	if user == "" || pass == "" {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUser, gotPass, ok := r.BasicAuth()
+		if !ok || gotUser != user || gotPass != pass {
+			w.Header().Set("WWW-Authenticate", `Basic realm="Relay Desk"`)
+			http.Error(w, "authentication required", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func migrate(db *sql.DB) error {
@@ -140,7 +174,7 @@ CREATE INDEX IF NOT EXISTS idx_traffic_events_created ON traffic_events(created_
 CREATE INDEX IF NOT EXISTS idx_traffic_events_node ON traffic_events(node_id);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 INSERT OR IGNORE INTO settings(key,value) VALUES
- ('publicHost','216.36.90.135'),('publicPort','443'),('upstream','wfc.vban.xyz');`)
+ ('publicHost','117.72.32.123'),('publicPort','58443'),('panelPort','58442'),('proxyPort','58443'),('upstream','wfc.vban.xyz');`)
 	return err
 }
 
@@ -191,13 +225,78 @@ func (s *Server) publicBase() string {
 	if port == "80" {
 		return "http://" + host
 	}
-	return "http://" + host + ":" + port
+	scheme := "http"
+	if os.Getenv("TLS_CERT_FILE") != "" && os.Getenv("TLS_KEY_FILE") != "" {
+		scheme = "https"
+	}
+	return scheme + "://" + host + ":" + port
 }
 
 func (s *Server) nodeShape(n Node) Node {
 	n.Mode = modeFor(n.Ingress)
-	n.PublicURL = fmt.Sprintf("%s/proxy/%d", s.publicBase(), n.ID)
+	if n.Ingress == "port" {
+		base, err := url.Parse(s.publicBase())
+		if err == nil {
+			base.Host = net.JoinHostPort(base.Hostname(), strconv.Itoa(n.PublicPort))
+			n.PublicURL = strings.TrimRight(base.String(), "/")
+		} else {
+			n.PublicURL = fmt.Sprintf("%s:%d", s.publicBase(), n.PublicPort)
+		}
+	} else if n.Ingress == "path" {
+		n.PublicURL = fmt.Sprintf("%s/wfc/%d", s.publicBase(), n.ID)
+	} else {
+		n.PublicURL = fmt.Sprintf("%s/proxy/%d", s.publicBase(), n.ID)
+	}
 	return n
+}
+
+func (s *Server) proxyPort() string {
+	addr := os.Getenv("PROXY_ADDR")
+	if i := strings.LastIndex(addr, ":"); i >= 0 {
+		return addr[i+1:]
+	}
+	return s.setting("publicPort", "58443")
+}
+
+func (s *Server) reconcilePortProxies() {
+	rows, err := s.db.Query(`SELECT id,public_port FROM nodes WHERE ingress='port' AND enabled=1`)
+	if err != nil {
+		return
+	}
+	desired := map[int]int64{}
+	for rows.Next() {
+		var id int64
+		var port int
+		if rows.Scan(&id, &port) == nil {
+			desired[port] = id
+		}
+	}
+	_ = rows.Close()
+	s.portMu.Lock()
+	defer s.portMu.Unlock()
+	for port, srv := range s.portServers {
+		if _, ok := desired[port]; !ok {
+			_ = srv.Close()
+			delete(s.portServers, port)
+		}
+	}
+	for port, id := range desired {
+		if _, ok := s.portServers[port]; ok {
+			continue
+		}
+		addr := fmt.Sprintf("0.0.0.0:%d", port)
+		nodeID := id
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.proxyForNode(w, r, nodeID, strings.TrimPrefix(r.URL.Path, "/"))
+		})
+		srv := &http.Server{Addr: addr, Handler: handler}
+		s.portServers[port] = srv
+		go func(port int, server *http.Server) {
+			if err := s.listen(server.Addr, server.Handler, false); err != nil {
+				log.Printf("port proxy %d stopped: %v", port, err)
+			}
+		}(port, srv)
+	}
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
@@ -265,6 +364,14 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 400, errors.New("invalid ingress mode"))
 		return
 	}
+	if input.Ingress == "port" {
+		panelPort := os.Getenv("PANEL_PORT")
+		proxyPort := s.proxyPort()
+		if strconv.Itoa(input.PublicPort) == panelPort || strconv.Itoa(input.PublicPort) == proxyPort {
+			jsonErr(w, 400, errors.New("独立端口不能占用面板或公共代理端口"))
+			return
+		}
+	}
 	result, err := s.db.Exec(`INSERT INTO nodes(name,target_url,public_port,ingress,status,enabled) VALUES(?,?,?,?,?,?)`, input.Name, input.TargetURL, input.PublicPort, input.Ingress, "checking", boolInt(input.Enabled))
 	if err != nil {
 		jsonErr(w, 500, err)
@@ -273,6 +380,7 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 	id, _ := result.LastInsertId()
 	node := s.nodeShape(Node{ID: id, Name: input.Name, TargetURL: input.TargetURL, PublicPort: input.PublicPort, Ingress: input.Ingress, Status: "checking", Enabled: input.Enabled, Updated: "刚刚"})
 	go s.checkNode(id)
+	s.reconcilePortProxies()
 	jsonOut(w, map[string]any{"node": node})
 }
 
@@ -303,6 +411,7 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 		if nextEnabled {
 			go s.checkNode(id)
 		}
+		s.reconcilePortProxies()
 		jsonOut(w, map[string]any{"status": nextStatus, "enabled": nextEnabled})
 	case http.MethodDelete:
 		if _, err := s.db.Exec(`DELETE FROM nodes WHERE id=?`, id); err != nil {
@@ -310,6 +419,7 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, _ = s.db.Exec(`DELETE FROM traffic_events WHERE node_id=?`, id)
+		s.reconcilePortProxies()
 		jsonOut(w, map[string]bool{"deleted": true})
 	default:
 		jsonErr(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
@@ -441,16 +551,29 @@ func (s *Server) checkAllNodes() {
 }
 
 func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
-	raw := strings.TrimPrefix(r.URL.Path, "/proxy/")
+	prefix := "/proxy/"
+	if strings.HasPrefix(r.URL.Path, "/wfc/") {
+		prefix = "/wfc/"
+	}
+	raw := strings.TrimPrefix(r.URL.Path, prefix)
 	parts := strings.SplitN(raw, "/", 2)
 	id, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil {
 		http.Error(w, "invalid relay id", 400)
 		return
 	}
+	rest := ""
+	if len(parts) == 2 {
+		rest = parts[1]
+	}
+	s.proxyForNode(w, r, id, rest)
+}
+
+func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, rest string) {
 	var target string
 	var enabled int
-	if err := s.db.QueryRow(`SELECT target_url,enabled FROM nodes WHERE id=?`, id).Scan(&target, &enabled); err != nil {
+	var ingress string
+	if err := s.db.QueryRow(`SELECT target_url,enabled,ingress FROM nodes WHERE id=?`, id).Scan(&target, &enabled, &ingress); err != nil {
 		http.Error(w, "relay not found", 404)
 		return
 	}
@@ -465,8 +588,8 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	requestPath := "/"
-	if len(parts) == 2 && parts[1] != "" {
-		requestPath += parts[1]
+	if rest != "" {
+		requestPath += rest
 	}
 	originalQuery := r.URL.RawQuery
 	targetPath := path.Join(upstream.Path, requestPath)
@@ -493,7 +616,13 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
 			if parsed, err := url.Parse(location); err == nil && parsed.Host == upstream.Host {
 				parsed.Scheme = "http"
 				parsed.Host = clientHost
-				parsed.Path = "/proxy/" + strconv.FormatInt(id, 10) + "/" + strings.TrimPrefix(parsed.Path, "/")
+				if ingress == "port" {
+					parsed.Path = "/" + strings.TrimPrefix(parsed.Path, "/")
+				} else if ingress == "path" {
+					parsed.Path = "/wfc/" + strconv.FormatInt(id, 10) + "/" + strings.TrimPrefix(parsed.Path, "/")
+				} else {
+					parsed.Path = "/proxy/" + strconv.FormatInt(id, 10) + "/" + strings.TrimPrefix(parsed.Path, "/")
+				}
 				resp.Header.Set("Location", parsed.String())
 			}
 		}

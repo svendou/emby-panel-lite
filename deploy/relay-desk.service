@@ -5,6 +5,7 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/emby-panel-lite
+EnvironmentFile=-/etc/relay-desk/relay-desk.env
 Environment=DATA_DIR=/opt/emby-panel-lite/data
 Environment=LISTEN_ADDR=0.0.0.0:58442
 Environment=PROXY_ADDR=0.0.0.0:58443

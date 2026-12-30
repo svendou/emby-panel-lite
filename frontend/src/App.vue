@@ -7,7 +7,7 @@ const saving = ref(false)
 const toast = ref('')
 const nodes = ref([])
 const traffic = ref({today: 0, month: 0, quota: 1500, requests: 0})
-const settings = ref({publicHost: '117.72.32.123', publicPort: 58443, upstream: 'wfc.vban.xyz'})
+const settings = ref({publicHost: '117.72.32.123', publicPort: 58443, panelPort: 58442, proxyPort: 58443, upstream: 'wfc.vban.xyz'})
 const form = ref({name: '', targetUrl: 'https://', publicPort: 58443, ingress: 'root', enabled: true})
 const scrollY = ref(0)
 const maskProgress = ref(0)
@@ -150,7 +150,7 @@ onBeforeUnmount(() => { window.removeEventListener('scroll', onScroll); cancelAn
           <article class="glass-card console-card">
             <div class="console-card-head"><span>公共代理</span><span class="card-status"><i class="live-dot"></i>HTTP</span></div>
             <div class="entry-value">{{ settings.publicHost }}</div>
-            <div class="entry-port">端口 {{ settings.publicPort }}</div>
+            <div class="entry-port">端口 {{ settings.proxyPort || settings.publicPort || 58443 }}</div>
             <div class="console-card-foot"><span>代理入口</span><b>已配置</b></div>
           </article>
         </section>
@@ -185,7 +185,7 @@ onBeforeUnmount(() => { window.removeEventListener('scroll', onScroll); cancelAn
 
       <section v-else-if="activeView === 'traffic'" class="inner-view section reveal-item"><div class="section-heading"><div><span class="section-kicker">BANDWIDTH LEDGER</span><h1>流量账本</h1><p>反代视频会产生回源和出站流量，统计数据保存在 SQLite。</p></div></div><div class="traffic-surface"><div class="glass-card traffic-chart"><div class="chart-title"><span>累计流量</span><b>{{ prettyGB(traffic.month) }}</b></div><div class="chart"><i v-for="(h,i) in [28,42,35,54,47,63,52,78,60,86,70,94,78,88,66,73,48,56,40,44]" :key="i" :style="{height:h+'%'}"></i></div><div class="chart-axis"><span>本月 01</span><span>今天</span></div></div><div class="hero-color-card field-emerald quota-card"><span class="section-kicker">MONTHLY QUOTA</span><b>{{ quotaPercent }}%</b><p>已使用本月配额</p><div class="quota-bar"><i :style="{width:quotaPercent+'%'}"></i></div><small>{{ prettyGB(traffic.quota - traffic.month) }} remaining</small></div></div></section>
 
-      <section v-else class="inner-view section reveal-item"><div class="section-heading"><div><span class="section-kicker">LOCAL CONFIGURATION</span><h1>运行设置</h1><p>管理公开代理入口和本地服务，不需要外部数据库。</p></div></div><div class="settings-surface"><article class="glass-card setting-card"><span class="setting-symbol">⌁</span><span class="section-kicker">PUBLIC RELAY</span><h3>代理入口</h3><p>客户端连接时使用的地址</p><label>IP 地址<input v-model="settings.publicHost"></label><label>代理端口<input v-model="settings.publicPort" type="number"></label><button class="ink-button" @click="saveSettings">保存设置 <span>↗</span></button></article><article class="glass-card setting-card"><span class="setting-symbol">▦</span><span class="section-kicker">LOCAL STORAGE</span><h3>数据存储</h3><p>轻量、可靠、随服务启动</p><div class="setting-line"><span>数据库</span><b>SQLite 3 / WAL</b></div><div class="setting-line"><span>文件位置</span><code>./data/emby-panel.db</code></div><div class="setting-line"><span>节点数量</span><b>{{ nodes.length }} 条记录</b></div><button class="quiet-button" @click="flash('备份文件已准备')">导出配置备份</button></article></div></section>
+      <section v-else class="inner-view section reveal-item"><div class="section-heading"><div><span class="section-kicker">LOCAL CONFIGURATION</span><h1>运行设置</h1><p>管理公开代理入口和本地服务，不需要外部数据库。</p></div></div><div class="settings-surface"><article class="glass-card setting-card"><span class="setting-symbol">⌁</span><span class="section-kicker">PUBLIC RELAY</span><h3>代理入口</h3><p>客户端连接时使用的地址</p><label>IP 地址<input v-model="settings.publicHost"></label><label>面板端口<input v-model="settings.panelPort" type="number"></label><label>影视代理端口<input v-model="settings.proxyPort" type="number"></label><button class="ink-button" @click="saveSettings">保存设置 <span>↗</span></button></article><article class="glass-card setting-card"><span class="setting-symbol">▦</span><span class="section-kicker">LOCAL STORAGE</span><h3>数据存储</h3><p>轻量、可靠、随服务启动</p><div class="setting-line"><span>数据库</span><b>SQLite 3 / WAL</b></div><div class="setting-line"><span>文件位置</span><code>./data/emby-panel.db</code></div><div class="setting-line"><span>节点数量</span><b>{{ nodes.length }} 条记录</b></div><button class="quiet-button" @click="flash('备份文件已准备')">导出配置备份</button></article></div></section>
     </main>
 
     <footer class="site-footer"><span>Relay Desk / local-first control plane</span><span>Vue 3 · Go · SQLite</span></footer>

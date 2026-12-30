@@ -156,3 +156,19 @@ docker compose up -d --remove-orphans
 
 如果需要从源码本地构建，把 `image:` 换成 `build: .`，然后执行 `docker compose up -d --build`。
 
+## 二进制管理脚本
+
+Release 会提供 `relay-desk-linux-amd64`、`relay-desk-linux-arm64`、SHA256 文件和管理脚本。脚本不会拉取完整源码：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/svendou/emby-panel-lite/v0.3.2/deploy/relay-desk.sh -o relay-desk.sh
+chmod +x relay-desk.sh
+PUBLIC_HOST=你的服务器IP PANEL_PORT=58442 PROXY_PORT=58443 ./relay-desk.sh install
+```
+
+脚本支持 `install`、`update`、`start`、`stop`、`restart`、`status`、`logs`、`backup`、`restore` 和 `uninstall`。更新会校验 SHA256，保留旧二进制，启动失败时自动回滚。配置保存在 `/etc/relay-desk/relay-desk.env`，SQLite 数据保存在 `/opt/emby-panel-lite/data`。
+
+面板默认启用 Basic Auth，账号密码也保存在 `/etc/relay-desk/relay-desk.env`。面板端口是 `58442`，影视代理端口是 `58443`。没有域名和可信证书时，建议只给自己的 IP 放行 `58442`。需要 HTTPS 时，可以设置 `TLS_CERT_FILE` 和 `TLS_KEY_FILE`，或者在前面使用已经配置证书的 Nginx/Caddy。
+
+节点模式说明如下。`root` 使用 `/proxy/{节点ID}`，`path` 使用 `/wfc/{节点ID}`，`port` 会监听节点填写的独立端口。独立端口不能占用面板端口和公共代理端口。
+
