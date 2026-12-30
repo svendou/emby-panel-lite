@@ -124,7 +124,12 @@ logs_service() { journalctl -u "$APP_NAME.service" -n "${LINES:-100}" -f; }
 show_account_status() {
   require_root
   [ -x "$BINARY" ] || { say "程序尚未安装"; return 1; }
-  DATA_DIR="$DATA_DIR" "$BINARY" --account-status
+  if command -v timeout >/dev/null 2>&1; then
+    DATA_DIR="$DATA_DIR" timeout 5s "$BINARY" --account-status || { say "当前版本不支持账号状态查询，请先执行服务管理中的安装或更新"; return 1; }
+  else
+    say "请先执行服务管理中的安装或更新，再查看账号状态"
+    return 1
+  fi
 }
 reset_account() {
   require_root; require_command systemctl
@@ -281,7 +286,7 @@ interactive_menu() {
   while :; do
     if command -v systemctl >/dev/null 2>&1; then service_state="$(systemctl is-active "$APP_NAME.service" 2>/dev/null || true)"; else service_state="未知"; fi
     [ -n "$service_state" ] || service_state="未安装"
-    if [ -x "$BINARY" ]; then app_version="$($BINARY --version 2>/dev/null || printf '未知')"; else app_version="未安装"; fi
+    if [ -x "$BINARY" ] && command -v timeout >/dev/null 2>&1; then app_version="$(timeout 2s "$BINARY" --version 2>/dev/null || printf '旧版本')"; elif [ -x "$BINARY" ]; then app_version="已安装"; else app_version="未安装"; fi
     choose_menu "主菜单  |  状态: $service_state  |  版本: $app_version" '服务管理' '账号管理' '数据管理' '卸载管理' '退出'
     case "$MENU_RESULT" in
       0) service_menu ;;
