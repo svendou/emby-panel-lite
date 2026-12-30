@@ -142,8 +142,41 @@ usage() { cat <<EOF
 EOF
 }
 
+interactive_menu() {
+  while :; do
+    printf '\nRelay Desk 管理菜单\n'
+    printf '1) 安装或更新\n'
+    printf '2) 启动服务\n'
+    printf '3) 停止服务\n'
+    printf '4) 重启服务\n'
+    printf '5) 查看状态\n'
+    printf '6) 查看日志\n'
+    printf '7) 备份 SQLite\n'
+    printf '8) 恢复 SQLite\n'
+    printf '9) 卸载并保留数据\n'
+    printf '10) 卸载并删除全部数据\n'
+    printf '0) 退出\n'
+    printf '请选择: '
+    read choice
+    case "$choice" in
+      1) install_or_update || say '操作失败' ;;
+      2) start_service || say '操作失败' ;;
+      3) stop_service || say '操作失败' ;;
+      4) restart_service || say '操作失败' ;;
+      5) status_service || say '操作失败' ;;
+      6) logs_service || say '操作失败' ;;
+      7) backup_data || say '操作失败' ;;
+      8) printf '备份文件路径: '; read archive; restore_data "$archive" || say '操作失败' ;;
+      9) uninstall_service || say '操作失败' ;;
+      10) uninstall_service --purge || say '操作失败' ;;
+      0) return 0 ;;
+      *) say '无效选项' ;;
+    esac
+  done
+}
+
 load_config
-case "${1:-install}" in
+case "${1:-menu}" in
   install|update) install_or_update ;;
   start) start_service ;;
   stop) stop_service ;;
@@ -153,6 +186,7 @@ case "${1:-install}" in
   backup) backup_data ;;
   restore) restore_data "${2:-}" ;;
   uninstall) uninstall_service "${2:-}" ;;
+  menu) interactive_menu ;;
   help|-h|--help) usage ;;
   *) die "未知命令: $1" ;;
 esac
