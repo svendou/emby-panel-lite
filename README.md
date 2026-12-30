@@ -160,11 +160,19 @@ docker compose up -d --remove-orphans
 
 Release 会提供 `relay-desk-linux-amd64`、`relay-desk-linux-arm64`、SHA256 文件和管理脚本。脚本不会拉取完整源码：
 
+一键安装可以直接运行下面这一行。脚本会自动识别服务器 IP，并使用面板 `58442` 和影视代理 `58443`。
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/svendou/emby-panel-lite/v0.4.3/deploy/relay-desk.sh -o relay-desk.sh
-chmod +x relay-desk.sh
-PUBLIC_HOST=你的服务器IP PANEL_PORT=58442 PROXY_PORT=58443 ./relay-desk.sh install
+bash <(curl -fsSL https://raw.githubusercontent.com/svendou/emby-panel-lite/main/deploy/relay-desk.sh)
 ```
+
+也可以显式指定公网 IP：
+
+```bash
+PUBLIC_HOST=你的服务器IP PANEL_PORT=58442 PROXY_PORT=58443 bash <(curl -fsSL https://raw.githubusercontent.com/svendou/emby-panel-lite/main/deploy/relay-desk.sh) install
+```
+
+脚本的无参数模式会安装或更新服务。需要管理服务时可以继续传入 `update`、`start`、`stop`、`restart`、`status`、`logs`、`backup`、`restore` 或 `uninstall`。
 
 脚本支持 `install`、`update`、`start`、`stop`、`restart`、`status`、`logs`、`backup`、`restore` 和 `uninstall`。更新会校验 SHA256，保留旧二进制，启动失败时自动回滚。配置保存在 `/etc/relay-desk/relay-desk.env`，SQLite 数据保存在 `/opt/emby-panel-lite/data`。
 

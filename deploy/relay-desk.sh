@@ -143,7 +143,7 @@ EOF
 }
 
 load_config
-case "${1:-help}" in
+case "${1:-install}" in
   install|update) install_or_update ;;
   start) start_service ;;
   stop) stop_service ;;
