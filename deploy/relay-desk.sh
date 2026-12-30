@@ -95,20 +95,32 @@ EOF
   chmod 0644 "$SERVICE_FILE"; systemctl daemon-reload
 }
 
+account_was_initialized() {
+  [ -f "$DATA_DIR/emby-panel.db" ] || return 1
+  [ -x "$BINARY" ] || return 1
+  command -v timeout >/dev/null 2>&1 || return 1
+  status="$(DATA_DIR="$DATA_DIR" timeout 5s "$BINARY" --account-status 2>/dev/null || true)"
+  printf '%s' "$status" | grep -q '^密码: 已设置'
+}
+
 install_or_update() {
-  require_root; require_command systemctl; write_config; initial_panel_user="${PANEL_USER:-}"; initial_panel_password="${PANEL_PASSWORD:-}"; download_binary; write_service
+  require_root; require_command systemctl;
+  account_initialized=0; account_was_initialized && account_initialized=1 || true
+  write_config; initial_panel_user="${PANEL_USER:-}"; initial_panel_password=""
+  [ "$account_initialized" -eq 0 ] && initial_panel_password="${PANEL_PASSWORD:-}"
+  download_binary; write_service
   systemctl enable "$APP_NAME.service" >/dev/null
   if ! systemctl restart "$APP_NAME.service" 2>/dev/null; then
     [ -f "$PREVIOUS" ] && cp -p "$PREVIOUS" "$BINARY" && systemctl restart "$APP_NAME.service" || true
   fi
   sleep 1
   systemctl is-active --quiet "$APP_NAME.service" || { systemctl status "$APP_NAME.service" --no-pager; die "服务启动失败，旧版本已尝试回滚"; }
+  sed -i '/^PANEL_USER=/d;/^PANEL_PASSWORD=/d' "$ENV_FILE"
   if [ -n "$initial_panel_password" ]; then
-    sed -i '/^PANEL_USER=/d;/^PANEL_PASSWORD=/d' "$ENV_FILE"
     say "管理账号已保存到 SQLite"
     say "初始登录账号: $initial_panel_user"
     say "初始登录密码: $initial_panel_password"
-    say "登录后可在面板设置中修改账号和密码"
+    say "登录后可在账号管理中修改账号和密码"
   fi
   say "服务已运行"
   say "管理面板: http://$PUBLIC_HOST:$PANEL_PORT"
@@ -152,6 +164,25 @@ EOF
   say "管理账号已重置"
   say "账号: $new_user"
   say "密码: $new_password"
+}
+change_account() {
+  require_root
+  current_user="admin"
+  if [ -x "$BINARY" ] && command -v timeout >/dev/null 2>&1; then
+    current_user="$(DATA_DIR="$DATA_DIR" timeout 5s "$BINARY" --account-status 2>/dev/null | sed -n 's/^账号: //p' | head -n 1)"
+  fi
+  [ -n "$current_user" ] || current_user="admin"
+  printf '新账号 [%s]: ' "$current_user"
+  read -r new_user
+  [ -n "$new_user" ] || new_user="$current_user"
+  printf '新密码（至少 8 位）: '
+  if [ -n "${BASH_VERSION:-}" ]; then read -r -s new_password; else read -r new_password; fi
+  printf '\n再次输入新密码: '
+  if [ -n "${BASH_VERSION:-}" ]; then read -r -s confirm_password; else read -r confirm_password; fi
+  printf '\n'
+  [ "$new_password" = "$confirm_password" ] || { say "两次密码不一致"; return 1; }
+  [ "${#new_password}" -ge 8 ] || { say "密码至少需要 8 位"; return 1; }
+  reset_account "$new_user" "$new_password"
 }
 
 backup_data() { require_root; mkdir -p "$INSTALL_DIR/backups"; stamp="$(date +%Y%m%d-%H%M%S)"; out="$INSTALL_DIR/backups/relay-desk-$stamp.tar.gz"; tar -czf "$out" -C "$INSTALL_DIR" data; say "备份已创建: $out"; }
@@ -215,10 +246,11 @@ choose_menu() {
     printf 'Emby Panel Lite / %s\n\n' "$menu_title"
     i=0
     for item in "$@"; do
-      if [ "$i" -eq "$menu_index" ]; then printf '▶ %s\n' "$item"; else printf '  %s\n' "$item"; fi
+      item_number=$((i + 1))
+      if [ "$i" -eq "$menu_index" ]; then printf '▶ %s) %s\n' "$item_number" "$item"; else printf '  %s) %s\n' "$item_number" "$item"; fi
       i=$((i + 1))
     done
-    printf '\n↑↓ 选择，Enter 确认，0 返回\n'
+    printf '\n↑↓ 选择，Enter 确认，数字快捷选择，0 返回\n'
     key="$(menu_key)"
     case "$key" in
       up) menu_index=$((menu_index - 1)); [ "$menu_index" -lt 0 ] && menu_index=$((menu_count - 1)) ;;
@@ -248,11 +280,12 @@ service_menu() {
 
 account_menu() {
   while :; do
-    choose_menu '账号管理' '查看账号状态' '重置管理账号' '返回上一级'
+    choose_menu '账号管理' '查看账号状态' '修改账号和密码' '重置密码并显示新密码' '返回上一级'
     case "$MENU_RESULT" in
       0) show_account_status || say '操作失败' ;;
-      1) reset_account || say '操作失败' ;;
-      2|-1) return 0 ;;
+      1) change_account || say '操作失败' ;;
+      2) reset_account || say '操作失败' ;;
+      3|-1) return 0 ;;
     esac
     printf '\n按 Enter 返回菜单...'; read _
   done
