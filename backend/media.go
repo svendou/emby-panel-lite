@@ -158,7 +158,7 @@ func tinyRange(header string) bool {
 			}
 			size = end - start + 1
 		}
-		if size == 0 || size >= 1024-total {
+		if size >= 1024-total {
 			return false
 		}
 		total += size

@@ -140,16 +140,20 @@ func TestMissingProgressIsNotDelay(t *testing.T) {
 		}
 	}
 }
-func TestSameOriginPlaylistRoutingAndHEAD(t *testing.T) {
-	s := mediaPanel(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-		fmt.Fprintln(w, "#EXTM3U\n#EXTINF:10,\nhttps://cdn.example.org/one.ts")
-	}, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(403) })
+func enableSmartRouting(t *testing.T, s *Server) {
+	t.Helper()
 	var err error
 	s.smart, err = newRouter(s.db)
 	mustOK(t, err)
 	_, err = s.db.Exec("UPDATE node_entries SET policy='smart',full_proxy=0")
 	mustOK(t, err)
+}
+func TestSameOriginPlaylistRoutingAndHEAD(t *testing.T) {
+	s := mediaPanel(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		fmt.Fprintln(w, "#EXTM3U\n#EXTINF:10,\nhttps://cdn.example.org/one.ts")
+	}, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(403) })
+	enableSmartRouting(t, s)
 	list := request(t, s.fixtureMedia, "GET", "https://nabcdef1.example.test/Videos/7/master.m3u8?DeviceId=device&PlaySessionId=one", "", 200)
 	link := strings.Split(list, "\n")[2]
 	request(t, s.fixtureMedia, "HEAD", link, "", 403)
@@ -257,6 +261,7 @@ func TestSparseHealthyProgress(t *testing.T) {
 
 func TestProbeRangesBeforeManifestRewrite(t *testing.T) {
 	for raw, want := range map[string]bool{
+		"bytes=0-0,-0": true, "bytes=-0": false, "bytes=-0,0-1023": false,
 		"bytes=0-1": true, "bytes=0-1022": true, "bytes=0-1023": false,
 		"bytes=-1023": true, "bytes=-1048576": false, "bytes=0-": false,
 		"bytes=0-500, 600-700": true, "bytes=0-500,600-2000": false,
@@ -271,11 +276,7 @@ func TestProbeRangesBeforeManifestRewrite(t *testing.T) {
 		}
 		http.Redirect(w, r, "https://cdn.example.org/master.m3u8", 302)
 	}, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(403) })
-	var err error
-	s.smart, err = newRouter(s.db)
-	mustOK(t, err)
-	_, err = s.db.Exec("UPDATE node_entries SET policy='smart',full_proxy=0")
-	mustOK(t, err)
+	enableSmartRouting(t, s)
 	link := "https://nabcdef1.example.test/Videos/7/master.m3u8?DeviceId=d&PlaySessionId=id"
 	getMedia(t, s, link, "bytes=0-1", 403)
 	if len(s.smart.active) != 0 {
