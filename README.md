@@ -50,7 +50,7 @@ VPS 需要能够访问你的 Emby 上游。上游账号权限、媒体权限和�
 bash <(curl -fsSL https://github.com/svendou/emby-panel-lite/releases/latest/download/relay-desk.sh)
 ```
 
-脚本会打开管理菜单。选择 `1`，它会自动下载并校验最新二进制，创建 SQLite 数据目录，注册 systemd 服务并启动程序。
+脚本会打开分级管理菜单。进入“服务管理”后选择“安装或更新”，它会自动下载并校验最新二进制，创建 SQLite 数据目录，注册 systemd 服务并启动程序。菜单顶部会显示当前服务状态和版本号。
 
 直接安装可以使用：
 
@@ -120,7 +120,7 @@ http://你的服务器IP:59001
 
 账号和密码配置保存在 SQLite 的 `settings` 表中。密码只保存加盐哈希，面板不会显示旧密码。修改密码后需要使用新密码重新登录。
 
-初次安装时，脚本只在终端显示一次随机密码。后续可以在面板的“设置”页面修改账号和密码。
+初次安装时，脚本只在终端显示一次随机密码。后续可以在面板的“设置”页面修改账号和密码，也可以在菜单的“账号管理”中重置密码。
 
 ## 手机和电视配置
 
@@ -171,7 +171,7 @@ bash <(curl -fsSL https://github.com/svendou/emby-panel-lite/releases/latest/dow
 bash <(curl -fsSL https://github.com/svendou/emby-panel-lite/releases/latest/download/relay-desk.sh) logs
 ```
 
-菜单还支持启动、停止、重启、SQLite 备份、SQLite 恢复和卸载。
+菜单分为服务管理、账号管理、数据管理和卸载管理。账号管理可以查看 SQLite 中的账号状态并重置密码，数据管理可以备份或恢复 SQLite，卸载管理可以选择保留或删除本地数据。 菜单支持上下方向键和回车，也可以使用数字快捷选择。
 
 本机数据目录：
 

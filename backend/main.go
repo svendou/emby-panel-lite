@@ -31,6 +31,8 @@ import (
 //go:embed web/*
 var webFS embed.FS
 
+var version = "dev"
+
 type Server struct {
 	db          *sql.DB
 	client      *http.Client
@@ -75,6 +77,16 @@ func (w *countingResponseWriter) Flush() {
 func (w *countingResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "--version", "version":
+			fmt.Println(version)
+			return
+		case "--account-status":
+			printAccountStatus()
+			return
+		}
+	}
 	dataDir := os.Getenv("DATA_DIR")
 	if dataDir == "" {
 		dataDir = "../data"
@@ -487,7 +499,32 @@ func (s *Server) reconcilePortProxies() {
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	jsonOut(w, map[string]any{"ok": true, "database": "sqlite", "proxy": os.Getenv("PROXY_ADDR") != "", "time": time.Now().UTC()})
+	jsonOut(w, map[string]any{"ok": true, "database": "sqlite", "proxy": os.Getenv("PROXY_ADDR") != "", "version": version, "time": time.Now().UTC()})
+}
+
+func printAccountStatus() {
+	dataDir := os.Getenv("DATA_DIR")
+	if dataDir == "" {
+		dataDir = "../data"
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dataDir, "emby-panel.db"))
+	if err != nil {
+		fmt.Println("账号状态不可用")
+		return
+	}
+	defer db.Close()
+	var username string
+	var passwordHash string
+	_ = db.QueryRow(`SELECT value FROM settings WHERE key='panel_username'`).Scan(&username)
+	_ = db.QueryRow(`SELECT value FROM settings WHERE key='panel_password_hash'`).Scan(&passwordHash)
+	if username == "" {
+		username = "未初始化"
+	}
+	state := "未设置"
+	if passwordHash != "" {
+		state = "已设置（密码不可显示）"
+	}
+	fmt.Printf("账号: %s\n密码: %s\n", username, state)
 }
 
 func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {

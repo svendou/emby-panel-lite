@@ -121,6 +121,11 @@ stop_service() { require_root; systemctl stop "$APP_NAME.service"; say "已停�
 restart_service() { require_root; systemctl restart "$APP_NAME.service"; say "已重启"; }
 status_service() { systemctl status "$APP_NAME.service" --no-pager; }
 logs_service() { journalctl -u "$APP_NAME.service" -n "${LINES:-100}" -f; }
+show_account_status() {
+  require_root
+  [ -x "$BINARY" ] || { say "程序尚未安装"; return 1; }
+  "$BINARY" --account-status
+}
 reset_account() {
   require_root; require_command systemctl
   new_user="${1:-${PANEL_USER:-admin}}"
@@ -172,37 +177,118 @@ usage() { cat <<EOF
 EOF
 }
 
+menu_key() {
+  if [ -n "${BASH_VERSION:-}" ]; then
+    key=''
+    IFS= read -rsn1 key
+    if [ "$key" = "$(printf '\033')" ]; then
+      rest=''
+      IFS= read -rsn2 rest
+      key="$key$rest"
+    fi
+    case "$key" in
+      $'\033[A') printf '%s' up ;;
+      $'\033[B') printf '%s' down ;;
+      '') printf '%s' enter ;;
+      *) printf '%s' "$key" ;;
+    esac
+  else
+    printf '请选择编号: '
+    read key
+    printf '%s' "$key"
+  fi
+}
+
+choose_menu() {
+  menu_title="$1"
+  shift
+  menu_items="$*"
+  menu_index=0
+  menu_count=$#
+  while :; do
+    printf '\033[2J\033[H'
+    printf 'Emby Panel Lite / %s\n\n' "$menu_title"
+    i=0
+    for item in "$@"; do
+      if [ "$i" -eq "$menu_index" ]; then printf '▶ %s\n' "$item"; else printf '  %s\n' "$item"; fi
+      i=$((i + 1))
+    done
+    printf '\n↑↓ 选择，Enter 确认，0 返回\n'
+    key="$(menu_key)"
+    case "$key" in
+      up) menu_index=$((menu_index - 1)); [ "$menu_index" -lt 0 ] && menu_index=$((menu_count - 1)) ;;
+      down) menu_index=$((menu_index + 1)); [ "$menu_index" -ge "$menu_count" ] && menu_index=0 ;;
+      enter) MENU_RESULT=$menu_index; return 0 ;;
+      0) MENU_RESULT=-1; return 0 ;;
+      [0-9]*) MENU_RESULT=$key; return 0 ;;
+    esac
+  done
+}
+
+service_menu() {
+  while :; do
+    choose_menu '服务管理' '安装或更新' '启动服务' '停止服务' '重启服务' '查看状态' '查看日志' '返回上一级'
+    case "$MENU_RESULT" in
+      0) install_or_update || say '操作失败' ;;
+      1) start_service || say '操作失败' ;;
+      2) stop_service || say '操作失败' ;;
+      3) restart_service || say '操作失败' ;;
+      4) status_service || say '操作失败' ;;
+      5) logs_service || say '操作失败' ;;
+      6|-1) return 0 ;;
+    esac
+    [ "$MENU_RESULT" != 5 ] && printf '\n按 Enter 返回菜单...'; [ "$MENU_RESULT" != 5 ] && read _
+  done
+}
+
+account_menu() {
+  while :; do
+    choose_menu '账号管理' '查看账号状态' '重置管理账号' '返回上一级'
+    case "$MENU_RESULT" in
+      0) show_account_status || say '操作失败' ;;
+      1) reset_account || say '操作失败' ;;
+      2|-1) return 0 ;;
+    esac
+    printf '\n按 Enter 返回菜单...'; read _
+  done
+}
+
+data_menu() {
+  while :; do
+    choose_menu '数据管理' '备份 SQLite' '恢复 SQLite' '返回上一级'
+    case "$MENU_RESULT" in
+      0) backup_data || say '操作失败' ;;
+      1) printf '备份文件路径: '; read archive; restore_data "$archive" || say '操作失败' ;;
+      2|-1) return 0 ;;
+    esac
+    printf '\n按 Enter 返回菜单...'; read _
+  done
+}
+
+uninstall_menu() {
+  while :; do
+    choose_menu '卸载管理' '卸载并保留数据' '卸载并删除全部数据' '返回上一级'
+    case "$MENU_RESULT" in
+      0) uninstall_service || say '操作失败' ;;
+      1) uninstall_service --purge || say '操作失败' ;;
+      2|-1) return 0 ;;
+    esac
+    printf '\n按 Enter 返回菜单...'; read _
+  done
+}
+
 interactive_menu() {
   while :; do
-    printf '\nEmby Panel Lite 管理菜单\n'
-    printf '1) 安装或更新\n'
-    printf '2) 启动服务\n'
-    printf '3) 停止服务\n'
-    printf '4) 重启服务\n'
-    printf '5) 查看状态\n'
-    printf '6) 查看日志\n'
-    printf '7) 备份 SQLite\n'
-    printf '8) 恢复 SQLite\n'
-    printf '9) 重置管理账号\n'
-    printf '10) 卸载并保留数据\n'
-    printf '11) 卸载并删除全部数据\n'
-    printf '0) 退出\n'
-    printf '请选择: '
-    read choice
-    case "$choice" in
-      1) install_or_update || say '操作失败' ;;
-      2) start_service || say '操作失败' ;;
-      3) stop_service || say '操作失败' ;;
-      4) restart_service || say '操作失败' ;;
-      5) status_service || say '操作失败' ;;
-      6) logs_service || say '操作失败' ;;
-      7) backup_data || say '操作失败' ;;
-      8) printf '备份文件路径: '; read archive; restore_data "$archive" || say '操作失败' ;;
-      9) reset_account || say '操作失败' ;;
-      10) uninstall_service || say '操作失败' ;;
-      11) uninstall_service --purge || say '操作失败' ;;
-      0) return 0 ;;
-      *) say '无效选项' ;;
+    if command -v systemctl >/dev/null 2>&1; then service_state="$(systemctl is-active "$APP_NAME.service" 2>/dev/null || true)"; else service_state="未知"; fi
+    [ -n "$service_state" ] || service_state="未安装"
+    if [ -x "$BINARY" ]; then app_version="$($BINARY --version 2>/dev/null || printf '未知')"; else app_version="未安装"; fi
+    choose_menu "主菜单  |  状态: $service_state  |  版本: $app_version" '服务管理' '账号管理' '数据管理' '卸载管理' '退出'
+    case "$MENU_RESULT" in
+      0) service_menu ;;
+      1) account_menu ;;
+      2) data_menu ;;
+      3) uninstall_menu ;;
+      4|-1) return 0 ;;
     esac
   done
 }
