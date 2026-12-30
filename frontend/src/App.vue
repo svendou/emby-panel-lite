@@ -314,7 +314,6 @@ onUnmounted(()=>{
           </article>
           <article class="card"><h2><Icon name="traffic"/>本月流量</h2><strong>{{ size(traffic.month) }}</strong></article>
           <article class="card"><h2><Icon name="server"/>今日请求</h2><strong>{{ traffic.requests?.toLocaleString('zh-CN') }}</strong></article>
-          <article class="card"><h2><Icon name="link"/>公共代理</h2><code>{{ settings.publicBase }}</code></article>
         </section>
         <section v-if="view==='nodes'||view==='overview'" class="card ledger" :class="{compact:view==='overview'}">
           <div v-if="view==='overview'" class="line panel-title"><h2>节点状态</h2><button class="link" @click="view='nodes'">管理节点<Icon name="arrow"/></button></div>

@@ -90,14 +90,13 @@ nav [aria-current] {color:var(--gold);background:#efd5a714;border-color:#efd5a72
   border:1px solid var(--line);border-radius:21px;box-shadow:var(--shine),0 16px 44px #0002;
 }
 .metrics,.settings,.pair {display:grid;grid-template-columns:1fr 1fr;gap:16px}
-.metrics {grid-template-columns:1.1fr 1fr 1fr 1.25fr}
+.metrics {grid-template-columns:repeat(3,minmax(0,1fr))}
 .metrics article {min-width:0;padding:22px;display:grid;gap:18px;align-content:space-between}
 .metrics h2 {color:var(--muted);font-size:15px;font-weight:500}
 .metrics .accent {background:linear-gradient(132deg,#16362f,#102321);border-color:#7ddcbb3a}
 .accent h2,.accent strong {color:var(--green)}
 .metrics strong {font-size:clamp(24px,2.2vw,32px);line-height:1.25;overflow-wrap:anywhere;letter-spacing:-.035em}
 .metrics strong span {font-size:14px;color:var(--muted);letter-spacing:0;font-weight:400}
-.metrics code {font-size:17px}
 .panel-title {padding:15px 22px}
 .row {
   display:grid;align-items:center;
@@ -210,7 +209,6 @@ dd code {white-space:pre-wrap}
 @media(max-width:1080px) {
   .site-nav,.workspace {width:calc(100% - 36px)}
   .site-nav {gap:15px}
-  .metrics {grid-template-columns:1fr 1fr}
   .columns {display:none}
   .row,.compact .row {grid-template-columns:1fr auto auto;gap:10px 20px}
   .identity {display:flex;gap:12px;align-items:center;flex-wrap:wrap}
@@ -235,9 +233,10 @@ dd code {white-space:pre-wrap}
   .page-head {display:grid;gap:18px;justify-content:stretch}
   .tools button {flex:1;padding-inline:10px}
   .connection {display:none}
-  .metrics {gap:10px}
+  .metrics {grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .metrics .accent {grid-column:1/-1;grid-template-columns:auto minmax(0,1fr);align-items:center}
+  .metrics .accent strong {text-align:right}
   .metrics article {gap:12px;padding:16px}
-  .metrics code {font-size:14px}
   .metrics h2 {gap:7px;font-size:14px}
   .metrics strong span {font-size:13px}
   .chart,.profile,.row,.compact .row {padding:16px}
