@@ -202,7 +202,10 @@ func TestUsageModes(t *testing.T) {
 				status = 206
 			}
 			for range 4 {
-				getMedia(t, s, base+"Videos/8/stream?DeviceId=private&PlaySessionId=secret", "bytes=0-4095", status)
+				res := getMedia(t, s, base+"Videos/8/stream?DeviceId=private&PlaySessionId=secret", "bytes=0-4095", status)
+				if status == 302 && !strings.Contains(res.Header().Get("Cache-Control"), "no-store") {
+					t.Fatal("cacheable playback redirect")
+				}
 			}
 			for _, suffix := range []string{"", "/Progress", "/Stopped"} {
 				request(t, s.fixtureMedia, "POST", base+"Sessions/Playing"+suffix, `{"DeviceId":"private","PlaySessionId":"secret","ItemId":"8"}`, 204)
@@ -264,14 +267,31 @@ func TestProgressWithoutExternalRoute(t *testing.T) {
 func TestUsageFailure(t *testing.T) {
 	s := mediaPanel(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(403) }, nil)
 	enableSmartRouting(t, s)
+	_, err := s.db.Exec(`CREATE TRIGGER reset_node_usage AFTER UPDATE OF target_url ON nodes BEGIN DELETE FROM playback_usage WHERE node=old.id; END;`)
+	mustOK(t, err)
+	mustOK(t, migrateRouting(s.db))
 	getMedia(t, s, "https://nabcdef1.example.test/Videos/8/stream?PlaySessionId=S", "", 403)
 	body := request(t, s.smart.usageAPI, "GET", "/api/usage", "", 200)
 	if !strings.Contains(body, `"State":"failed"`) {
 		t.Fatal(body)
 	}
-	_, err := s.db.Exec("UPDATE nodes SET target_url='https://example.test' WHERE id=1")
+	_, err = s.db.Exec("UPDATE nodes SET target_url='https://example.test' WHERE id=1")
 	mustOK(t, err)
 	if !strings.Contains(request(t, s.smart.usageAPI, "GET", "/api/usage", "", 200), `"State":"failed"`) {
 		t.Fatal("target edit lost history")
+	}
+}
+
+func TestUsageAfterFailure(t *testing.T) {
+	for _, recovered := range []bool{false, true} {
+		s := usageSession{row: usageRow{ID: 1, State: usageFailed}}
+		if recovered {
+			if !s.update(observation{kind: "stream"}, "vps", 5) || s.row.State != usageRequest {
+				t.Fatal(s.row)
+			}
+		}
+		if !s.update(observation{kind: "stop"}, "", 7) || (s.row.State == usageFailed) == recovered {
+			t.Fatal(s.row)
+		}
 	}
 }

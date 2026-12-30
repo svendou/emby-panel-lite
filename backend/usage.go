@@ -112,7 +112,13 @@ func (s *usageSession) update(e observation, route string, now int64) bool {
 	case "start", "progress":
 		row.State = usagePlaying
 	case "stop":
-		row.State = usageStopped
+		if previous.State != usageFailed {
+			row.State = usageStopped
+		}
+	case "stream":
+		if !e.failed && previous.State == usageFailed {
+			row.State = usageRequest
+		}
 	}
 	if e.paused && e.kind != "stop" {
 		row.State = usagePaused
@@ -120,7 +126,7 @@ func (s *usageSession) update(e observation, route string, now int64) bool {
 	if e.failed {
 		row.State = usageFailed
 	}
-	if row.ID != 0 && row.State == previous.State && row.Route == previous.Route && row.Client == previous.Client && now-s.saved < usageSaveSeconds {
+	if e.kind != "stop" && row.ID != 0 && row.State == previous.State && row.Route == previous.Route && row.Client == previous.Client && now-s.saved < usageSaveSeconds {
 		return false
 	}
 

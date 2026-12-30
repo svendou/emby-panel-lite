@@ -125,6 +125,7 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 			}
 		}
 		if direct {
+			resp.Header.Set("Cache-Control", "no-store, no-cache, must-revalidate")
 			if observed != nil {
 				s.diagnostics.redirect(observed)
 			}
