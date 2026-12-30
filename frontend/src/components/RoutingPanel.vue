@@ -19,19 +19,29 @@ const slot=h=>h+'–'+(h+2)+' 时'+(h===8?' · 早高峰候选':h>=18?' · 晚�
 const fmt=n=>n?n.toFixed(1)+' 秒':'—'
 const mb=n=>(n/1048576).toFixed(1)+' MB'
 let timer
-function ask(node,device=''){
-  target.value={node,device,name:names.value.get(node)}
+const shortId=value=>value?.slice(0,6)||'未知'
+function confirmClear(node,device){
+  target.value={node,device,name:names.value.get(node),scope:device?'device':'node'}
   dialog.value.showModal()
 }
-async function refresh(node=filter.value,reset=null){
+const routingUrl=node=>'/api/routing?node='+node
+function clearLearning(){
+  const {node,scope,device}=target.value
+  dialog.value.close()
+  const body={node,device:scope==='node'?'':device}
+  return load(filter.value,()=>props.api(routingUrl(filter.value),'POST',body,{'X-Panel-Action':'reset-learning'}))
+}
+function refresh(node=filter.value){
+  return load(node,()=>props.api(routingUrl(node)))
+}
+async function load(node,request){
   if(pending.value)return
   pending.value=true
-  const url='/api/routing?node='
   try{
-    let result=reset?await props.api(url+node,'POST',{node:reset.node,device:reset.device},{'X-Panel-Action':'reset-learning'}):await props.api(url+node)
+    let result=await request()
     if(node && !result.smartNodes.some(n=>n.id===node)){
       node=0
-      result=await props.api(url+node)
+      result=await props.api(routingUrl(node))
     }
     filter.value=node
     data.value=result
@@ -78,7 +88,7 @@ onUnmounted(()=>{
     <div v-else-if="!data" class="diag-loading" role="status" aria-label="读取智能节点"></div>
     <template v-else>
       <div class="diag-toolbar">
-        <RoutingToolbar v-if="nodes.length" :key="[nodes.length,selected].join('-')" :nodes="nodes" :selected="selected" :pending="pending" @select="refresh" @clear="ask"/>
+        <RoutingToolbar v-if="nodes.length" :key="[nodes.length,selected].join('-')" :nodes="nodes" :selected="selected" :pending="pending" @select="refresh" @clear="confirmClear"/>
         <span v-else>未启用智能分流</span>
         <span class="slot">北京时间 · {{slot(data.slot)}}</span>
       </div>
@@ -109,21 +119,21 @@ onUnmounted(()=>{
         <p>{{reason[r.Reason]}} · {{r.Recommendation==='both_failed'?'双线路异常，请检查片源和权限':r.Recommendation==='vps'?'建议 VPS':'建议直连'}} · 置信度 {{({low:'低',medium:'中',high:'高'})[r.Confidence]}}</p>
         <p>{{r.AutomaticThreshold?'自动达标线':'历史达标线'}} {{r.Threshold}} 分<template v-if="r.AutomaticThreshold"> · {{r.FeedbackCount}} 次有效反馈 · {{r.ThresholdAdjusted?'已调整':'初始值'}}</template></p>
         <p>{{slot(r.Slot)}} · 样本 {{r.Total}} 次 / {{r.Days}} 天{{r.Risk?' · 高风险时段':''}}<template v-if="r.ProbeAfter"> · 允许试播 {{time(r.ProbeAfter)}}</template></p>
-        <p><template v-if="i<data.items.length">{{time(r.At)}} · </template>设备 {{r.Device?.slice(0,6)||'未知'}} · 源 {{r.Source?.slice(0,6)||'未知'}}</p>
+        <p><template v-if="i<data.items.length">{{time(r.At)}} · </template>设备 {{shortId(r.Device)}} · 源 {{shortId(r.Source)}}</p>
         <p v-if="r.Upstream">上游 HTTP {{r.Upstream}} · 响应头 {{r.FirstByteMS}} ms</p>
         <div class="record-actions">
-          <button v-if="r.Device" class="link" :disabled="pending" @click="ask(r.Node,r.Device)">清除此设备记录</button>
-          <button class="link danger" :disabled="pending" @click="ask(r.Node)">清除本节点记录</button>
+          <button v-if="r.Device" class="link" :disabled="pending" @click="confirmClear(r.Node,r.Device)">清除此设备记录</button>
+          <button class="link danger" :disabled="pending" @click="confirmClear(r.Node)">清除本节点记录</button>
         </div>
       </details>
     </template>
     <dialog ref="dialog" @close="target=null" class="delete" aria-labelledby="clear-learning">
       <div class="dialog-inner">
         <h2 id="clear-learning">清除学习记录？</h2>
-        <p>将删除「{{target?.name}}」{{target?.device?'设备 '+target.device.slice(0,6):'所有设备'}}的播放评分和学习记录，无法恢复。</p>
+        <p>将删除「{{target?.name}}」{{target?.scope==='device'?'设备 '+shortId(target.device):'所有设备'}}的播放评分和学习记录，无法恢复。</p>
         <div class="actions">
           <button class="soft" autofocus @click="dialog.close()">取消</button>
-          <button class="destructive" :disabled="pending" @click="dialog.close();refresh(filter,target)">确认清除</button>
+          <button class="destructive" :disabled="pending" @click="clearLearning">确认清除</button>
         </div>
       </div>
     </dialog>

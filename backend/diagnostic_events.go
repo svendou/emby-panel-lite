@@ -163,7 +163,7 @@ func (d *playbackDiagnostics) observe(node int64, full bool, rest string, p *pla
 		now := time.Now()
 		if learner != nil {
 			// Do not teach the router from a report rejected by the upstream.
-			id := learner.identify(node, fields)
+			id := learner.identify(node, fields, p.epoch)
 			p.acceptedReport <- func() { learner.report(id, e, now) }
 		}
 		d.record(e, now)

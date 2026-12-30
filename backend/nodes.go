@@ -166,7 +166,7 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 			}
 			go s.checkNode(id)
 		} else if s.smart != nil {
-			s.smart.drop(id, "")
+			s.smart.drop(id)
 		}
 		s.reconcilePortProxies()
 		jsonOut(w, map[string]any{"status": nextStatus, "enabled": nextEnabled})
@@ -189,7 +189,7 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 
 		s.diagnostics.forget(id)
 		if s.smart != nil {
-			s.smart.drop(id, "")
+			s.smart.drop(id)
 		}
 		s.reconcilePortProxies()
 		jsonOut(w, map[string]bool{"deleted": true})

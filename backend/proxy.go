@@ -16,7 +16,19 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 	var full bool
 	var policy strategy
 
-	if err := s.db.QueryRow(`SELECT target_url,enabled,coalesce(full_proxy,0),coalesce(policy,'') FROM nodes LEFT JOIN node_entries ON node_id=id WHERE id=?`, id).Scan(&target, &enabled, &full, &policy); err != nil {
+	var epoch *routeEpoch
+	if s.smart != nil {
+		s.smart.policyMu.RLock()
+	}
+	err := s.db.QueryRow(`SELECT target_url,enabled,coalesce(full_proxy,0),coalesce(policy,'') FROM nodes LEFT JOIN node_entries ON node_id=id WHERE id=?`, id).Scan(&target, &enabled, &full, &policy)
+	if s.smart != nil {
+		if err == nil && enabled != 0 && policy == smart {
+			current, _ := s.smart.epochs.LoadOrStore(id, &routeEpoch{})
+			epoch = current.(*routeEpoch)
+		}
+		s.smart.policyMu.RUnlock()
+	}
+	if err != nil {
 		http.Error(w, "relay not found", 404)
 		return
 	}
@@ -31,7 +43,8 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 	}
 
 	play := newPlayback(s, id, upstream, rest, r)
-	if s.smart != nil && policy == smart {
+	if epoch != nil {
+		play.epoch = epoch
 		s.smart.attach(id, rest, play, r)
 		full = true
 	}

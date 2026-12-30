@@ -15,8 +15,8 @@ type routeMedia struct {
 	decided, direct bool
 }
 
-func (rt *router) identify(node int64, f map[string]string) identity {
-	return identity{node, rt.hash(f["deviceid"]), rt.hash(strings.ToLower(f["itemid"])), rt.hash(f["playsessionid"]), rt.hash(f["mediasourceid"])}
+func (rt *router) identify(node int64, f map[string]string, epoch *routeEpoch) identity {
+	return identity{epoch, node, rt.hash(f["deviceid"]), rt.hash(strings.ToLower(f["itemid"])), rt.hash(f["playsessionid"]), rt.hash(f["mediasourceid"])}
 }
 func (rt *router) attach(node int64, rest string, p *playback, r *http.Request) {
 	route := mediaPath(rest)
@@ -24,7 +24,7 @@ func (rt *router) attach(node int64, rest string, p *playback, r *http.Request) 
 		return
 	}
 	_, fields := requestFields(r, p)
-	p.routing = &routeMedia{rt: rt, mediaContext: mediaContext{identity: rt.identify(node, fields)}}
+	p.routing = &routeMedia{rt: rt, mediaContext: mediaContext{identity: rt.identify(node, fields, p.epoch)}}
 }
 func parseReport(fields map[string]string, b []byte) {
 	var values map[string]json.RawMessage
@@ -66,6 +66,9 @@ func (m *routeMedia) remember(data map[string]any) {
 	sources, _ := data["MediaSources"].([]any)
 	m.rt.mu.Lock()
 	defer m.rt.mu.Unlock()
+	if m.stale() {
+		return
+	}
 	for i, v := range sources {
 		if i >= 32 || len(m.rt.metadata) >= 512 {
 			break
@@ -125,6 +128,9 @@ func (m *routeMedia) redirect(u *url.URL, probeOnly bool) bool {
 	if probeOnly {
 		m.rt.mu.Lock()
 		defer m.rt.mu.Unlock()
+		if m.stale() {
+			return false
+		}
 		a := m.rt.find(m.identity, m.rt.source(u), time.Now())
 		m.direct = a != nil && a.Route == "direct"
 		m.decided = true

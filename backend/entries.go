@@ -311,7 +311,7 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 	}
 	undo = nil
 	if s.smart != nil && old.ID != 0 && (old.TargetURL != n.TargetURL || old.Strategy != n.Strategy) {
-		s.smart.drop(id, "")
+		s.smart.drop(id)
 	}
 	if listener != nil && n.Enabled {
 		s.startPort(listener, n.PublicPort, id)

@@ -42,10 +42,18 @@ func (s strategy) learningMode() strategy {
 
 var viewZone = time.FixedZone("UTC+8", 8*3600)
 
+// A request keeps its node's epoch until its final upstream callback.
+// retired is accessed under router.mu, alongside the learning state.
+type routeEpoch struct{ retired bool }
+
 type identity struct {
+	epoch                          *routeEpoch
 	Node                           int64
 	Device, Item, Session, Variant string
 }
+
+func (id identity) stale() bool { return id.epoch != nil && id.epoch.retired }
+
 type mediaContext struct {
 	identity
 	Band string
@@ -77,6 +85,10 @@ type overrideKey struct {
 	device, item, source, band string
 }
 type router struct {
+	// Protect the policy lookup and epoch capture against a concurrent drop.
+	policyMu sync.RWMutex
+	epochs   sync.Map // node ID -> *routeEpoch, removed on reconfiguration
+
 	db         *sql.DB
 	secret     string
 	mu         sync.Mutex
@@ -202,6 +214,9 @@ func (rt *router) touch(a *attempt, id identity, t time.Time) {
 func (rt *router) report(id identity, e observation, t time.Time) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	if id.stale() {
+		return
+	}
 	if e.kind == "start" {
 		rt.closeIdle(id, t)
 	}
@@ -262,6 +277,9 @@ func (a *attempt) historyKey() string {
 func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bool) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	if m.stale() {
+		return nil, false
+	}
 	if m.Session == "" && (m.Device == "" || m.Item == "") {
 		return nil, false
 	}
@@ -418,10 +436,15 @@ func (rt *router) expire(t time.Time) {
 		}
 	}
 }
-func (rt *router) drop(node int64, d string) {
+func (rt *router) drop(node int64) {
+	rt.policyMu.Lock()
+	defer rt.policyMu.Unlock()
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	rt.clearMemory(node, d)
+	if epoch, ok := rt.epochs.LoadAndDelete(node); ok {
+		epoch.(*routeEpoch).retired = true
+	}
+	rt.clearMemory(node, "")
 }
 func (rt *router) clearMemory(node int64, d string) {
 	for i := len(rt.active) - 1; i >= 0; i-- {

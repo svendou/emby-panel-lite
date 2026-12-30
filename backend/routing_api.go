@@ -76,15 +76,15 @@ func (rt *router) api(w http.ResponseWriter, r *http.Request) {
 	case "POST":
 		var input struct {
 			Node   int64
-			Device *string
+			Device string
 		}
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512))
 		decoder.DisallowUnknownFields()
-		if r.Header.Get("X-Panel-Action") != "reset-learning" || decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || input.Node <= 0 || input.Device == nil || (node != 0 && node != input.Node) {
+		if r.Header.Get("X-Panel-Action") != "reset-learning" || decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || input.Node <= 0 || (node != 0 && node != input.Node) {
 			http.Error(w, "请选择节点", 400)
 			return
 		}
-		if err := rt.reset(input.Node, *input.Device); errors.Is(err, errInactiveNode) {
+		if err := rt.reset(input.Node, input.Device); errors.Is(err, errInactiveNode) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		} else if err != nil {
