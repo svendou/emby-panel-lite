@@ -5,7 +5,7 @@
 ## 技术选择
 
 - 前端使用 Vue 3 + Vite，构建后是静态文件
-- 后端使用 Go 1.27 + `modernc.org/sqlite`，编译为单个 Linux 二进制
+- 后端使用 Go + `modernc.org/sqlite`，编译为单个 Linux 二进制
 - SQLite 文件位于 `data/emby-panel.db`
 - 管理面板监听 `0.0.0.0:58442`
 - 公共播放代理监听 `0.0.0.0:58443`
@@ -161,7 +161,7 @@ docker compose up -d --remove-orphans
 Release 会提供 `relay-desk-linux-amd64`、`relay-desk-linux-arm64`、SHA256 文件和管理脚本。脚本不会拉取完整源码：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/svendou/emby-panel-lite/v0.3.2/deploy/relay-desk.sh -o relay-desk.sh
+curl -fsSL https://raw.githubusercontent.com/svendou/emby-panel-lite/v0.4.3/deploy/relay-desk.sh -o relay-desk.sh
 chmod +x relay-desk.sh
 PUBLIC_HOST=你的服务器IP PANEL_PORT=58442 PROXY_PORT=58443 ./relay-desk.sh install
 ```
@@ -171,4 +171,5 @@ PUBLIC_HOST=你的服务器IP PANEL_PORT=58442 PROXY_PORT=58443 ./relay-desk.sh 
 面板默认启用 Basic Auth，账号密码也保存在 `/etc/relay-desk/relay-desk.env`。面板端口是 `58442`，影视代理端口是 `58443`。没有域名和可信证书时，建议只给自己的 IP 放行 `58442`。需要 HTTPS 时，可以设置 `TLS_CERT_FILE` 和 `TLS_KEY_FILE`，或者在前面使用已经配置证书的 Nginx/Caddy。
 
 节点模式说明如下。`root` 使用 `/proxy/{节点ID}`，`path` 使用 `/wfc/{节点ID}`，`port` 会监听节点填写的独立端口。独立端口不能占用面板端口和公共代理端口。
+健康检查接口是 `GET /api/health`，它只返回服务和数据库状态，不需要认证。除该接口外，面板页面和所有管理 API 都要求 Basic Auth。没有域名时可以继续使用 HTTP 加 IP 地址。要让客户端信任 HTTPS，需要域名证书，或者通过 `TLS_CERT_FILE` 和 `TLS_KEY_FILE` 提供证书文件。开启内置 TLS 后，面板和公共代理都会使用 HTTPS。
 

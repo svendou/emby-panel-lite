@@ -21,7 +21,7 @@ COPY --from=backend-build /out/relay-desk /app/relay-desk
 RUN mkdir -p /data && chown -R relaydesk:relaydesk /data /app
 USER relaydesk
 ENV DATA_DIR=/data \
-    LISTEN_ADDR=0.0.0.0:8788 \
+    LISTEN_ADDR=0.0.0.0:58442 \
     PROXY_ADDR=0.0.0.0:58443
 EXPOSE 58442 58443
 VOLUME ["/data"]

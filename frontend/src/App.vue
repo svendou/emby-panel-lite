@@ -38,22 +38,18 @@ function flash(message) {
 }
 async function api(path, options = {}) {
   try {
-    const res = await fetch(path, {headers: {'Content-Type': 'application/json'}, ...options})
+    const res = await fetch(path, {credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, ...options})
     if (!res.ok) throw new Error(await res.text())
     return await res.json()
-  } catch { return null }
-}
-function seed() {
-  nodes.value = [
-    {id: 1, name: '主线路 · 洛杉矶', targetUrl: 'https://wfc.vban.xyz', publicUrl: 'https://216.36.90.135', status: 'online', latency: 182, traffic: 438.2, mode: '全量反代', updated: '刚刚'},
-    {id: 2, name: '备用线路 · 新加坡', targetUrl: 'https://backup.example.net', publicUrl: 'https://216.36.90.135/s2', status: 'standby', latency: 246, traffic: 82.6, mode: '视频跳转', updated: '12 分钟前'}
-  ]
-  traffic.value = {today: 0, month: 0, quota: 1500, requests: 0}
+  } catch (error) {
+    flash(error?.message || '请求失败')
+    return null
+  }
 }
 async function loadData() {
   const [n, t, s] = await Promise.all([api('/api/nodes'), api('/api/traffic'), api('/api/settings')])
   if (n && n.items) nodes.value = n.items
-  else seed()
+  else nodes.value = []
   if (t) traffic.value = t
   if (s) settings.value = {...settings.value, ...s}
 }
@@ -62,8 +58,11 @@ async function saveNode() {
   saving.value = true
   const payload = {...form.value}
   const saved = await api('/api/nodes', {method: 'POST', body: JSON.stringify(payload)})
-  if (saved?.node) nodes.value.unshift(saved.node)
-  else nodes.value.unshift({id: Date.now(), ...payload, status: 'checking', latency: 0, traffic: 0, mode: payload.ingress === 'root' ? '全量反代' : '视频跳转', updated: '刚刚'})
+  if (!saved?.node) {
+    saving.value = false
+    return
+  }
+  nodes.value.unshift(saved.node)
   saving.value = false
   showForm.value = false
   form.value = {name: '', targetUrl: 'https://', publicPort: 58443, ingress: 'root', enabled: true}
@@ -71,11 +70,13 @@ async function saveNode() {
 }
 async function toggleNode(node) {
   const result = await api(`/api/nodes/${node.id}/toggle`, {method: 'POST'})
-  node.status = result?.status || (node.status === 'offline' ? 'online' : 'offline')
+  if (!result) return
+  node.status = result.status || (node.status === 'offline' ? 'online' : 'offline')
   flash(node.status === 'offline' ? '节点已暂停' : '节点已启用')
 }
 async function removeNode(node) {
-  await api(`/api/nodes/${node.id}`, {method: 'DELETE'})
+  const result = await api(`/api/nodes/${node.id}`, {method: 'DELETE'})
+  if (!result?.deleted) return
   nodes.value = nodes.value.filter(n => n.id !== node.id)
   flash('节点已删除')
 }

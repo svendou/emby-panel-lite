@@ -138,6 +138,12 @@ func withBasicAuth(next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Keep health probes usable by systemd, Docker and load balancers without
+		// exposing any management data or requiring panel credentials.
+		if r.URL.Path == "/api/health" {
+			next.ServeHTTP(w, r)
+			return
+		}
 		gotUser, gotPass, ok := r.BasicAuth()
 		if !ok || gotUser != user || gotPass != pass {
 			w.Header().Set("WWW-Authenticate", `Basic realm="Relay Desk"`)
@@ -172,6 +178,7 @@ CREATE TABLE IF NOT EXISTS traffic_events (
 );
 CREATE INDEX IF NOT EXISTS idx_traffic_events_created ON traffic_events(created_at);
 CREATE INDEX IF NOT EXISTS idx_traffic_events_node ON traffic_events(node_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_enabled_port_nodes ON nodes(public_port) WHERE ingress='port' AND enabled=1;
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 INSERT OR IGNORE INTO settings(key,value) VALUES
  ('publicHost','117.72.32.123'),('publicPort','58443'),('panelPort','58442'),('proxyPort','58443'),('upstream','wfc.vban.xyz');`)
@@ -371,6 +378,11 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, 400, errors.New("独立端口不能占用面板或公共代理端口"))
 			return
 		}
+		var existing int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM nodes WHERE ingress='port' AND public_port=? AND enabled=1`, input.PublicPort).Scan(&existing); err == nil && existing > 0 {
+			jsonErr(w, 409, errors.New("独立端口已经被其他节点使用"))
+			return
+		}
 	}
 	result, err := s.db.Exec(`INSERT INTO nodes(name,target_url,public_port,ingress,status,enabled) VALUES(?,?,?,?,?,?)`, input.Name, input.TargetURL, input.PublicPort, input.Ingress, "checking", boolInt(input.Enabled))
 	if err != nil {
@@ -385,7 +397,13 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
-	idText := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/nodes/"), "/")
+	raw := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/nodes/"), "/")
+	parts := strings.Split(raw, "/")
+	idText := parts[0]
+	action := ""
+	if len(parts) > 1 {
+		action = parts[1]
+	}
 	id, err := strconv.ParseInt(idText, 10, 64)
 	if err != nil {
 		jsonErr(w, 400, err)
@@ -393,13 +411,24 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodPost:
-		var enabled int
-		var status string
-		if err := s.db.QueryRow(`SELECT enabled,status FROM nodes WHERE id=?`, id).Scan(&enabled, &status); err != nil {
+		if action != "" && action != "toggle" {
+			jsonErr(w, http.StatusNotFound, errors.New("unknown node action"))
+			return
+		}
+		var enabled, publicPort int
+		var status, ingress string
+		if err := s.db.QueryRow(`SELECT enabled,status,public_port,ingress FROM nodes WHERE id=?`, id).Scan(&enabled, &status, &publicPort, &ingress); err != nil {
 			jsonErr(w, 404, errors.New("node not found"))
 			return
 		}
 		nextEnabled := enabled == 0
+		if nextEnabled && ingress == "port" {
+			var existing int
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM nodes WHERE ingress='port' AND public_port=? AND enabled=1 AND id<>?`, publicPort, id).Scan(&existing); err == nil && existing > 0 {
+				jsonErr(w, http.StatusConflict, errors.New("独立端口已经被其他节点使用"))
+				return
+			}
+		}
 		nextStatus := "offline"
 		if nextEnabled {
 			nextStatus = "checking"
