@@ -7,12 +7,29 @@ import (
 )
 
 const (
+	replayWindow = time.Minute
 	retryWindow  = 3 * time.Minute
 	minFeedback  = 5
 	maxFeedback  = 12
 	minThreshold = 75
 	maxThreshold = 92
 )
+
+// The stop timestamp comes from an accepted playback report, never from
+// a Range request, pause, idle timeout or the start of a previous play.
+func (rt *router) rememberStop(key replayKey, at time.Time) {
+	if _, exists := rt.replays[key]; !exists && len(rt.replays) >= 256 {
+		var oldest replayKey
+		var first time.Time
+		for k, t := range rt.replays {
+			if first.IsZero() || t.Before(first) {
+				oldest, first = k, t
+			}
+		}
+		delete(rt.replays, oldest)
+	}
+	rt.replays[key] = at
+}
 
 type retryEvidence struct {
 	provisional bool

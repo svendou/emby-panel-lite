@@ -6,6 +6,16 @@ import (
 )
 
 const initialThreshold = 85
+const loadingGrace = 15 * time.Second
+const loadingWeight = 0.25
+const loadingStatus = "loading_stall"
+
+func (e *estimate) loadingStall() {
+	e.Status = loadingStatus
+	e.Score = 20
+	e.Provisional = true
+	e.Confidence = "low"
+}
 
 type bandRules struct {
 	threshold, intervals int
@@ -41,6 +51,7 @@ type quality struct {
 	window                                    [5]interval
 	samples, slow, recovered                  int
 	stalled, hadDegradation, positive, failed bool
+	interrupted                               bool
 }
 
 func (q *quality) update(e observation, t time.Time) {
@@ -55,6 +66,9 @@ func (q *quality) update(e observation, t time.Time) {
 	}
 	if q.started.IsZero() {
 		return
+	}
+	if e.paused || e.seek {
+		q.interrupted = true
 	}
 	if e.paused || !e.valid || e.skip && !e.seek {
 		q.severeSeconds = 0
@@ -83,6 +97,7 @@ func (q *quality) update(e observation, t time.Time) {
 	if e.seek || !gap && (delta < -2 || delta > expected+math.Max(3, expected*.35)) {
 		q.severeSeconds = 0
 		q.earlyStall = false
+		q.interrupted = true
 		q.seekAt = t
 		q.first = time.Time{}
 		q.slow = 0
@@ -224,6 +239,11 @@ func (out estimate) playbackScore() int {
 // Older summaries contain aggregate timings but no consecutive interval
 // history. Recalculate display scores only, without generating a retry.
 func (out *estimate) restoreReference() {
+	// Prior releases stored completed plays without progress as unknown.
+	if out.Status == "unknown" && out.Samples == 0 && out.Score < 0 {
+		out.loadingStall()
+		return
+	}
 	if (out.Status == "short_play_ignored" || out.Status == "unknown") && out.Score < 0 && out.Samples > 0 {
 		out.Score = out.playbackScore()
 		out.Provisional = true

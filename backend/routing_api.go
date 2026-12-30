@@ -146,7 +146,7 @@ func (rt *router) api(w http.ResponseWriter, r *http.Request) {
 	rt.mu.Lock()
 	for _, a := range rt.active {
 		if selected[a.Node] {
-			items = append(items, a.current())
+			items = append(items, a.display(time.Now(), false))
 		}
 	}
 	rt.mu.Unlock()

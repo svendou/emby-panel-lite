@@ -265,3 +265,79 @@ func TestDiagnosticSocket(t *testing.T) {
 		t.Fatal("replaced live socket")
 	}
 }
+
+func TestSenPlayerClient(t *testing.T) {
+	for _, tc := range []struct{ header, value, want string }{
+		{"X-Emby-Client", "SenPlayer", "SenPlayer"},
+		{"User-Agent", "senplayer/1.0 (iOS) secret-agent", "SenPlayer"},
+		{"X-Emby-Authorization", `MediaBrowser Client="SenPlayer", DeviceId="phone", Token="secret"`, "SenPlayer"},
+		{"X-MediaBrowser-Authorization", `MediaBrowser Client="SenPlayer iOS", DeviceId="phone"`, "SenPlayer"},
+		{"Authorization", `MediaBrowser Client="SenPlayer", DeviceId="phone"`, "SenPlayer"},
+		{"Authorization", `MediaBrowser Client="Unlisted", Token="SenPlayer"`, ""},
+		{"User-Agent", "AVFoundation/1.0 CFNetwork/1 Darwin/1", ""},
+		{"X-Emby-Client", "Infuse", "Infuse"},
+	} {
+		r := httptest.NewRequest("GET", "/Videos/42/stream?PlaySessionId=one", nil)
+		r.Header.Set(tc.header, tc.value)
+		client, fields := requestFields(r, &playback{path: "Videos/42/stream"})
+		if client != tc.want || fields["itemid"] != "42" || fields["playsessionid"] != "one" {
+			t.Errorf("%s: got %q, want %q or session fields lost", tc.header, client, tc.want)
+		}
+		if strings.Contains(tc.value, "DeviceId=") && fields["deviceid"] != "phone" {
+			t.Errorf("%s: device ID lost", tc.header)
+		}
+	}
+}
+
+func TestSmartPlaybackClientHistory(t *testing.T) {
+	for _, tc := range []struct{ name, header, query, client string }{
+		{"senplayer-header", "SenPlayer/1.0 iOS", "", "SenPlayer"},
+		{"senplayer-query", "AVPlayer", "&X-Emby-Client=SenPlayer", "SenPlayer"},
+		{"other", "Infuse/1.0", "", "Infuse"},
+		{"unknown", "secret-agent", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := mediaPanel(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "POST" {
+					w.WriteHeader(204)
+					return
+				}
+				http.Redirect(w, r, "https://cdn.example.org/file", 302)
+			}, nil)
+			enableSmartRouting(t, s)
+			base := "https://nabcdef1.example.test/"
+			stream := httptest.NewRequest("GET", base+"Videos/42/stream?PlaySessionId=secret-play&DeviceId=secret-phone"+tc.query, nil)
+			stream.Header.Set("User-Agent", tc.header)
+			w := httptest.NewRecorder()
+			s.fixtureMedia(w, stream)
+			if w.Code != 302 {
+				t.Fatal(w.Code)
+			}
+			post := func(suffix string) {
+				request(t, s.fixtureMedia, "POST", base+"Sessions/Playing"+suffix, `{"PlaySessionId":"secret-play","DeviceId":"secret-phone","ItemId":"42","PositionTicks":0}`, 204)
+			}
+			check := func(live bool) {
+				t.Helper()
+				raw := request(t, s.smart.api, "GET", "/api/routing", "", 200)
+				var v struct{ Items, Recent []summary }
+				mustOK(t, json.Unmarshal([]byte(raw), &v))
+				rows, other := v.Items, v.Recent
+				if !live {
+					rows, other = other, rows
+				}
+				if strings.Contains(raw, "secret-") || len(rows) != 1 || len(other) != 0 || rows[0].Client != tc.client || rows[0].Route != "direct" {
+					t.Fatal(raw)
+				}
+			}
+			post("")
+			check(true)
+			post("/Stopped")
+			check(false)
+			var name string
+			mustOK(t, s.db.QueryRow("SELECT client FROM playback_usage").Scan(&name))
+			if name != tc.client {
+				t.Fatal(name)
+			}
+		})
+	}
+}

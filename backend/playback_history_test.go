@@ -52,7 +52,7 @@ func TestEarlyStallRetry(t *testing.T) {
 			}
 			m.Session = "two"
 			second, vps := rt.pick(m, "cdn", at.Add(5*time.Second))
-			if vps != tc.retry || vps && second.Reason != "retry" {
+			if !vps || !second.QuickReplay || (second.Reason == "retry") != tc.retry {
 				t.Fatal(second)
 			}
 			rt.report(m.identity, observation{kind: "stop"}, at.Add(6*time.Second))
@@ -109,7 +109,8 @@ func TestEarlyStallIsolation(t *testing.T) {
 			case "expired":
 				at = at.Add(retryWindow)
 			}
-			_, relay := rt.pick(m, source, at.Add(2*time.Second))
+			// Exercise quality-based retry independently of explicit quick replay.
+			_, relay := rt.pick(m, source, at.Add(replayWindow+time.Second))
 			if relay != (change == "missing-stop") {
 				t.Fatal(change, relay)
 			}
@@ -293,5 +294,45 @@ func TestUsageAfterFailure(t *testing.T) {
 		if !s.update(observation{kind: "stop"}, "", 7) || (s.row.State == usageFailed) == recovered {
 			t.Fatal(s.row)
 		}
+	}
+}
+
+func TestIncompleteSmartHistory(t *testing.T) {
+	s, rt := routingTest(t)
+	now := time.Now()
+	for i, kind := range []string{"stream", "progress", "start"} {
+		id := identity{Node: 1, Session: fmt.Sprint(i)}
+		if kind == "start" {
+			rt.pick(mediaContext{identity: id}, "cdn", now)
+		}
+		rt.report(id, observation{kind: kind, client: "SenPlayer"}, now)
+		if kind != "stream" {
+			rt.report(id, observation{kind: "stop"}, now.Add(time.Second))
+		}
+	}
+	rt.report(identity{Node: 1}, observation{kind: "start"}, now)
+	rt.expire(now.Add(3 * time.Minute))
+	raw := request(t, rt.api, "GET", "/api/routing", "", 200)
+	var v struct{ Items, Recent []summary }
+	mustOK(t, json.Unmarshal([]byte(raw), &v))
+	if len(v.Items) != 0 || len(v.Recent) != 3 {
+		t.Fatal(raw)
+	}
+	for _, row := range v.Recent {
+		if row.Client != "SenPlayer" || !row.LogOnly ||
+			(row.Route == "" && (row.Status != "insufficient" || row.Score != -1)) ||
+			(row.Route != "" && (row.Status != loadingStatus || row.Score != 20)) {
+			t.Fatal(row)
+		}
+	}
+	for _, table := range []string{"route_days", "route_state"} {
+		var count int
+		mustOK(t, s.db.QueryRow("SELECT count(*) FROM "+table).Scan(&count))
+		if count != 0 {
+			t.Fatal(table, count)
+		}
+	}
+	if len(rt.retry) != 0 {
+		t.Fatal("retry armed")
 	}
 }

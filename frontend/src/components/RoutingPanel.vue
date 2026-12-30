@@ -17,14 +17,19 @@ const groups=computed(()=>[
 ])
 const dialog=ref(null),target=ref(null)
 const band={unknown:'码率未知',low:'低码率',medium:'中码率',high:'高码率'}
-const status={unknown:'等待上报',pending:'等待选路',unrouted:'线路未确认',suspected_stall:'疑似卡顿',observe:'观察中',healthy:'达标',degraded:'降级',failed:'请求失败',short_play_ignored:'历史短播'}
-const reason={both_failed:'双线路异常，暂缓切换',retry:'同集快速重试',blocked:'临时熔断',peak:'时段风险',probe:'恢复试播',default:'优先直连'}
+const status={loading_stall:'疑似加载卡顿',insufficient:'信息不足',unknown:'加载中',pending:'等待选路',unrouted:'线路未确认',suspected_stall:'疑似卡顿',observe:'观察中',healthy:'达标',degraded:'降级',failed:'请求失败',short_play_ignored:'历史短播'}
+const reason={replay:'一分钟内重播，按网络波动处理',both_failed:'双线路异常，暂缓切换',retry:'同集快速重试',blocked:'临时熔断',peak:'时段风险',probe:'恢复试播',default:'优先直连'}
 function verdict(r,live){
+  if(r.Status==='loading_stall'){
+    const note=r.LogOnly||r.Route!=='direct'?'不计入直连统计。':'直连统计按 25% 权重计算。'
+    return live?'播放已开始，尚无有效进度。收到进度后会重新评分。':'没有收到有效播放进度，按疑似加载卡顿记低分。'+note
+  }
+  if(r.LogOnly)return r.Samples?'已记录播放进度，缺少选路或设备信息。本次不参与线路学习。':'已记录请求，缺少完整的播放上报或选路信息。本次不参与线路学习。'
   if(!r.Route)return r.Samples?'已收到播放进度，未确认外部线路。参考分不参与选路。':'已收到播放上报，尚未收到可分流的外部媒体请求。'
   if(r.Status==='short_play_ignored')return '旧版记录，仅补算参考分。'
   if(r.Recommendation==='both_failed')return '双线路异常，请检查片源和权限。'
   if(r.Status==='suspected_stall' && r.Recommendation==='vps' && r.Route==='direct'){
-    return live?'直连推进缓慢，退出后 3 分钟内重开同一集可尝试 VPS。':'直连推进缓慢，本次记录符合快速重试条件。'
+    return live?'直连推进缓慢，退出后 60 秒内重开同一集会优先使用 VPS。':'直连推进缓慢，本次记录符合快速重试条件。'
   }
   if(r.Provisional)return '参考分随有效进度更新，暂不计入长期统计。'
   if(r.Score<0)return '尚未收到有效进度上报。'
@@ -107,38 +112,39 @@ onUnmounted(()=>{
             <span>{{group.live?'每 5 秒刷新':'最近 24 小时'}}</span>
           </div>
           <p v-if="!group.rows.length" class="empty-group">{{group.live?'暂无播放会话。请通过智能节点打开视频。':pages.length>1?'本页记录已过期。':'暂无已结束的分流记录。'}}</p>
-          <div v-else class="route-line route-labels"><span v-for="label in ['节点','开始时间','码率','线路','推进率','评分与状态']" :key="label">{{label}}</span></div>
+          <div v-else class="route-line route-labels"><span v-for="label in ['节点 / 客户端','开始时间','码率','线路','推进率','评分与状态']" :key="label">{{label}}</span></div>
           <details v-for="(r,i) in group.rows" :key="[r.Node,r.Device,r.At,r.Source,i].join('-')">
             <summary class="route-line">
-              <b class="route-name">{{names.get(r.Node)}}</b>
+              <b class="route-name">{{names.get(r.Node)}}<small>{{r.Client||'客户端未知'}}</small></b>
               <span class="route-time">{{time(r.At)}}</span>
               <span class="rate">{{band[r.Band]||'码率未知'}}</span>
-              <span class="route-type" :class="mediaRoute(r.Route).tone">{{mediaRoute(r.Route).label}}</span>
+              <span class="route-type" :class="mediaRoute(r.Route).tone">{{mediaRoute(r.Route).label}}<small v-if="r.QuickReplay">快速重播</small></span>
               <span class="ratio">{{r.Samples?Math.round(r.Ratio*100)+'%':'—'}}</span>
-              <span class="score" :class="{offline:['failed','degraded','suspected_stall'].includes(r.Status)}">
+              <span class="score" :class="{offline:['failed','degraded','suspected_stall','loading_stall'].includes(r.Status)}">
                 {{r.Score>=0?r.Score+' 分':status[r.Status]}}
-                <small v-if="r.Score>=0">{{r.Provisional?'参考分':status[r.Status]}}{{r.Status==='suspected_stall'?' · 疑似卡顿':''}}</small>
+                <small v-if="r.Score>=0">{{r.Status==='loading_stall'?'疑似加载卡顿':r.Provisional?'参考分':status[r.Status]}}{{r.Status==='suspected_stall'?' · 疑似卡顿':''}}</small>
               </span>
               <Icon name="down"/>
             </summary>
             <div class="expanded">
+            <p v-if="r.QuickReplay">退出后 60 秒内重播同一影片，按网络波动切换到 VPS。</p>
             <p :class="{warning:r.Status==='suspected_stall'}">{{verdict(r,group.live)}}</p>
             <div v-if="r.Route||r.Samples" class="reading-grid">
           <span>首段推进<b>{{fmt(r.Startup)}}</b></span>
           <span>推进率<b>{{r.Samples?Math.round(r.Ratio*100)+'%':'—'}}</b></span>
           <span>拖动恢复<b>{{fmt(r.Seek)}}</b></span>
         </div>
-        <template v-if="r.Route">
-        <p>{{reason[r.Reason]}} · 有效区间 {{r.Samples||0}} 次 · 置信度 {{({low:'低',medium:'中',high:'高'})[r.Confidence]}}</p>
+        <template v-if="r.Route && !r.LogOnly">
+        <p>{{r.QuickReplay?'快速重播':reason[r.Reason]}} · 有效区间 {{r.Samples||0}} 次 · 置信度 {{({low:'低',medium:'中',high:'高'})[r.Confidence]}}</p>
         <p>{{r.AutomaticThreshold?'自动达标线':'历史达标线'}} {{r.Threshold}} 分<template v-if="r.AutomaticThreshold"> · {{r.FeedbackCount}} 次有效反馈 · {{r.ThresholdAdjusted?'已调整':'初始值'}}</template></p>
         <p>{{slot(r.Slot)}} · 样本 {{r.Total}} 次 / {{r.Days}} 天{{r.Risk?' · 高风险时段':''}}<template v-if="r.ProbeAfter"> · 允许试播 {{time(r.ProbeAfter)}}</template></p>
         <p>设备 {{shortId(r.Device)}} · 源 {{shortId(r.Source)}}</p>
         <p v-if="r.Upstream">上游 HTTP {{r.Upstream}} · 响应头 {{r.FirstByteMS}} ms</p>
+        </template>
         <div class="record-actions">
           <button v-if="r.Device" class="link" :disabled="pending" @click="confirmClear(r.Node,r.Device)">清除此设备记录</button>
           <button class="link danger" :disabled="pending" @click="confirmClear(r.Node)">清除本节点记录</button>
         </div>
-            </template>
             </div>
           </details>
           <HistoryPager v-if="!group.live" :pages="pages" :next="data.nextBefore" :pending="pending" @turn="refresh(filter,$event)"/>
@@ -181,6 +187,7 @@ details:last-of-type {border:0}
 summary::-webkit-details-marker {display:none}
 summary:hover b {color:var(--gold)}
 summary b {font-size:16px}
+.route-name small {font-weight:400}
 summary small {display:block;color:var(--muted);font-size:13px;margin-top:3px}
 summary svg {color:var(--muted)}
 details[open] summary svg {transform:rotate(180deg)}

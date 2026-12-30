@@ -44,7 +44,7 @@ func (r *reportReader) Read(b []byte) (int, error) {
 
 var clientAttr = regexp.MustCompile(`(?i)(?:^|[ ,])(?:client|deviceid)\s*=\s*(?:"([^"]*)"|([^, ]+))`)
 
-func observationClient(r *http.Request, device string) (string, string) {
+func observationClient(r *http.Request, device, queryClient string) (string, string) {
 	name := r.Header.Get("X-Emby-Client")
 	if device == "" {
 		device = r.Header.Get("X-Emby-Device-Id")
@@ -62,9 +62,12 @@ func observationClient(r *http.Request, device string) (string, string) {
 			}
 		}
 	}
+	if name == "" {
+		name = queryClient
+	}
 	// Never persist or return arbitrary header text.
 	lower := strings.ToLower(name + " " + r.UserAgent())
-	for _, pair := range [][2]string{{"filmly", "网易爆米花"}, {"爆米花", "网易爆米花"}, {"infuse", "Infuse"}, {"emby", "Emby"}, {"jellyfin", "Jellyfin"}, {"vidhub", "VidHub"}, {"vlc", "VLC"}, {"kodi", "Kodi"}} {
+	for _, pair := range [][2]string{{"filmly", "网易爆米花"}, {"爆米花", "网易爆米花"}, {"senplayer", "SenPlayer"}, {"infuse", "Infuse"}, {"emby", "Emby"}, {"jellyfin", "Jellyfin"}, {"vidhub", "VidHub"}, {"vlc", "VLC"}, {"kodi", "Kodi"}} {
 		if strings.Contains(lower, pair[0]) {
 			return pair[1], device
 		}
@@ -97,8 +100,15 @@ func mediaPath(rest string) string {
 func requestFields(r *http.Request, p *playback) (string, map[string]string) {
 	// Copy only recognized fields. Credentials and source URLs are never keys.
 	fields := map[string]string{}
+	var queryClient string
 	for k, v := range r.URL.Query() {
 		if len(v) > 0 {
+			if strings.EqualFold(k, "X-Emby-Device-Id") && fields["deviceid"] == "" {
+				fields["deviceid"] = v[0]
+			}
+			if strings.EqualFold(k, "X-Emby-Client") {
+				queryClient = v[0]
+			}
 			reportField(fields, k, v[0])
 		}
 	}
@@ -110,7 +120,7 @@ func requestFields(r *http.Request, p *playback) (string, map[string]string) {
 		}
 	}
 
-	client, device := observationClient(r, fields["deviceid"])
+	client, device := observationClient(r, fields["deviceid"], queryClient)
 	fields["deviceid"] = device
 	prefix, tail, _ := strings.Cut(mediaPath(p.path), "/")
 	if prefix == "videos" || prefix == "items" || prefix == "audio" {
@@ -147,13 +157,19 @@ func (d *playbackDiagnostics) observe(node int64, full bool, rest string, p *pla
 	if kind == "stream" {
 		if rt != nil && !p.probeOnly {
 			id := rt.identify(node, fields, p.epoch)
-			if p.routing != nil {
-				id = p.routing.identity
-			}
 			p.recordStream = func(route string, failed bool) {
 				event := e
 				event.failed = failed
-				rt.recordUsage(id, p.mode, event, route, time.Now())
+				now := time.Now()
+				if p.mode == smart && p.routing != nil {
+					// A resolved redirect may supply identity fields absent from the initial URL.
+					id = p.routing.identity
+					if p.routing.chosen != nil || !playlistPath(r.URL) {
+						rt.report(id, event, now)
+					}
+
+				}
+				rt.recordUsage(id, p.mode, event, route, now)
 			}
 		}
 		if generation == 0 {

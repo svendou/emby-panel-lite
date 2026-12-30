@@ -83,7 +83,8 @@ func TestPersonalThresholdAffectsRetries(t *testing.T) {
 		if reopen && a.Threshold != 92 || !reopen && a.Threshold != 77 {
 			t.Fatal(a.current())
 		}
-		_, vps := rt.pick(m, "cdn", now.Add(2*time.Minute))
+		// Outside the unconditional replay window only rating evidence applies.
+		_, vps := rt.pick(m, "cdn", now.Add(2*time.Minute+time.Second))
 		if vps != reopen {
 			t.Fatal("threshold had no effect on next route")
 		}
@@ -200,7 +201,7 @@ func TestBlockedRelayRevokesWatch(t *testing.T) {
 	st.ProbeAfter = at.Add(15 * time.Minute).Unix()
 	mustOK(t, rt.updateRouteState(a.key, st))
 	delete(rt.retry, a.override())
-	b, relay := rt.pick(m, "cdn", at.Add(11*time.Minute))
+	b, relay := rt.pick(m, "cdn", at.Add(11*time.Minute+time.Second))
 	if !relay || b.Reason != "blocked" || len(rt.load(a.key).Pending) != 0 {
 		t.Fatal(b)
 	}

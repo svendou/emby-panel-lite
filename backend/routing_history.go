@@ -12,32 +12,39 @@ type dayReader interface {
 }
 
 func (st *policyState) refresh(db dayReader, key string, day int64) error {
-	rows, err := db.Query("SELECT day,total,failed FROM route_days WHERE k=? AND day BETWEEN ? AND ?", key, day-29, day)
+	// Keep tentative observations in a separate counter so older databases
+	// and normal failure counts retain their integer semantics.
+	rows, err := db.Query(`SELECT day,SUM(total),SUM(failed),SUM(CASE WHEN k=? THEN total ELSE 0 END)
+ FROM route_days WHERE k IN (?,?) AND day BETWEEN ? AND ? GROUP BY day`, key+"/loading", key, key+"/loading", day-29, day)
 	if err != nil {
 		return err
 	}
 	st.Total, st.Days, st.Weight, st.Decayed = 0, 0, 0, 0
 	badDays := 0
+	var effective float64
 	for rows.Next() {
 		var d int64
-		var n, f int
-		if err := rows.Scan(&d, &n, &f); err != nil {
+		var n, f, loading int
+		if err := rows.Scan(&d, &n, &f, &loading); err != nil {
 			rows.Close()
 			return err
 		}
 		weight := math.Exp2(float64(d-day) / 7)
-		st.Weight += float64(n) * weight
-		st.Decayed += float64(f) * weight
+		tentative := float64(loading) * loadingWeight
+		samples := float64(n-loading) + tentative
+		effective += samples
+		st.Weight += samples * weight
+		st.Decayed += (float64(f) + tentative) * weight
 		st.Total += n
 		st.Days++
-		if f > 0 {
+		if f > 0 || loading > 0 {
 			badDays++
 		}
 	}
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	st.Risk = st.Total >= 5 && st.Days >= 2 && badDays >= 2 && st.Decayed > .15*st.Weight
+	st.Risk = effective >= 5 && st.Days >= 2 && badDays >= 2 && st.Decayed > .15*st.Weight
 	return nil
 }
 func (s *policyState) update(a *attempt, v summary, bad bool, t time.Time) {
@@ -83,9 +90,8 @@ func (s *policyState) update(a *attempt, v summary, bad bool, t time.Time) {
 
 const insertAttempt = "INSERT INTO playback_attempts(node,device,at,summary) SELECT n.id,?,?,?" + smartNodeSource + " AND n.id=?"
 
-// A valid progress report can precede or entirely bypass external media.
-// Keep these measurements separate from route selection and its learning.
-func (rt *router) saveUnrouted(v summary, t time.Time) error {
+// Persist a display-only record without writing to the learning tables.
+func (rt *router) saveObservation(v summary, t time.Time) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -110,8 +116,12 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 		return nil
 	}
 	day := localDay(time.Unix(a.At, 0))
-	if a.Route == "direct" && (bad || v.Status == "healthy" || v.Status == "observe") {
-		_, err = tx.Exec(`INSERT INTO route_days VALUES(?,?,?,?,1,?) ON CONFLICT(k,day) DO UPDATE SET total=total+1,failed=failed+excluded.failed`, a.historyKey(), day, a.Node, a.Device, bad)
+	if a.Route == "direct" && (bad || v.Status == "healthy" || v.Status == "observe" || v.Status == loadingStatus) {
+		key := a.historyKey()
+		if v.Status == loadingStatus {
+			key += "/loading"
+		}
+		_, err = tx.Exec(`INSERT INTO route_days VALUES(?,?,?,?,1,?) ON CONFLICT(k,day) DO UPDATE SET total=total+1,failed=failed+excluded.failed`, key, day, a.Node, a.Device, bad)
 		if err != nil {
 			return err
 		}
