@@ -52,34 +52,48 @@ onUnmounted(()=>{closed=true;clearTimeout(timeout);document.removeEventListener(
 </script>
 
 <template>
-  <section class="card watch">
-    <div class="line controls">
-      <div>
-        <h2 :class="{online:active}"><Icon name="activity"/>{{!data?'读取中…':active?'正在观察':rows.length?'观察已结束':'仅观察播放行为'}}</h2>
-        <p v-if="active">每 5 秒刷新 · {{clock(data.until)}} 自动停止 · 不切换线路</p>
-        <p v-else-if="rows.length">记录将在 {{clock(data.clearAt)}} 清空。再次开始会替换本次记录。</p>
-        <p v-else>最多观察 5 分钟，可随时停止。所有节点保持当前播放方式。</p>
-      </div>
-      <div class="tools">
-        <button class="soft" :disabled="!!pending" @click="sync()"><Icon name="refresh" :class="{spin:pending==='refresh'}"/>刷新</button>
-        <button v-if="!active && rows.length" class="danger" :disabled="!!pending" @click="sync('clear')">清空记录</button>
-        <button v-if="data" class="primary" :disabled="!!pending" @click="sync(active?'stop':'start')">{{active?'停止观察':'开始观察'}}</button>
+  <div class="observer">
+  <section class="card diag-card watch" :class="{'beam-wrap':active}" aria-label="实时观察">
+    <div class="diag-head">
+      <h2><Icon name="activity"/>实时观察</h2>
+      <div class="watch-actions">
+        <span v-if="data" :class="{online:active}" role="status"><i class="dot"/>{{active?'观察中':rows.length?'已结束':'未开始'}}</span>
+        <button class="icon" title="刷新实时观察" aria-label="刷新实时观察" :disabled="!!pending" @click="sync()"><Icon name="refresh" :class="{spin:pending==='refresh'}"/></button>
       </div>
     </div>
     <div v-if="error" role="alert">{{error}}</div>
+    <div v-if="!data && !error" class="diag-loading" role="status" aria-label="读取观察状态"></div>
+    <div v-if="data" class="diag-toolbar">
+      <span>全部节点 · 不切换线路</span>
+      <button class="primary" :disabled="!!pending" @click="sync(active?'stop':'start')"><Icon :name="active?'stop':'play'"/>{{active?'停止观察':'开始观察'}}</button>
+    </div>
+    <div v-if="active || rows.length" class="line expiry">
+      <p v-if="active">每 5 秒刷新 · {{clock(data.until)}} 自动停止</p>
+      <p v-else>{{clock(data.clearAt)}} 自动清空，重新观察将替换记录。</p>
+      <button v-if="!active" class="danger" :disabled="!!pending" @click="sync('clear')">清空记录</button>
+    </div>
     <div v-if="active || rows.length" class="counts">
       <div v-for="[label,value] in totals" :key="label"><span>{{label}}</span><strong>{{value}}</strong></div>
     </div>
+    <div v-if="!rows.length && data" class="guide">
+      <h3>{{active?'等待播放器请求':'如何测试播放'}}</h3>
+      <ol class="spine-story">
+        <li>{{active?'在播放器中重新打开一集视频。':'点击「开始观察」，5 分钟后自动停止。'}}</li>
+        <li>播放约 60 秒，拖动一次进度条。</li>
+        <li>再播放 20～30 秒，退出后对照事件时间。</li>
+      </ol>
+    </div>
+    <aside class="notes">
+      <details>
+        <summary>如何判断卡顿和重复请求</summary>
+        <p>面板只能看到经过 VPS 的请求。跳转后，手机直接向视频源发起的重试不可见。</p>
+        <p>同一会话在 10 秒内再次请求同一资源的相同字节区间，会计为重复。预加载和拖动也可能产生重复请求。</p>
+        <p>进度比例按实际播放进度与对应倍速下应播放的时长计算。连续两个有效区间低于 70% 记一次疑似卡顿。已识别的暂停、跳转和倍速变化会跳过，短柱图展示最近 12 个有效区间。</p>
+        <p>只在内存中保留最近 32 条记录。停止后保留 30 分钟，重启服务后清空。源编号用于区分媒体源，不显示视频地址。</p>
+      </details>
+    </aside>
   </section>
-  <section v-if="!rows.length && data" class="card guide">
-    <h2>{{active?'等待播放器请求':'怎么测试直连'}}</h2>
-    <ol>
-      <li>在「节点」确认测试线路使用普通代理。开始观察后，重新打开一集视频。</li>
-      <li>正常播放约 60 秒，拖动一次进度条，再播放 20～30 秒后退出。回到这里查看重复请求和进度上报。</li>
-      <li>遇到卡顿时记下时间，方便对照最近一次活动。完成测试后点「停止观察」。</li>
-    </ol>
-  </section>
-  <section v-else-if="rows.length" class="sessions" aria-label="播放记录">
+  <section v-if="rows.length" class="sessions" aria-label="播放记录">
     <div class="line"><h2>播放记录</h2><p>更新于 {{synced}}</p></div>
     <article v-for="r in rows" :key="r.id" class="card record">
       <div class="line identity-line">
@@ -109,7 +123,7 @@ onUnmounted(()=>{closed=true;clearTimeout(timeout);document.removeEventListener(
       <p v-else-if="r.lastStall" class="reason">最近一次疑似卡顿出现在 {{clock(r.lastStall)}}，请结合播放器表现核对。</p>
       <details class="events" v-if="r.events?.length">
         <summary>查看最近 {{r.events.length}} 条事件</summary>
-        <ol>
+        <ol class="spine-story">
           <li v-for="(event,index) in r.events" :key="index">
             <time :datetime="event.at">{{clock(event.at)}}</time>
             <span>{{labels[event.kind]}}</span>
@@ -119,30 +133,29 @@ onUnmounted(()=>{closed=true;clearTimeout(timeout);document.removeEventListener(
       </details>
     </article>
   </section>
-  <aside class="notes">
-    <p>面板只能看到经过 VPS 的请求。跳转后，手机直接向视频源发起的重试不可见。</p>
-    <details>
-      <summary>如何判断重复请求和疑似卡顿</summary>
-      <p>同一会话在 10 秒内再次请求同一资源的相同字节区间，会计为重复。预加载和拖动也可能产生重复请求。</p>
-      <p>进度比例按实际播放进度与对应倍速下应播放的时长计算。连续两个有效区间低于 70% 记一次疑似卡顿。已识别的暂停、跳转和倍速变化会跳过，短柱图展示最近 12 个有效区间。</p>
-      <p>只在内存中保留最近 32 条记录。停止后保留 30 分钟，重启服务后清空。源编号用于区分媒体源，不显示视频地址。</p>
-    </details>
-  </aside>
+  </div>
 </template>
 
 <style scoped>
-.watch,.record,.guide {padding:22px 24px;min-width:0}
-.controls,.identity-line,.foot,.controls .tools {flex-wrap:wrap;gap:14px}
-.controls h2 {display:flex;align-items:center;gap:9px}
-.controls p,.identity-line p {margin-top:6px}
+.observer {display:grid;grid-template-columns:minmax(0,1fr);gap:20px;container-type:inline-size}
+.watch:has(.counts) {min-height:0}
+.watch-actions,.watch-actions span {display:flex;align-items:center;gap:12px}
+.watch-actions span {font-size:13px;color:var(--muted);gap:7px}
+.watch-actions .online {color:var(--green)}
+.guide {padding:22px 0 14px;flex:1}
+.guide ol {counter-reset:step;margin:16px 0 0;padding:0;list-style:none;color:var(--muted);font-size:14px}
+.guide li {position:relative;display:flex;gap:12px;align-items:baseline;min-height:26px}
+.guide li::before {counter-increment:step;content:counter(step);flex:none;width:24px;line-height:24px;text-align:center;background:var(--subtle);border:1px solid var(--line);border-radius:50%;color:var(--gold);font-size:13px}
+.guide li:not(:last-child) {padding-bottom:14px}
+.guide li:not(:last-child)::after {content:"";position:absolute;top:26px;left:13px;bottom:0;border-left:1px solid var(--line)}
+.expiry {margin-top:14px;flex-wrap:wrap;gap:4px}
+.record {padding:var(--inset);min-width:0}
+.identity-line,.foot {flex-wrap:wrap;gap:12px}
+.identity-line p {margin-top:6px}
 .watch p,.sessions p,.notes,.foot,.counts span,.readings span {color:var(--muted);font-size:14px}
-.counts,.readings {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;margin-top:20px}
-.counts,.foot {padding-top:18px;border-top:1px solid var(--line)}
-.counts strong,.readings b {display:block;font-size:25px;line-height:1.25;margin-top:5px;overflow-wrap:anywhere}
-.guide h2,.notes summary {color:var(--gold)}
-.guide ol {padding-left:22px;line-height:1.75;margin:16px 0 0}
-.guide li+li {margin-top:8px}
-.guide li::marker {color:var(--muted)}
+.counts,.readings {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:18px}
+.foot {padding-top:18px;border-top:1px solid var(--line)}
+.counts strong,.readings b {display:block;font-size:22px;line-height:1.25;margin-top:5px;overflow-wrap:anywhere}
 .sessions {display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
 .identity-line h3 {font-size:18px;overflow-wrap:anywhere}
 .identity-line h3 span {color:var(--muted);font-weight:400;font-size:14px}
@@ -159,14 +172,29 @@ onUnmounted(()=>{closed=true;clearTimeout(timeout);document.removeEventListener(
 .reason,.notes p {line-height:1.7}
 .reason {margin-top:8px}
 .notes details {margin-top:6px}
-.notes summary {cursor:pointer;padding:8px 0}
+.notes summary {cursor:pointer;padding:8px 0;color:var(--gold)}
 .watch [role=alert] {margin-top:12px}
-@media(max-width:640px){
-  .watch,.record,.guide {padding:16px}
-  .counts,.readings {grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
-  .controls .tools {width:100%;gap:6px}
-  .controls button {padding-inline:8px}
+.beam-wrap {position:relative;isolation:isolate}
+.beam-wrap::before {content:"";pointer-events:none;position:absolute;inset:-1px;border:1px solid #7ddcbb66;border-radius:inherit}
+@property --beam-angle {syntax:"<angle>";initial-value:0deg;inherits:false}
+@media(prefers-reduced-motion:no-preference){
+  @supports (mask-composite:exclude) {
+    .beam-wrap::before {border:none;padding:1px;background:conic-gradient(from var(--beam-angle),transparent 76%,#7ddcbb88,transparent);mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:exclude;animation:beamSpin 8s linear infinite}
+    @keyframes beamSpin {to{--beam-angle:360deg}}
+  }
+  @supports(animation-timeline:view()){
+    .spine-story li {animation:trace linear backwards;animation-timeline:view();animation-range:entry 0% entry 100%}
+    @keyframes trace {from{opacity:.65;transform:translateY(4px)}}
+  }
+}
+@container(max-width:490px){
+  .readings {grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
   .identity-line {align-items:start;gap:8px}
-  .counts strong,.readings b {font-size:22px}
+  .diag-toolbar button {padding-inline:10px}
+}
+@container(max-width:370px){
+  .counts {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .watch-actions {gap:6px}
+  .diag-toolbar {font-size:13px}
 }
 </style>

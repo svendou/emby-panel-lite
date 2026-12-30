@@ -88,7 +88,7 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	}
 	defer tx.Rollback()
 	var data []byte
-	res, err := tx.Exec("INSERT INTO playback_attempts(node,device,at,summary) SELECT id,?,?,? FROM nodes WHERE id=?", a.Device, t.Unix(), "", a.Node)
+	res, err := tx.Exec("INSERT INTO playback_attempts(node,device,at,summary) SELECT n.id,?,?,?"+smartNodeSource+" AND n.id=?", a.Device, t.Unix(), "", a.Node)
 	if err != nil {
 		return err
 	}

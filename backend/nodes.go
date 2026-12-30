@@ -165,6 +165,8 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 				s.startPort(listener, publicPort, id)
 			}
 			go s.checkNode(id)
+		} else if s.smart != nil {
+			s.smart.drop(id, "")
 		}
 		s.reconcilePortProxies()
 		jsonOut(w, map[string]any{"status": nextStatus, "enabled": nextEnabled})

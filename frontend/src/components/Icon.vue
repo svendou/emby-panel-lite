@@ -1,6 +1,11 @@
 <script setup>
 defineProps({name: {type: String, required: true}})
 const paths = {
+  route: 'M5 17v-6a5 5 0 0 1 5-5h10m-4-4 4 4-4 4M5 12c0 4 4 6 8 6h7m-4-4 4 4-4 4M2 19a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
+  down: 'm6 9 6 6 6-6',
+  more: 'M5 12h.1M12 12h.1M19 12h.1',
+  play: 'M6 4l13 8-13 8z',
+  stop: 'M5 5h14v14H5z',
   refresh: 'M20 10a8.2 8.2 0 0 0-14-4L3 9m0-5v5h5m-4 5a8.2 8.2 0 0 0 14 4l3-3m0 5v-5h-5',
   add: 'M12 5v14M5 12h14',
   close: 'M6 6l12 12M6 18 18 6',

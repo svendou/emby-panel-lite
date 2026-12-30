@@ -18,6 +18,8 @@ func routingTest(t *testing.T) (*Server, *router) {
 	_, err := s.db.Exec("INSERT INTO nodes(name,target_url) VALUES('test','https://example.test')")
 	mustOK(t, err)
 	mustOK(t, migrate(s.db))
+	_, err = s.db.Exec("UPDATE node_entries SET policy='smart' WHERE node_id=1")
+	mustOK(t, err)
 	rt, err := newRouter(s.db)
 	mustOK(t, err)
 	s.smart = rt

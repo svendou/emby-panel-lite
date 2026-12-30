@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -63,7 +65,7 @@ func TestRoutingIsolation(t *testing.T) {
 	if node.Strategy != smart {
 		t.Fatal(node)
 	}
-	_, err = s.db.Exec(`INSERT INTO playback_attempts(node,device,at,summary) VALUES(2,'quiet',1,'{"Node":2}');
+	_, err = s.db.Exec(`UPDATE nodes SET enabled=1 WHERE id=2; INSERT INTO playback_attempts(node,device,at,summary) VALUES(2,'quiet',1,'{"Node":2}');
  WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM c WHERE x<41) INSERT INTO playback_attempts(node,device,at,summary) SELECT 1,'busy',1,'{"Node":1}' FROM c;`)
 	mustOK(t, err)
 	query := func() string { return request(t, rt.api, "GET", "/api/routing?node=2", "", 200) }
@@ -86,6 +88,70 @@ func TestRoutingIsolation(t *testing.T) {
 		t.Fatal("expired risk", st)
 	}
 }
+func TestSmartNodeScope(t *testing.T) {
+	s, rt := routingTest(t)
+	run := func(sql string) { t.Helper(); _, err := s.db.Exec(sql); mustOK(t, err) }
+	run(`INSERT INTO nodes(name,target_url,enabled) VALUES ('direct','https://direct.test',1),('relay','https://relay.test',1),('paused','https://paused.test',0);
+ INSERT INTO node_entries(node_id,short_id,policy,full_proxy) VALUES(2,'direct01','',0),(3,'relay001','',1),(4,'paused01','smart',0);
+ INSERT INTO playback_attempts(node,device,at,summary) VALUES(1,'one',1,'{"Node":1}');
+ WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM c WHERE x<42)
+ INSERT INTO playback_attempts(node,device,at,summary) SELECT 2,'busy',1,'{"Node":2}' FROM c;`)
+	for id := int64(1); id <= 4; id++ {
+		rt.pick(mediaContext{identity{Node: id, Device: "test", Item: "item"}, "low"}, "cdn", time.Now())
+	}
+	check := func(query string, nodes, active, recent int) {
+		t.Helper()
+		body := request(t, rt.api, "GET", "/api/routing"+query, "", 200)
+		var data struct {
+			SmartNodes    []routingNode
+			Items, Recent []summary
+		}
+		mustOK(t, json.Unmarshal([]byte(body), &data))
+		if len(data.SmartNodes) != nodes || len(data.Items) != active || len(data.Recent) != recent || nodes == 1 && data.SmartNodes[0].ID != 1 {
+			t.Fatal(body)
+		}
+		for _, v := range append(data.Items, data.Recent...) {
+			if v.Node != 1 {
+				t.Fatal(body)
+			}
+		}
+	}
+	post := func(body string, want int) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/api/routing", strings.NewReader(body))
+		r.Header.Set("X-Panel-Action", "reset-learning")
+		w := httptest.NewRecorder()
+		rt.api(w, r)
+		if w.Code != want {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	check("", 1, 1, 1)
+	check("?node=2", 1, 0, 0)
+	for _, id := range []string{"-1", "abc", "1&node=2"} {
+		request(t, rt.api, "GET", "/api/routing?node="+id, "", 400)
+	}
+	post(`{"node":1}`, 400)
+	post(`{"node":2,"device":""}`, 409)
+	run("UPDATE node_entries SET policy='' WHERE node_id=1")
+	check("", 0, 0, 0)
+	post(`{"node":1,"device":""}`, 409)
+	rt.active[0].q.failed = true
+	rt.finish(rt.active[0], time.Now())
+	run("UPDATE node_entries SET policy='smart' WHERE node_id=1")
+	check("", 1, 0, 1)
+	post(`{"node":1,"device":"one"}`, 200)
+	check("", 1, 0, 0)
+	rt.pick(mediaContext{identity{Node: 1, Device: "test", Item: "item"}, "low"}, "cdn", time.Now())
+	request(t, s.nodeAction, "POST", "/api/nodes/1/toggle", "", 200)
+	check("", 0, 0, 0)
+	for _, a := range rt.active {
+		if a.Node == 1 {
+			t.Fatal("paused node still active")
+		}
+	}
+}
+
 func TestRejectedReportIgnored(t *testing.T) {
 	s := mediaPanel(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401) }, nil)
 	var err error
