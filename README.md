@@ -74,7 +74,7 @@ Release 会提供 `relay-desk-linux-amd64`、`relay-desk-linux-arm64`、SHA256 �
 一键安装可以直接运行下面这一行。脚本会自动识别服务器 IP，并使用面板 `58442` 和影视代理 `58443`。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/svendou/emby-panel-lite/main/deploy/relay-desk.sh)
+bash <(curl -fsSL https://github.com/svendou/emby-panel-lite/releases/latest/download/relay-desk.sh)
 ```
 
 无参数运行会打开交互菜单。菜单包含安装或更新、启停服务、状态、日志、SQLite 备份与恢复、保留数据卸载、清除数据卸载。
@@ -82,7 +82,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/svendou/emby-panel-lite/main
 也可以显式指定公网 IP：
 
 ```bash
-PUBLIC_HOST=你的服务器IP PANEL_PORT=58442 PROXY_PORT=58443 bash <(curl -fsSL https://raw.githubusercontent.com/svendou/emby-panel-lite/main/deploy/relay-desk.sh) install
+PUBLIC_HOST=你的服务器IP PANEL_PORT=58442 PROXY_PORT=58443 bash <(curl -fsSL https://github.com/svendou/emby-panel-lite/releases/latest/download/relay-desk.sh) install
 ```
 
 需要无交互执行时可以传入 `install`、`update`、`start`、`stop`、`restart`、`status`、`logs`、`backup`、`restore` 或 `uninstall`。
