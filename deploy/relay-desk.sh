@@ -69,7 +69,7 @@ write_service() {
   load_config; mkdir -p "$DATA_DIR" "$INSTALL_DIR"
   cat > "$SERVICE_FILE" <<EOF
 [Unit]
-Description=Relay Desk Emby node panel
+Description=Emby Panel Lite Emby node panel
 After=network.target
 
 [Service]
@@ -96,17 +96,24 @@ EOF
 }
 
 install_or_update() {
-  require_root; require_command systemctl; write_config; download_binary; write_service
+  require_root; require_command systemctl; write_config; initial_panel_user="${PANEL_USER:-}"; initial_panel_password="${PANEL_PASSWORD:-}"; download_binary; write_service
   systemctl enable "$APP_NAME.service" >/dev/null
   if ! systemctl restart "$APP_NAME.service" 2>/dev/null; then
     [ -f "$PREVIOUS" ] && cp -p "$PREVIOUS" "$BINARY" && systemctl restart "$APP_NAME.service" || true
   fi
   sleep 1
   systemctl is-active --quiet "$APP_NAME.service" || { systemctl status "$APP_NAME.service" --no-pager; die "服务启动失败，旧版本已尝试回滚"; }
+  if [ -n "$initial_panel_password" ]; then
+    sed -i '/^PANEL_USER=/d;/^PANEL_PASSWORD=/d' "$ENV_FILE"
+    say "管理账号已保存到 SQLite"
+    say "初始登录账号: $initial_panel_user"
+    say "初始登录密码: $initial_panel_password"
+    say "登录后可在面板设置中修改账号和密码"
+  fi
   say "服务已运行"
   say "管理面板: http://$PUBLIC_HOST:$PANEL_PORT"
   say "公共代理: $PUBLIC_BASE_URL"
-  say "面板账号: $PANEL_USER，密码保存在 $ENV_FILE"
+  say "账号和密码保存在 SQLite，面板设置中可以修改"
 }
 
 start_service() { require_root; systemctl start "$APP_NAME.service"; say "已启动"; }
@@ -114,6 +121,28 @@ stop_service() { require_root; systemctl stop "$APP_NAME.service"; say "已停�
 restart_service() { require_root; systemctl restart "$APP_NAME.service"; say "已重启"; }
 status_service() { systemctl status "$APP_NAME.service" --no-pager; }
 logs_service() { journalctl -u "$APP_NAME.service" -n "${LINES:-100}" -f; }
+reset_account() {
+  require_root; require_command systemctl
+  new_user="${1:-${PANEL_USER:-admin}}"
+  new_password="${2:-$(od -An -N18 -tx1 /dev/urandom | tr -d ' \n')}"
+  dropin_dir="/run/systemd/system/$APP_NAME.service.d"
+  mkdir -p "$dropin_dir"
+  cat > "$dropin_dir/reset-account.conf" <<EOF
+[Service]
+Environment=PANEL_RESET_USER=$new_user
+Environment=PANEL_RESET_PASSWORD=$new_password
+EOF
+  chmod 0600 "$dropin_dir/reset-account.conf"
+  systemctl daemon-reload
+  systemctl restart "$APP_NAME.service"
+  rm -f "$dropin_dir/reset-account.conf"
+  systemctl daemon-reload
+  systemctl restart "$APP_NAME.service"
+  systemctl is-active --quiet "$APP_NAME.service" || die "服务重启失败"
+  say "管理账号已重置"
+  say "账号: $new_user"
+  say "密码: $new_password"
+}
 
 backup_data() { require_root; mkdir -p "$INSTALL_DIR/backups"; stamp="$(date +%Y%m%d-%H%M%S)"; out="$INSTALL_DIR/backups/relay-desk-$stamp.tar.gz"; tar -czf "$out" -C "$INSTALL_DIR" data; say "备份已创建: $out"; }
 restore_data() { require_root; archive="${1:-}"; [ -f "$archive" ] || die "用法: restore /path/to/backup.tar.gz"; systemctl stop "$APP_NAME.service" 2>/dev/null || true; backup_data; tar -xzf "$archive" -C "$INSTALL_DIR"; systemctl start "$APP_NAME.service"; say "数据已恢复"; }
@@ -135,6 +164,7 @@ usage() { cat <<EOF
   logs                查看并跟踪日志
   backup              备份 SQLite 数据
   restore <文件>      停服并恢复 SQLite 备份
+  reset-account [账号] 重置管理账号并生成新密码
   uninstall           卸载服务和程序，保留数据
   uninstall --purge   删除服务、程序、配置和数据
 
@@ -144,7 +174,7 @@ EOF
 
 interactive_menu() {
   while :; do
-    printf '\nRelay Desk 管理菜单\n'
+    printf '\nEmby Panel Lite 管理菜单\n'
     printf '1) 安装或更新\n'
     printf '2) 启动服务\n'
     printf '3) 停止服务\n'
@@ -153,8 +183,9 @@ interactive_menu() {
     printf '6) 查看日志\n'
     printf '7) 备份 SQLite\n'
     printf '8) 恢复 SQLite\n'
-    printf '9) 卸载并保留数据\n'
-    printf '10) 卸载并删除全部数据\n'
+    printf '9) 重置管理账号\n'
+    printf '10) 卸载并保留数据\n'
+    printf '11) 卸载并删除全部数据\n'
     printf '0) 退出\n'
     printf '请选择: '
     read choice
@@ -167,8 +198,9 @@ interactive_menu() {
       6) logs_service || say '操作失败' ;;
       7) backup_data || say '操作失败' ;;
       8) printf '备份文件路径: '; read archive; restore_data "$archive" || say '操作失败' ;;
-      9) uninstall_service || say '操作失败' ;;
-      10) uninstall_service --purge || say '操作失败' ;;
+      9) reset_account || say '操作失败' ;;
+      10) uninstall_service || say '操作失败' ;;
+      11) uninstall_service --purge || say '操作失败' ;;
       0) return 0 ;;
       *) say '无效选项' ;;
     esac
@@ -185,6 +217,7 @@ case "${1:-menu}" in
   logs) logs_service ;;
   backup) backup_data ;;
   restore) restore_data "${2:-}" ;;
+  reset-account) reset_account "${2:-}" "${3:-}" ;;
   uninstall) uninstall_service "${2:-}" ;;
   menu) interactive_menu ;;
   help|-h|--help) usage ;;

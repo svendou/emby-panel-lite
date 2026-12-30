@@ -2,6 +2,12 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 const activeView = ref('overview')
+const authenticated = ref(null)
+const loginBusy = ref(false)
+const loginError = ref('')
+const loginForm = ref({username: '', password: ''})
+const account = ref({username: '', passwordSet: false})
+const accountForm = ref({username: '', password: ''})
 const showForm = ref(false)
 const saving = ref(false)
 const toast = ref('')
@@ -50,12 +56,63 @@ function exportBackup() {
 async function api(path, options = {}) {
   try {
     const res = await fetch(path, {credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, ...options})
+    if (res.status === 401) {
+      authenticated.value = false
+      return null
+    }
     if (!res.ok) throw new Error(await res.text())
     return await res.json()
   } catch (error) {
     flash(error?.message || '请求失败')
     return null
   }
+}
+async function checkAuth() {
+  const res = await fetch('/api/auth/me', {credentials: 'same-origin'})
+  if (!res.ok) {
+    authenticated.value = false
+    return
+  }
+  authenticated.value = true
+  await loadData()
+  await loadAccount()
+}
+async function submitLogin() {
+  loginBusy.value = true
+  loginError.value = ''
+  try {
+    const res = await fetch('/api/login', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(loginForm.value)})
+    if (!res.ok) throw new Error(await res.text())
+    authenticated.value = true
+    loginForm.value.password = ''
+    await loadData()
+    await loadAccount()
+  } catch (error) {
+    loginError.value = error?.message || '登录失败，请检查账号和密码'
+  } finally {
+    loginBusy.value = false
+  }
+}
+async function logout() {
+  await fetch('/api/logout', {method: 'POST', credentials: 'same-origin'})
+  authenticated.value = false
+  loginForm.value.password = ''
+}
+async function loadAccount() {
+  const saved = await api('/api/account')
+  if (saved) {
+    account.value = saved
+    accountForm.value.username = saved.username
+  }
+}
+async function saveAccount() {
+  if (!accountForm.value.username.trim() || accountForm.value.password.length < 8) {
+    return flash('用户名不能为空，新密码至少 8 位')
+  }
+  const saved = await api('/api/account', {method: 'PUT', body: JSON.stringify(accountForm.value)})
+  if (!saved) return
+  flash('账号已保存，请使用新账号重新登录')
+  await logout()
 }
 async function loadData() {
   const [n, t, s] = await Promise.all([api('/api/nodes'), api('/api/traffic'), api('/api/settings')])
@@ -112,18 +169,33 @@ function measureScroll() {
 }
 let frame = 0
 function onScroll() { cancelAnimationFrame(frame); frame = requestAnimationFrame(measureScroll) }
-onMounted(loadData)
+onMounted(checkAuth)
 onMounted(() => { window.addEventListener('scroll', onScroll, {passive: true}); measureScroll() })
 onBeforeUnmount(() => { window.removeEventListener('scroll', onScroll); cancelAnimationFrame(frame) })
 </script>
 
 <template>
-  <div class="app-shell" data-theme="dark">
+  <div v-if="authenticated === null" class="auth-loading"><div class="login-mark">EP</div><span>正在连接管理面板…</span></div>
+  <div v-else-if="!authenticated" class="login-page">
+    <div class="login-aura"></div>
+    <form class="login-card" @submit.prevent="submitLogin">
+      <div class="login-brand"><span class="login-mark">EP</span><span>Emby <b>Panel Lite</b></span></div>
+      <span class="section-kicker">SECURE CONTROL PANEL</span>
+      <h1>登录管理面板</h1>
+      <p>管理 Emby 反代节点、播放入口和流量统计。</p>
+      <label>账号<input v-model="loginForm.username" autocomplete="username" placeholder="请输入账号" autofocus></label>
+      <label>密码<input v-model="loginForm.password" type="password" autocomplete="current-password" placeholder="请输入密码"></label>
+      <div v-if="loginError" class="login-error">{{ loginError }}</div>
+      <button class="login-submit" :disabled="loginBusy">{{ loginBusy ? '登录中…' : '登录' }} <span>↗</span></button>
+      <small>账号密码保存在本机 SQLite 中，密码以哈希形式保存。</small>
+    </form>
+  </div>
+  <div v-else class="app-shell" data-theme="dark">
     <div class="ambient-mesh" aria-hidden="true"></div>
     <header class="site-nav">
-      <button class="wordmark" @click="activeView = 'overview'"><span class="wordmark-orb"><i></i><i></i><i></i></span><span>Relay <b>Desk</b></span></button>
+      <button class="wordmark" @click="activeView = 'overview'"><span class="wordmark-orb"><i></i><i></i><i></i></span><span>Emby <b>Panel Lite</b></span></button>
       <nav class="nav-links"><button v-for="item in nav" :key="item.id" :class="{active: activeView === item.id}" @click="activeView = item.id"><small>{{ item.code }}</small>{{ item.label }}</button></nav>
-      <div class="nav-status"><span class="status-led"></span><span>SQLite 已连接</span><button class="nav-add" @click="showForm = true">添加节点 <b>+</b></button></div>
+      <div class="nav-status"><span class="status-led"></span><span>SQLite 已连接</span><button class="nav-add" @click="showForm = true">添加节点 <b>+</b></button><button class="nav-logout" @click="logout">退出</button></div>
     </header>
 
     <main>
@@ -197,10 +269,10 @@ onBeforeUnmount(() => { window.removeEventListener('scroll', onScroll); cancelAn
 
       <section v-else-if="activeView === 'traffic'" class="inner-view section reveal-item"><div class="section-heading"><div><span class="section-kicker">BANDWIDTH LEDGER</span><h1>流量账本</h1><p>反代视频会产生回源和出站流量，统计数据保存在 SQLite。</p></div></div><div class="traffic-surface"><div class="glass-card traffic-chart"><div class="chart-title"><span>累计流量</span><b>{{ prettyGB(traffic.month) }}</b></div><div class="chart"><i v-for="(h,i) in [28,42,35,54,47,63,52,78,60,86,70,94,78,88,66,73,48,56,40,44]" :key="i" :style="{height:h+'%'}"></i></div><div class="chart-axis"><span>本月 01</span><span>今天</span></div></div><div class="hero-color-card field-emerald quota-card"><span class="section-kicker">MONTHLY QUOTA</span><b>{{ quotaPercent }}%</b><p>已使用本月配额</p><div class="quota-bar"><i :style="{width:quotaPercent+'%'}"></i></div><small>{{ prettyGB(traffic.quota - traffic.month) }} remaining</small></div></div></section>
 
-      <section v-else class="inner-view section reveal-item"><div class="section-heading"><div><span class="section-kicker">LOCAL CONFIGURATION</span><h1>运行设置</h1><p>管理公开代理入口和本地服务，不需要外部数据库。</p></div></div><div class="settings-surface"><article class="glass-card setting-card"><span class="setting-symbol">⌁</span><span class="section-kicker">PUBLIC RELAY</span><h3>代理入口</h3><p>客户端连接时使用的地址</p><label>IP 地址<input v-model="settings.publicHost"></label><label>面板端口<input :value="settings.panelPort" type="number" readonly></label><label>影视代理端口<input :value="settings.proxyPort" type="number" readonly></label><small>监听端口由服务配置控制。修改端口需要更新 `/etc/relay-desk/relay-desk.env` 后重启服务。</small><button class="ink-button" @click="saveSettings">保存公网地址 <span>↗</span></button></article><article class="glass-card setting-card"><span class="setting-symbol">▦</span><span class="section-kicker">LOCAL STORAGE</span><h3>数据存储</h3><p>轻量、可靠、随服务启动</p><div class="setting-line"><span>数据库</span><b>SQLite 3 / WAL</b></div><div class="setting-line"><span>文件位置</span><code>./data/emby-panel.db</code></div><div class="setting-line"><span>节点数量</span><b>{{ nodes.length }} 条记录</b></div><button class="quiet-button" @click="exportBackup">导出配置备份</button></article></div></section>
+      <section v-else class="inner-view section reveal-item"><div class="section-heading"><div><span class="section-kicker">LOCAL CONFIGURATION</span><h1>运行设置</h1><p>管理公开入口、账号和本地数据。</p></div></div><div class="settings-surface"><article class="glass-card setting-card"><span class="setting-symbol">⌁</span><span class="section-kicker">PUBLIC RELAY</span><h3>代理入口</h3><p>客户端连接时使用的地址</p><label>IP 地址<input v-model="settings.publicHost"></label><label>面板端口<input :value="settings.panelPort" type="number" readonly></label><label>影视代理端口<input :value="settings.proxyPort" type="number" readonly></label><small>监听端口由服务配置控制。修改端口需要更新服务环境配置后重启。</small><button class="ink-button" @click="saveSettings">保存公网地址 <span>↗</span></button></article><article class="glass-card setting-card"><span class="setting-symbol">⌑</span><span class="section-kicker">PANEL ACCOUNT</span><h3>管理账号</h3><p>账号和密码保存在 SQLite，密码只保存哈希。</p><div class="setting-line"><span>当前账号</span><b>{{ account.username || '未读取' }}</b></div><label>新账号<input v-model="accountForm.username" autocomplete="username"></label><label>新密码<input v-model="accountForm.password" type="password" autocomplete="new-password" placeholder="至少 8 位"></label><button class="ink-button" @click="saveAccount">保存并重新登录 <span>↗</span></button></article><article class="glass-card setting-card"><span class="setting-symbol">▦</span><span class="section-kicker">LOCAL STORAGE</span><h3>数据存储</h3><p>轻量、可靠、随服务启动</p><div class="setting-line"><span>数据库</span><b>SQLite 3 / WAL</b></div><div class="setting-line"><span>文件位置</span><code>/opt/emby-panel-lite/data/emby-panel.db</code></div><div class="setting-line"><span>节点数量</span><b>{{ nodes.length }} 条记录</b></div><button class="quiet-button" @click="exportBackup">导出配置备份</button></article></div></section>
     </main>
 
-    <footer class="site-footer"><span>Relay Desk / local-first control plane</span><span>Vue 3 · Go · SQLite</span></footer>
+    <footer class="site-footer"><span>Emby Panel Lite / local-first control plane</span><span>Go · SQLite</span></footer>
     <div v-if="showForm" class="modal-backdrop" @click.self="showForm = false"><form class="glass-card modal" @submit.prevent="saveNode"><div class="modal-top"><div><span class="section-kicker">NEW NODE</span><h2>添加播放节点</h2></div><button type="button" class="close-btn" @click="showForm = false">×</button></div><p>保存后会写入 SQLite，并立即生成独立的播放代理路径。系统会在后台检测上游连通性。</p><label>节点名称<input v-model="form.name" placeholder="例如：主线路 · 洛杉矶" autofocus></label><label>上游 Emby 地址<input v-model="form.targetUrl" placeholder="https://emby.example.com"></label><div class="form-split"><label>公开端口<input v-model="form.publicPort" type="number" min="1" max="65535"></label><label>入口模式<select v-model="form.ingress"><option value="root">全量反代</option><option value="path">路径入口</option><option value="port">独立端口</option></select></label></div><div class="form-foot"><span><i class="live-dot"></i> PROXY READY</span><button class="ink-button" :disabled="saving">{{ saving ? '保存中…' : '保存节点' }} <span>↗</span></button></div></form></div>
     <div v-if="toast" class="toast">{{ toast }}</div>
   </div>

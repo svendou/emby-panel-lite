@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +36,8 @@ type Server struct {
 	client      *http.Client
 	portMu      sync.Mutex
 	portServers map[int]*http.Server
+	authMu      sync.Mutex
+	sessions    map[string]time.Time
 }
 
 type Node struct {
@@ -86,11 +91,22 @@ func main() {
 		log.Fatal(err)
 	}
 
-	s := &Server{db: db, client: &http.Client{Timeout: 10 * time.Second}, portServers: map[int]*http.Server{}}
+	user, initialPassword, created, err := ensurePanelAccount(db)
+	if err != nil {
+		log.Fatal(err)
+	}
+	s := &Server{db: db, client: &http.Client{Timeout: 10 * time.Second}, portServers: map[int]*http.Server{}, sessions: map[string]time.Time{}}
+	if created {
+		log.Printf("panel account initialized: %s / %s", user, initialPassword)
+	}
 	go s.healthLoop(context.Background())
 
 	panelMux := http.NewServeMux()
 	panelMux.HandleFunc("/api/health", s.health)
+	panelMux.HandleFunc("/api/login", s.login)
+	panelMux.HandleFunc("/api/logout", s.logout)
+	panelMux.HandleFunc("/api/auth/me", s.authMe)
+	panelMux.HandleFunc("/api/account", s.account)
 	panelMux.HandleFunc("/api/nodes", s.nodes)
 	panelMux.HandleFunc("/api/nodes/", s.nodeAction)
 	panelMux.HandleFunc("/api/traffic", s.traffic)
@@ -117,7 +133,7 @@ func main() {
 		addr = ":8788"
 	}
 	log.Printf("relay desk listening on %s, database %s", addr, filepath.Join(dataDir, "emby-panel.db"))
-	log.Fatal(s.listen(addr, withBasicAuth(withCORS(panelMux)), true))
+	log.Fatal(s.listen(addr, s.withSessionAuth(withCORS(panelMux)), true))
 }
 
 func (s *Server) listen(addr string, handler http.Handler, panel bool) error {
@@ -132,22 +148,14 @@ func (s *Server) listen(addr string, handler http.Handler, panel bool) error {
 	return http.ListenAndServe(addr, handler)
 }
 
-func withBasicAuth(next http.Handler) http.Handler {
-	user, pass := os.Getenv("PANEL_USER"), os.Getenv("PANEL_PASSWORD")
-	if user == "" || pass == "" {
-		return next
-	}
+func (s *Server) withSessionAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Keep health probes usable by systemd, Docker and load balancers without
-		// exposing any management data or requiring panel credentials.
-		if r.URL.Path == "/api/health" {
+		if r.URL.Path == "/api/health" || r.URL.Path == "/api/login" || r.URL.Path == "/api/auth/me" || !strings.HasPrefix(r.URL.Path, "/api/") {
 			next.ServeHTTP(w, r)
 			return
 		}
-		gotUser, gotPass, ok := r.BasicAuth()
-		if !ok || gotUser != user || gotPass != pass {
-			w.Header().Set("WWW-Authenticate", `Basic realm="Relay Desk"`)
-			http.Error(w, "authentication required", http.StatusUnauthorized)
+		if !s.authenticated(r) {
+			jsonErr(w, http.StatusUnauthorized, errors.New("authentication required"))
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -187,6 +195,171 @@ INSERT OR IGNORE INTO settings(key,value) VALUES
 	}
 	_, err = db.Exec(`INSERT OR IGNORE INTO settings(key,value) VALUES('publicHost',?)`, os.Getenv("PUBLIC_HOST"))
 	return err
+}
+
+func ensurePanelAccount(db *sql.DB) (string, string, bool, error) {
+	user := os.Getenv("PANEL_USER")
+	pass := os.Getenv("PANEL_PASSWORD")
+	resetUser := os.Getenv("PANEL_RESET_USER")
+	resetPass := os.Getenv("PANEL_RESET_PASSWORD")
+	var storedUser, salt, digest string
+	_ = db.QueryRow(`SELECT value FROM settings WHERE key='panel_username'`).Scan(&storedUser)
+	_ = db.QueryRow(`SELECT value FROM settings WHERE key='panel_password_salt'`).Scan(&salt)
+	_ = db.QueryRow(`SELECT value FROM settings WHERE key='panel_password_hash'`).Scan(&digest)
+	if resetPass != "" {
+		if resetUser == "" {
+			resetUser = storedUser
+		}
+		user, pass = resetUser, resetPass
+	} else if storedUser != "" && salt != "" && digest != "" {
+		return storedUser, "", false, nil
+	}
+	if user == "" {
+		user = "admin"
+	}
+	if pass == "" {
+		pass, _ = randomToken(12)
+	}
+	salt, digest, err := passwordHash(pass)
+	if err != nil {
+		return "", "", false, err
+	}
+	_, err = db.Exec(`INSERT INTO settings(key,value) VALUES('panel_username',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, user)
+	if err == nil {
+		_, err = db.Exec(`INSERT INTO settings(key,value) VALUES('panel_password_salt',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, salt)
+	}
+	if err == nil {
+		_, err = db.Exec(`INSERT INTO settings(key,value) VALUES('panel_password_hash',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, digest)
+	}
+	return user, pass, true, err
+}
+
+func randomToken(bytes int) (string, error) {
+	b := make([]byte, bytes)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+func passwordHash(password string) (string, string, error) {
+	salt, err := randomToken(24)
+	if err != nil {
+		return "", "", err
+	}
+	return salt, digestPassword(salt, password), nil
+}
+
+func digestPassword(salt, password string) string {
+	digest := []byte(salt + password)
+	for i := 0; i < 120000; i++ {
+		h := sha256.Sum256(digest)
+		digest = h[:]
+	}
+	return base64.RawStdEncoding.EncodeToString(digest)
+}
+
+func (s *Server) authenticated(r *http.Request) bool {
+	cookie, err := r.Cookie("relay_session")
+	if err != nil || cookie.Value == "" {
+		return false
+	}
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	expires, ok := s.sessions[cookie.Value]
+	if !ok || time.Now().After(expires) {
+		delete(s.sessions, cookie.Value)
+		return false
+	}
+	s.sessions[cookie.Value] = time.Now().Add(24 * time.Hour)
+	return true
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		jsonErr(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
+		return
+	}
+	var input struct{ Username, Password string }
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		jsonErr(w, http.StatusBadRequest, err)
+		return
+	}
+	var user, salt, digest string
+	if err := s.db.QueryRow(`SELECT value FROM settings WHERE key='panel_username'`).Scan(&user); err != nil {
+		jsonErr(w, http.StatusUnauthorized, errors.New("invalid username or password"))
+		return
+	}
+	_ = s.db.QueryRow(`SELECT value FROM settings WHERE key='panel_password_salt'`).Scan(&salt)
+	_ = s.db.QueryRow(`SELECT value FROM settings WHERE key='panel_password_hash'`).Scan(&digest)
+	if input.Username != user || digestPassword(salt, input.Password) != digest {
+		jsonErr(w, http.StatusUnauthorized, errors.New("invalid username or password"))
+		return
+	}
+	token, err := randomToken(32)
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.authMu.Lock()
+	s.sessions[token] = time.Now().Add(24 * time.Hour)
+	s.authMu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: "relay_session", Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 86400, Secure: os.Getenv("TLS_CERT_FILE") != ""})
+	jsonOut(w, map[string]any{"ok": true, "username": user})
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if cookie, err := r.Cookie("relay_session"); err == nil {
+		s.authMu.Lock()
+		delete(s.sessions, cookie.Value)
+		s.authMu.Unlock()
+	}
+	http.SetCookie(w, &http.Cookie{Name: "relay_session", Value: "", Path: "/", HttpOnly: true, MaxAge: -1})
+	jsonOut(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) authMe(w http.ResponseWriter, r *http.Request) {
+	if !s.authenticated(r) {
+		jsonErr(w, http.StatusUnauthorized, errors.New("not authenticated"))
+		return
+	}
+	jsonOut(w, map[string]any{"authenticated": true, "username": s.setting("panel_username", "admin")})
+}
+
+func (s *Server) account(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		jsonOut(w, map[string]any{"username": s.setting("panel_username", "admin"), "passwordSet": s.setting("panel_password_hash", "") != ""})
+		return
+	}
+	if r.Method != http.MethodPut {
+		jsonErr(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
+		return
+	}
+	var input struct{ Username, Password string }
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil || strings.TrimSpace(input.Username) == "" || len(input.Password) < 8 {
+		jsonErr(w, http.StatusBadRequest, errors.New("用户名不能为空，密码至少 8 位"))
+		return
+	}
+	salt, digest, err := passwordHash(input.Password)
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	_, err = s.db.Exec(`INSERT INTO settings(key,value) VALUES('panel_username',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, strings.TrimSpace(input.Username))
+	if err == nil {
+		_, err = s.db.Exec(`INSERT INTO settings(key,value) VALUES('panel_password_salt',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, salt)
+	}
+	if err == nil {
+		_, err = s.db.Exec(`INSERT INTO settings(key,value) VALUES('panel_password_hash',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, digest)
+	}
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.authMu.Lock()
+	s.sessions = map[string]time.Time{}
+	s.authMu.Unlock()
+	jsonOut(w, map[string]any{"username": strings.TrimSpace(input.Username), "passwordSet": true})
 }
 
 func withCORS(next http.Handler) http.Handler {
@@ -485,6 +658,9 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		for rows.Next() {
 			var k, v string
 			if err := rows.Scan(&k, &v); err == nil {
+				if strings.HasPrefix(k, "panel_") {
+					continue
+				}
 				out[k] = v
 			}
 		}
@@ -510,6 +686,9 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		}
 		defer stmt.Close()
 		for k, v := range input {
+			if strings.HasPrefix(k, "panel_") {
+				continue
+			}
 			if _, err := stmt.Exec(k, v); err != nil {
 				_ = tx.Rollback()
 				jsonErr(w, 500, err)
@@ -539,7 +718,7 @@ func (s *Server) checkNode(id int64) {
 		s.setNodeHealth(id, "offline", 0)
 		return
 	}
-	req.Header.Set("User-Agent", "RelayDesk/1.0 health-check")
+	req.Header.Set("User-Agent", "EmbyPanelLite/1.0 health-check")
 	resp, err := s.client.Do(req)
 	if err != nil {
 		s.setNodeHealth(id, "offline", 0)
