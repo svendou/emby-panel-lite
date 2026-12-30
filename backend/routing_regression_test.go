@@ -147,7 +147,12 @@ func TestSmartNodeScope(t *testing.T) {
 	rt.finish(rt.active[0], time.Now())
 	run("UPDATE node_entries SET policy='smart' WHERE node_id=1")
 	check("", counts{nodes: 1, recent: 1})
+	run(`INSERT INTO playback_attempts(node,device,at,summary) VALUES(1,'other',2,'{"Node":1,"Device":"other"}')`)
 	post(`{"node":1,"device":"one"}`, 200)
+	check("", counts{nodes: 1, recent: 1})
+	if !strings.Contains(request(t, rt.api, "GET", "/api/routing", "", 200), `"Device":"other"`) {
+		t.Fatal("wrong device cleared")
+	}
 	post(`{"node":1}`, 200)
 	check("", counts{nodes: 1})
 	rt.pick(mediaContext{identity{Node: 1, Device: "test", Item: "item"}, "low"}, "cdn", time.Now())
@@ -161,8 +166,17 @@ func TestSmartNodeScope(t *testing.T) {
 }
 
 func TestDelayedSmartCallbacksAfterPause(t *testing.T) {
-	for _, path := range []string{"Videos/8/stream", "Sessions/Playing", "Items/8/PlaybackInfo"} {
-		t.Run(path, func(t *testing.T) {
+	cases := []struct {
+		path, method, body string
+		status             int
+		response           string
+	}{
+		{"Videos/8/stream", "GET", "", 302, ""},
+		{"Sessions/Playing", "POST", `{"DeviceId":"device","PlaySessionId":"a","ItemId":"8"}`, 204, ""},
+		{"Items/8/PlaybackInfo", "POST", "{}", 200, `{"PlaySessionId":"a","MediaSources":[{"Id":"cut","Bitrate":80000000}]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
 			var s *Server
 			s = mediaPanel(t, func(w http.ResponseWriter, r *http.Request) {
 				// Hold the upstream response until the original smart configuration is gone.
@@ -175,13 +189,12 @@ func TestDelayedSmartCallbacksAfterPause(t *testing.T) {
 				if _, err := s.db.Exec("UPDATE nodes SET enabled=1 WHERE id=1"); err != nil {
 					t.Error(err)
 				}
-				switch path {
-				case "Videos/8/stream":
-					http.Redirect(w, r, "https://cdn.example.org/video", 302)
-				case "Sessions/Playing":
-					w.WriteHeader(204)
-				default:
-					fmt.Fprint(w, `{"PlaySessionId":"a","MediaSources":[{"Id":"cut","Bitrate":80000000}]}`)
+				if tc.status == 302 {
+					w.Header().Set("Location", "https://cdn.example.org/video")
+				}
+				w.WriteHeader(tc.status)
+				if tc.response != "" {
+					fmt.Fprint(w, tc.response)
 				}
 			}, nil)
 			var err error
@@ -189,15 +202,8 @@ func TestDelayedSmartCallbacksAfterPause(t *testing.T) {
 			mustOK(t, err)
 			_, err = s.db.Exec("UPDATE node_entries SET policy='smart',full_proxy=0")
 			mustOK(t, err)
-			link := "https://nabcdef1.example.test/" + path + "?DeviceId=device&PlaySessionId=a&ItemId=8"
-			switch path {
-			case "Videos/8/stream":
-				getMedia(t, s, link, "", 302)
-			case "Sessions/Playing":
-				request(t, s.fixtureMedia, "POST", link, `{"DeviceId":"device","PlaySessionId":"a","ItemId":"8"}`, 204)
-			default:
-				request(t, s.fixtureMedia, "POST", link, "{}", 200)
-			}
+			link := "https://nabcdef1.example.test/" + tc.path + "?DeviceId=device&PlaySessionId=a&ItemId=8"
+			request(t, s.fixtureMedia, tc.method, link, tc.body, tc.status)
 			if len(s.smart.active) != 0 || len(s.smart.metadata) != 0 {
 				t.Fatal("stale callback recreated learning state")
 			}

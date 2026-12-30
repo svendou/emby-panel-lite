@@ -16,18 +16,10 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 	var full bool
 	var policy strategy
 
-	var epoch *routeEpoch
-	if s.smart != nil {
-		s.smart.policyMu.RLock()
-	}
-	err := s.db.QueryRow(`SELECT target_url,enabled,coalesce(full_proxy,0),coalesce(policy,'') FROM nodes LEFT JOIN node_entries ON node_id=id WHERE id=?`, id).Scan(&target, &enabled, &full, &policy)
-	if s.smart != nil {
-		if err == nil && enabled != 0 && policy == smart {
-			current, _ := s.smart.epochs.LoadOrStore(id, &routeEpoch{})
-			epoch = current.(*routeEpoch)
-		}
-		s.smart.policyMu.RUnlock()
-	}
+	epoch, err := s.smart.capturePolicy(id, func() (bool, error) {
+		err := s.db.QueryRow(`SELECT target_url,enabled,coalesce(full_proxy,0),coalesce(policy,'') FROM nodes LEFT JOIN node_entries ON node_id=id WHERE id=?`, id).Scan(&target, &enabled, &full, &policy)
+		return enabled != 0 && policy == smart, err
+	})
 	if err != nil {
 		http.Error(w, "relay not found", 404)
 		return
@@ -53,7 +45,7 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 		return
 	}
 	var learner *router
-	if policy == smart {
+	if epoch != nil {
 		learner = s.smart
 	}
 	observed := s.diagnostics.observe(id, full, rest, play, r, learner)

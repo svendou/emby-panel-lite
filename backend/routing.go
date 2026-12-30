@@ -436,6 +436,22 @@ func (rt *router) expire(t time.Time) {
 		}
 	}
 }
+
+// Capture a token under the same lock as the configuration lookup. Never hold
+// this lock while waiting for the upstream to send headers or a media body.
+func (rt *router) capturePolicy(node int64, read func() (bool, error)) (*routeEpoch, error) {
+	if rt != nil {
+		rt.policyMu.RLock()
+		defer rt.policyMu.RUnlock()
+	}
+	enabled, err := read()
+	if err != nil || !enabled || rt == nil {
+		return nil, err
+	}
+	current, _ := rt.epochs.LoadOrStore(node, &routeEpoch{})
+	return current.(*routeEpoch), nil
+}
+
 func (rt *router) drop(node int64) {
 	rt.policyMu.Lock()
 	defer rt.policyMu.Unlock()
