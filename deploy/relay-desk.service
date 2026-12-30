@@ -1,0 +1,22 @@
+[Unit]
+Description=Relay Desk Emby node panel
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/emby-panel-lite
+Environment=DATA_DIR=/opt/emby-panel-lite/data
+Environment=LISTEN_ADDR=127.0.0.1:8788
+Environment=PROXY_ADDR=0.0.0.0:58443
+Environment=PUBLIC_BASE_URL=http://117.72.32.123:58443
+ExecStart=/opt/emby-panel-lite/relay-desk
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/emby-panel-lite/data
+
+[Install]
+WantedBy=multi-user.target
