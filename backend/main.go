@@ -25,6 +25,7 @@ var webFS embed.FS
 var version = "dev"
 
 type Server struct {
+	life        serviceLife
 	smart       *router
 	diagnostics playbackDiagnostics
 	media       mediaRelay
@@ -157,7 +158,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go s.smart.run(ctx)
+	s.life.task(func() { s.smart.run(ctx) })
 	panelMux := http.NewServeMux()
 	panelMux.HandleFunc("/api/health", s.health)
 	panelMux.HandleFunc("/api/login", s.login)
@@ -200,14 +201,17 @@ func main() {
 	if err := s.bindPair(s.localOnly()); err != nil {
 		log.Fatal(err)
 	}
-	if err := s.diagnostics.listenLocal(dataDir); err != nil {
+	if err := s.diagnostics.listenLocal(dataDir, &s.life); err != nil {
 		log.Printf("本机播放诊断命令不可用: %v", err)
 	}
 	s.startBootstrap()
-	go s.certificateLoop(ctx)
-	go s.healthLoop(ctx)
+	s.life.task(func() { s.certificateLoop(ctx) })
+	s.life.task(func() { s.healthLoop(ctx) })
 	<-ctx.Done()
 	stop()
+	if !s.life.drain(6*time.Second, 5*time.Second) {
+		log.Print("service drain timed out; saving available routing state")
+	}
 	if err := s.smart.checkpoint(time.Now()); err != nil {
 		log.Printf("short-term routing checkpoint failed: %T", err)
 	}

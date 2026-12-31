@@ -11,7 +11,8 @@ import (
 	"time"
 )
 
-func (s *Server) checkNode(id int64) error {
+func (s *Server) checkNode(id int64) error { return s.checkNodeContext(context.Background(), id) }
+func (s *Server) checkNodeContext(ctx context.Context, id int64) error {
 	var target string
 	var enabled int
 	err := s.db.QueryRow(`SELECT target_url,enabled FROM nodes WHERE id=?`, id).Scan(&target, &enabled)
@@ -23,12 +24,15 @@ func (s *Server) checkNode(id int64) error {
 	}
 	probe := strings.TrimRight(target, "/") + "/System/Info/Public"
 	start := time.Now()
-	req, err := http.NewRequest(http.MethodGet, probe, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probe, nil)
 	if err != nil {
 		return s.setNodeHealth(id, target, "offline", 0)
 	}
 	req.Header.Set("User-Agent", "EmbyPanelLite/1.0 health-check")
 	resp, err := s.client.Do(req)
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err != nil {
 		return s.setNodeHealth(id, target, "offline", 0)
 	}
@@ -49,11 +53,11 @@ func (s *Server) setNodeHealth(id int64, target, status string, latency int) err
 func (s *Server) healthLoop(ctx context.Context) {
 	ticker := time.NewTicker(60 * time.Second)
 	defer ticker.Stop()
-	s.checkAllNodes()
+	s.checkAllContext(ctx)
 	for {
 		select {
 		case <-ticker.C:
-			s.checkAllNodes()
+			s.checkAllContext(ctx)
 		case <-ctx.Done():
 			return
 		}
@@ -72,7 +76,8 @@ func (s *Server) refreshNodes(w http.ResponseWriter, r *http.Request) {
 	s.listNodes(w)
 }
 
-func (s *Server) checkAllNodes() error {
+func (s *Server) checkAllNodes() error { return s.checkAllContext(context.Background()) }
+func (s *Server) checkAllContext(ctx context.Context) error {
 	if !s.checkMu.TryLock() {
 		return errors.New("正在检测节点，请稍后刷新")
 	}
@@ -99,12 +104,17 @@ func (s *Server) checkAllNodes() error {
 	var once sync.Once
 	var failure error
 	for _, id := range ids {
-		slots <- struct{}{}
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return ctx.Err()
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			if err := s.checkNode(id); err != nil {
+			if err := s.checkNodeContext(ctx, id); err != nil {
 				once.Do(func() { failure = err })
 			}
 		}()

@@ -89,6 +89,7 @@ type summary struct {
 	Upstream, FirstByteMS                               int
 }
 type attempt struct {
+	relayRequests               int
 	planning, retired           bool
 	reserveUntil, observedUntil time.Time
 	variantConflict             bool

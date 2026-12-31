@@ -66,19 +66,34 @@ func (rt *router) expireSessions(t time.Time) {
 	}
 }
 
-// Only an idle or paused session without an active relay body is eligible.
-// TryLock avoids inverting the normal lock order under cross-node pressure.
+// Under pressure, prefer expired sessions, then unstarted requests past
+// their route lock, then paused sessions. Never evict a live transfer.
+func (a *attempt) idleRank(now time.Time) int {
+	if a.planning || a.q.failed || a.probe || a.relayRequests > 0 {
+		return 0
+	}
+	switch {
+	case now.Sub(a.last) >= a.timeout():
+		return 1
+	case a.q.started.IsZero() && !a.locked.IsZero() && !now.Before(a.locked) && !now.Before(a.reserveUntil):
+		return 2
+	case a.q.paused:
+		return 3
+	}
+	return 0
+}
 func (rt *router) replaceIdle(next *attempt, now time.Time) bool {
-	index := -1
+	index, best := -1, 4
 	for i, a := range rt.active {
-		if a.planning || a.q.failed || !a.q.paused && now.Sub(a.last) < a.timeout() {
+		rank := a.idleRank(now)
+		if rank == 0 || rank > best || rank == best && !a.last.Before(rt.active[index].last) {
 			continue
 		}
 		a.meter.mu.Lock()
 		busy := a.meter.tracker.active > 0
 		a.meter.mu.Unlock()
-		if !busy && (index < 0 || a.last.Before(rt.active[index].last)) {
-			index = i
+		if !busy {
+			index, best = i, rank
 		}
 	}
 	if index < 0 {

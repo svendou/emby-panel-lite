@@ -79,7 +79,7 @@ func (s *Server) startPortLocked(ln net.Listener, port int, id int64) {
 	s.portServers[port] = srv
 	pl := s.certs.listener(ln)
 	go func() {
-		if err := srv.Serve(pl); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := s.life.serve(srv, pl); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("port proxy %d stopped: %v", port, err)
 		}
 		s.portMu.Lock()

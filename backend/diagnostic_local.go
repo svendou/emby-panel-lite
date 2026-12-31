@@ -18,7 +18,7 @@ import (
 
 // Only the service account (root in the systemd installer) may access this
 // diagnostic-only socket. Never mount the panel mux or listen on TCP here.
-func (d *playbackDiagnostics) listenLocal(dir string) error {
+func (d *playbackDiagnostics) listenLocal(dir string, life *serviceLife) error {
 	if runtime.GOOS != "linux" {
 		return nil
 	}
@@ -28,7 +28,7 @@ func (d *playbackDiagnostics) listenLocal(dir string) error {
 		return err
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(d.api), ReadTimeout: 4 * time.Second, WriteTimeout: 4 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 4096}
-	go srv.Serve(ln)
+	go life.serve(srv, ln)
 	return nil
 }
 

@@ -192,6 +192,11 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 	}
 
 	defer func() {
+		if m := play.routing; m != nil && m.chosen != nil && !m.direct {
+			m.rt.mu.Lock()
+			m.chosen.relayRequests--
+			m.rt.mu.Unlock()
+		}
 		if counted.relay != nil {
 			if counted.session != nil {
 				counted.session.meter.end(counted.flow)

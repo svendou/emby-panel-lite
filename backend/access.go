@@ -341,7 +341,8 @@ func (s *Server) accessAction(r *http.Request, action string, c routeConfig, agr
 		if action == "prepare" {
 			a.pending.Store(t)
 		}
-		go s.prepareAccess(t, action, install, s.setting("publicHost", ""))
+		host := s.setting("publicHost", "")
+		s.life.task(func() { s.prepareAccess(t, action, install, host) })
 		return nil
 	case "cancel":
 		if a.pending.Load() == nil {

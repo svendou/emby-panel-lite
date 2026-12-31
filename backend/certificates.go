@@ -266,7 +266,7 @@ func (s *Server) certificateAction(action, host string, agree bool) error {
 	m.busy = true
 	m.failure = ""
 	m.retry = time.Time{}
-	go m.obtain(s, host, cert == nil)
+	s.life.task(func() { m.obtain(s, host, cert == nil) })
 	return nil
 }
 

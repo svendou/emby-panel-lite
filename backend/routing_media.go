@@ -157,6 +157,11 @@ func (m *routeMedia) redirect(u *url.URL, probeOnly bool) bool {
 	m.chosen, vps = m.rt.pick(m.mediaContext, m.rt.source(u), time.Now())
 	m.decided = true
 	m.direct = !vps
+	if vps && m.chosen != nil {
+		m.rt.mu.Lock()
+		m.chosen.relayRequests++
+		m.rt.mu.Unlock()
+	}
 	return m.direct
 }
 func (m *routeMedia) response(code int, elapsed time.Duration) {

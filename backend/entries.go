@@ -324,7 +324,7 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 	}
 	s.reconcilePortProxies()
 	if n.Enabled {
-		go s.checkNode(id)
+		s.life.task(func() { s.checkNode(id) })
 	}
 	jsonOut(w, map[string]any{"node": s.nodeShape(n)})
 }

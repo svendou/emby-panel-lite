@@ -108,7 +108,7 @@ func (s *Server) startBootstrap() {
 	a.busy = true
 	a.pending.Store(t)
 	a.mu.Unlock()
-	go func() {
+	s.life.task(func() {
 		s.setupResult("正在检查 DNS、反代和 HTTPS 证书")
 		s.prepareAccess(t, "prepare", req.Install, req.IP)
 		a.mu.Lock()
@@ -132,7 +132,7 @@ func (s *Server) startBootstrap() {
 			}
 		}
 		s.setupResult("完成")
-	}()
+	})
 }
 func (s *Server) setupResult(msg string) {
 	log.Print(msg)

@@ -34,7 +34,7 @@ func (e *endpoint) bind(s *Server, local bool) error {
 	srv := &http.Server{Addr: addr, Handler: s.enforceProtocol(e.handler, addr, e.panel), ReadHeaderTimeout: 12 * time.Second, IdleTimeout: 2 * time.Minute}
 	log.Printf("listening on %s", addr)
 	go func() {
-		if err := srv.Serve(s.certs.listener(ln)); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, http.ErrServerClosed) {
+		if err := s.life.serve(srv, s.certs.listener(ln)); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("listener %s: %v", addr, err)
 		}
 	}()
