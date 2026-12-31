@@ -50,8 +50,9 @@ func (rt *router) deviceAPI(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "设备设置无效", 400)
 			return
 		}
-		rt.mu.Lock()
-		defer rt.mu.Unlock()
+		order := rt.order(v.Node)
+		order.Lock()
+		defer order.Unlock()
 		res, err := rt.db.Exec(`INSERT OR REPLACE INTO route_devices(node,device,alias,mode)
  SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM route_state WHERE node=? AND device=?) AND ? IN (SELECT n.id`+smartNodeSource+")", v.Node, v.Device, strings.TrimSpace(v.Alias), v.Mode, v.Node, v.Device, v.Node)
 		if err != nil {

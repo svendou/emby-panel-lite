@@ -1,0 +1,161 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestPressureEvictsOnlyIdle(t *testing.T) {
+	_, rt := routingTest(t)
+	now := time.Now()
+	for i := 0; i < maxActive; i++ {
+		a := rt.open(mediaContext{identity{Node: 1, Device: fmt.Sprint(i), Item: "i"}, "low"}, now.Add(time.Duration(i)*time.Millisecond))
+		a.Route = "direct"
+	}
+	next := mediaContext{identity{Node: 1, Device: "new", Item: "i"}, "low"}
+	if a, _ := rt.pick(next, "cdn", now.Add(time.Second)); a != nil {
+		t.Fatal("evicted live stream")
+	}
+	busy, old, newer := rt.active[0], rt.active[1], rt.active[2]
+	busy.q.paused = true
+	busy.meter.begin(now, "")
+	old.q.paused = true
+	newer.q.paused = true
+	a, _ := rt.pick(next, "cdn", now.Add(2*time.Second))
+	if a == nil || len(rt.active) != maxActive || slices.Contains(rt.active, old) || !slices.Contains(rt.active, newer) || !slices.Contains(rt.active, busy) {
+		t.Fatal("wrong eviction")
+	}
+	var n int
+	mustOK(t, rt.db.QueryRow("SELECT count(*) FROM playback_attempts WHERE summary->>'LogOnly'=1").Scan(&n))
+	if n != 1 || len(rt.retry) != 0 || len(rt.replays) != 0 {
+		t.Fatal(n)
+	}
+}
+
+func TestPlaybackContinuesWhileDBBusy(t *testing.T) {
+	s, rt := routingTest(t)
+	s.db.SetMaxOpenConns(1)
+	now := time.Now()
+	m := mediaContext{identity{Node: 1, Device: "playing", Item: "i", Session: "one"}, "low"}
+	active, _ := rt.pick(m, "cdn", now)
+	rt.report(m.identity, observation{kind: "start", valid: true, rate: 1}, now)
+	conn, err := s.db.Conn(context.Background())
+	mustOK(t, err)
+	defer conn.Close()
+	blocked := make(chan struct{})
+	before := s.db.Stats().WaitCount
+	go func() {
+		rt.pick(mediaContext{identity{Node: 1, Device: "new", Item: "j", Session: "two"}, "high"}, "other", now)
+		close(blocked)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for s.db.Stats().WaitCount == before {
+		if time.Now().After(deadline) {
+			t.Fatal("database did not block")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	done := make(chan struct{})
+	go func() {
+		rt.report(m.identity, observation{kind: "progress", valid: true, rate: 1, position: 10}, now.Add(10*time.Second))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("progress blocked by unrelated query")
+	}
+	if active.q.samples != 1 {
+		t.Fatal(active.q.samples)
+	}
+	conn.Close()
+	<-blocked
+}
+
+func TestConcurrentRangeSelectionOnce(t *testing.T) {
+	_, rt := routingTest(t)
+	now := time.Now()
+	m := mediaContext{identity{Node: 1, Device: "a", Item: "i", Session: "first", network: "home", Variant: "v"}, "low"}
+	rt.pick(m, "cdn", now)
+	rt.report(m.identity, observation{kind: "stop", failed: true}, now.Add(time.Second))
+	m.Session = "second"
+	var wg sync.WaitGroup
+	attempts := make([]*attempt, 24)
+	for i := range attempts {
+		wg.Add(1)
+		go func() { defer wg.Done(); attempts[i], _ = rt.pick(m, "cdn", now.Add(2*time.Second)) }()
+	}
+	wg.Wait()
+	for _, a := range attempts {
+		if a == nil || a != attempts[0] || a.Route != "vps" || a.Reason != "retry" {
+			t.Fatal("duplicate decision")
+		}
+	}
+	if len(rt.active) != 1 || len(rt.retry) != 0 || len(rt.replays) != 0 {
+		t.Fatal("consumed retry")
+	}
+}
+func TestRestartBriefState(t *testing.T) {
+	for _, gap := range []int{20, 90, 181, 1801} {
+		s, rt := routingTest(t)
+		now := time.Now()
+		m := mediaContext{identity{Node: 1, Device: "d", Item: "episode", Session: "one", network: "home", Variant: "main"}, "low"}
+		rt.pick(m, "cdn", now.Add(-time.Second))
+		rt.report(m.identity, observation{kind: "stop", failed: true}, now)
+		recordLine(&rt.lines, "d2", "i2", "direct", true, now)
+		k := healthKey{1, "home", "cdn", "low"}
+		rt.lines.reserveProbe(k, now)
+		mustOK(t, rt.checkpoint(now))
+		at := now.Add(time.Duration(gap) * time.Second)
+		next, err := newRouter(s.db)
+		mustOK(t, err)
+		mustOK(t, next.restoreCheckpoint(at))
+		if (len(next.replays) > 0) != (gap <= 60) || (len(next.retry) > 0) != (gap < 180) || (next.lines.read(k, at) != nil) != (gap < 1800) || (next.lines.probes[k] > 0) != (gap < 120) {
+			t.Fatal(gap, "expiry")
+		}
+		if gap < 180 {
+			m.Session = "two"
+			a, vps := next.pick(m, "cdn", at)
+			if !vps || a.Reason != "retry" || !a.previous.paired || a.previous.before == nil || a.QuickReplay != (gap <= 60) {
+				t.Fatal(gap, a.summary)
+			}
+		}
+		again, err := newRouter(s.db)
+		mustOK(t, err)
+		mustOK(t, again.restoreCheckpoint(at))
+		if len(again.replays)+len(again.retry)+len(again.lines.samples) != 0 {
+			t.Fatal("used checkpoint twice")
+		}
+	}
+}
+func TestCheckpointRemovedWithSource(t *testing.T) {
+	s, rt := routingTest(t)
+	now := time.Now()
+	recordLine(&rt.lines, "d", "i", "direct", true, now)
+	mustOK(t, rt.checkpoint(now))
+	_, err := s.db.Exec("UPDATE nodes SET target_url='https://new.test'")
+	mustOK(t, err)
+	next, err := newRouter(s.db)
+	mustOK(t, err)
+	mustOK(t, next.restoreCheckpoint(now))
+	if len(next.lines.samples) != 0 {
+		t.Fatal("different source")
+	}
+}
+func TestLearningPruneWithGaps(t *testing.T) {
+	s, rt := routingTest(t)
+	_, err := s.db.Exec(`INSERT INTO route_days(rowid,k) VALUES(1,'first'),(900000,'last');
+ WITH RECURSIVE gen(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM gen WHERE n<50001)
+ INSERT INTO route_state(k) SELECT printf('k%d',n) FROM gen`)
+	mustOK(t, err)
+	mustOK(t, rt.pruneLearning(context.Background()))
+	var count, days int
+	mustOK(t, s.db.QueryRow("SELECT count(*),(SELECT count(*) FROM route_days) FROM route_state").Scan(&count, &days))
+	if count != 50000 || days != 2 {
+		t.Fatal(count, days)
+	}
+}

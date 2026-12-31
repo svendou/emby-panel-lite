@@ -165,6 +165,9 @@ func (m *routeMedia) response(code int, elapsed time.Duration) {
 	}
 	m.rt.mu.Lock()
 	defer m.rt.mu.Unlock()
+	if m.chosen.retired {
+		return
+	}
 	m.chosen.Upstream = code
 	m.chosen.FirstByteMS = int(elapsed.Milliseconds())
 	if code == 403 || code == 429 || code >= 500 {

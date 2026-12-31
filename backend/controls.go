@@ -65,8 +65,9 @@ func (rt *router) networkAPI(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "请检查网络设置", 400)
 			return
 		}
-		rt.mu.Lock()
-		defer rt.mu.Unlock()
+		order := rt.order(p.Node)
+		order.Lock()
+		defer order.Unlock()
 		res, err := rt.db.Exec(networkStates+`INSERT OR REPLACE INTO route_networks(node,network,alias,mode)
   SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM groups WHERE node=? AND net=?)`, p.Node, p.Network, strings.TrimSpace(p.Alias), p.Mode, p.Node, p.Network)
 		if err != nil {

@@ -85,6 +85,7 @@ func (rt *router) simulateAPI(w http.ResponseWriter, r *http.Request) {
 		probing := rt.probing(v.Key)
 		f = rt.facts(&a, &st, now, probing)
 		rt.mu.Unlock()
+		rt.networkPolicy(&f, a.Node, a.Network)
 		f.Override = rt.deviceMode(v.Node, device)
 	}
 	if f.NetworkMode != "" && !validMode(f.NetworkMode) {

@@ -92,7 +92,7 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	if a.Route == "direct" && !v.Isolated {
 		st.LastDirect = id
 		if bad {
-			a.evidence.before = &beforeFailure{habits: st.Habits, failures: st.Failures, backoff: st.Backoff, probe: st.ProbeAfter, lastBad: st.LastBad, recovered: st.Recovered[a.Slot/2]}
+			a.evidence.before = &beforeFailure{Failures: st.Failures, Backoff: st.Backoff, Probe: st.ProbeAfter, LastBad: st.LastBad, Recovered: st.Recovered[a.Slot/2]}
 		}
 	}
 	day := localDay(time.Unix(a.At, 0))
@@ -143,18 +143,12 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	if err != nil {
 		return err
 	}
-	for _, q := range []string{
-		"DELETE FROM route_days WHERE rowid<=(SELECT max(rowid)-100000 FROM route_days)",
-		"DELETE FROM route_state WHERE rowid<=(SELECT max(rowid)-50000 FROM route_state)",
-	} {
-		if _, err = tx.Exec(q); err != nil {
-			return err
-		}
-	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	rt.mu.Lock()
 	rt.lines.observe(a, v, t)
+	rt.mu.Unlock()
 	if a.Route == "direct" && !v.Isolated {
 		a.evidence.row = id
 		a.evidence.paired = true

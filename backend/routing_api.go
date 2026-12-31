@@ -76,8 +76,9 @@ func (rt *router) smartNodes() ([]routingNode, error) {
 }
 
 func (rt *router) reset(node int64, device string) error {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
+	order := rt.order(node)
+	order.Lock()
+	defer order.Unlock()
 	tx, err := rt.db.Begin()
 	if err != nil {
 		return err
@@ -89,6 +90,9 @@ func (rt *router) reset(node int64, device string) error {
 	}
 	if !eligible {
 		return errInactiveNode
+	}
+	if _, err = tx.Exec("DELETE FROM route_checkpoint WHERE node=?", node); err != nil {
+		return err
 	}
 	if device == "" {
 		if _, err = tx.Exec("DELETE FROM route_networks WHERE node=?", node); err != nil {
@@ -103,7 +107,9 @@ func (rt *router) reset(node int64, device string) error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	rt.mu.Lock()
 	rt.clearMemory(node, device)
+	rt.mu.Unlock()
 	return nil
 }
 func (rt *router) api(w http.ResponseWriter, r *http.Request) {

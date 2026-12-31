@@ -68,6 +68,10 @@ func migrateRouting(db *sql.DB) error {
  CREATE TRIGGER IF NOT EXISTS limit_results AFTER INSERT ON route_results BEGIN DELETE FROM route_results WHERE id<=new.id-100000; END;
  CREATE TRIGGER IF NOT EXISTS remove_results AFTER DELETE ON nodes BEGIN DELETE FROM route_results WHERE node=old.id; END;
  CREATE TRIGGER IF NOT EXISTS reset_results AFTER UPDATE OF target_url ON nodes WHEN old.target_url<>new.target_url BEGIN DELETE FROM route_results WHERE node=old.id; END;
+ CREATE TABLE IF NOT EXISTS route_checkpoint(node INTEGER PRIMARY KEY,at INTEGER NOT NULL,state TEXT NOT NULL);
+ CREATE TRIGGER IF NOT EXISTS remove_checkpoint AFTER DELETE ON nodes BEGIN DELETE FROM route_checkpoint WHERE node=old.id; END;
+ CREATE TRIGGER IF NOT EXISTS reset_checkpoint AFTER UPDATE OF target_url,enabled ON nodes
+ WHEN old.target_url<>new.target_url OR old.enabled<>new.enabled BEGIN DELETE FROM route_checkpoint WHERE node=old.id; END;
  CREATE TABLE IF NOT EXISTS route_state(k TEXT PRIMARY KEY,node INTEGER,device TEXT,updated INTEGER,state TEXT);
  CREATE TABLE IF NOT EXISTS route_budget(id INTEGER PRIMARY KEY,quota REAL);
  INSERT OR IGNORE INTO route_budget(id,quota) VALUES(1,0);
@@ -145,7 +149,30 @@ func databaseSize(db *sql.DB) (size, used int64, err error) {
 	err = db.QueryRow("SELECT page_size*page_count,page_size*(page_count-freelist_count) FROM pragma_page_size,pragma_page_count,pragma_freelist_count").Scan(&size, &used)
 	return
 }
+
+// Keep bounded short transactions off the playback settlement path.
+// Use actual row counts, as REPLACE creates gaps in rowids.
+func (rt *router) pruneLearning(ctx context.Context) error {
+	for _, spec := range []struct {
+		table string
+		limit int
+	}{{"route_days", 100000}, {"route_state", 50000}} {
+		var n int
+		if err := rt.db.QueryRowContext(ctx, "SELECT count(*) FROM "+spec.table).Scan(&n); err != nil {
+			return err
+		}
+		for excess := n - spec.limit; excess > 0; excess -= 500 {
+			if _, err := rt.db.ExecContext(ctx, "DELETE FROM "+spec.table+" WHERE rowid IN (SELECT rowid FROM "+spec.table+" ORDER BY rowid LIMIT ?)", min(500, excess)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 func (rt *router) clean(ctx context.Context) error {
+	if err := rt.pruneLearning(ctx); err != nil {
+		return err
+	}
 	_, used, err := databaseSize(rt.db)
 	if err != nil {
 		return err
@@ -226,6 +253,12 @@ func (rt *router) run(ctx context.Context) {
 			return
 		case t := <-ticker.C:
 			rt.expire(t)
+			if t.Minute()%5 == 0 && t.Second() < 15 {
+				if err := rt.pruneLearning(ctx); err != nil {
+					rt.health.Failed.Store(true)
+					due = t
+				}
+			}
 			if t.Minute()%10 == 0 && t.Second() < 15 && !rt.health.Failed.Load() {
 				var n int
 				err := rt.db.QueryRow("SELECT n FROM traffic_size WHERE id=1").Scan(&n)

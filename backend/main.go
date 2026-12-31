@@ -11,9 +11,11 @@ import (
 	_ "modernc.org/sqlite"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -150,7 +152,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	go s.smart.run(context.Background())
+	if err := s.smart.restoreCheckpoint(time.Now()); err != nil {
+		log.Printf("short-term routing restore failed: %T", err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go s.smart.run(ctx)
 	panelMux := http.NewServeMux()
 	panelMux.HandleFunc("/api/health", s.health)
 	panelMux.HandleFunc("/api/login", s.login)
@@ -197,8 +204,13 @@ func main() {
 		log.Printf("本机播放诊断命令不可用: %v", err)
 	}
 	s.startBootstrap()
-	go s.certificateLoop(context.Background())
-	s.healthLoop(context.Background())
+	go s.certificateLoop(ctx)
+	go s.healthLoop(ctx)
+	<-ctx.Done()
+	stop()
+	if err := s.smart.checkpoint(time.Now()); err != nil {
+		log.Printf("short-term routing checkpoint failed: %T", err)
+	}
 }
 
 func withCORS(next http.Handler) http.Handler {

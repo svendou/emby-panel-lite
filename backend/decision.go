@@ -112,7 +112,6 @@ func (rt *router) facts(a *attempt, st *policyState, t time.Time, probing bool) 
 		Verified: a.Verified, Helped: a.Helped, Direct: a.DirectStats, Relay: a.RelayStats,
 		Upload: rt.upload.mbps(t), Target: a.TargetMbps, Capacity: rt.capacity,
 	}
-	rt.networkPolicy(&f, a.Node, a.Network)
 	return f
 }
 

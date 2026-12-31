@@ -89,6 +89,7 @@ type summary struct {
 	Upstream, FirstByteMS                               int
 }
 type attempt struct {
+	planning, retired           bool
 	reserveUntil, observedUntil time.Time
 	variantConflict             bool
 	summary
@@ -119,7 +120,9 @@ type overrideKey struct {
 	device, item, source, band, network string
 }
 type router struct {
-	lines healthWindow
+	closing bool
+	stripes [32]sync.Mutex
+	lines   healthWindow
 	// Protect the policy lookup and epoch capture against a concurrent drop.
 	policyMu sync.RWMutex
 	epochs   sync.Map // node ID -> *routeEpoch, removed on reconfiguration
@@ -260,10 +263,13 @@ func (rt *router) find(id identity, source string, now time.Time) *attempt {
 	return match
 }
 func (rt *router) open(m mediaContext, now time.Time) *attempt {
-	if len(rt.active) >= maxActive {
-		return nil
-	}
 	a := &attempt{id: m.identity, last: now, summary: summary{Node: m.Node, Device: m.Device, Band: m.Band, Threshold: initialThreshold, AutomaticThreshold: true, Slot: slot(now), At: now.Unix()}}
+	if len(rt.active) >= maxActive {
+		if !rt.replaceIdle(a, now) {
+			return nil
+		}
+		return a
+	}
 	rt.active = append(rt.active, a)
 	return a
 }
@@ -274,14 +280,16 @@ func (rt *router) closeIdle(id identity, now time.Time) {
 	if id.Device == "" || id.Item == "" {
 		return
 	}
-	for i := len(rt.active) - 1; i >= 0; i-- {
-		a := rt.active[i]
-		if a.Route == "" || a.Node != id.Node || a.Device != id.Device || a.id.Item != id.Item {
-			continue
+	var idle []*attempt
+	for _, a := range rt.active {
+		if a.Route != "" && a.Node == id.Node && a.Device == id.Device && a.id.Item == id.Item && !a.q.paused && (a.id.Session == "" || id.Session == "") && !now.Before(a.locked) {
+			idle = append(idle, a)
 		}
-		if !a.q.paused && (a.id.Session == "" || id.Session == "") && !now.Before(a.locked) {
+	}
+	for _, a := range idle {
+		if !a.q.paused && !now.Before(a.locked) {
 			a.observedUntil = now
-			rt.finish(a, a.last)
+			rt.finishLocked(a, a.last)
 		}
 	}
 }
@@ -344,9 +352,15 @@ func (rt *router) findReport(id identity, t time.Time) *attempt {
 }
 
 func (rt *router) report(id identity, e observation, t time.Time) {
+	if e.kind == "progress" && rt.fastProgress(id, e, t) {
+		return
+	}
+	order := rt.order(id.Node)
+	order.Lock()
+	defer order.Unlock()
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if id.stale() {
+	if rt.closing || id.stale() {
 		return
 	}
 	if e.kind == "start" {
@@ -367,6 +381,9 @@ func (rt *router) report(id identity, e observation, t time.Time) {
 			return
 		}
 	}
+	rt.reportTo(a, id, e, t)
+}
+func (rt *router) reportTo(a *attempt, id identity, e observation, t time.Time) {
 	// Media may identify the app even when its player reports do not.
 	if e.client != "" && a.Client == "" {
 		a.Client = e.client
@@ -397,7 +414,7 @@ func (rt *router) report(id identity, e observation, t time.Time) {
 		if e.paused || e.seek {
 			a.q.interrupted = true
 		}
-		rt.finish(a, t)
+		rt.finishLocked(a, t)
 		if a.Device != "" && a.id.Item != "" && (a.Route != "vps" || !a.q.failed && !a.q.started.IsZero()) {
 			final := a.display(t, true)
 			rt.rememberStop(a.replayKey(), lastStop{source: a.Source, band: a.Band, completed: final.Completed, at: t, score: final.Score, route: a.Route, key: a.key, row: a.row, evidence: a.evidence})
@@ -448,9 +465,12 @@ func (a *attempt) historyKey() string {
 	return fmt.Sprintf("%s/%d", a.key, a.Slot)
 }
 func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bool) {
+	order := rt.order(m.Node)
+	order.Lock()
+	defer order.Unlock()
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if m.stale() {
+	if rt.closing || m.stale() {
 		return nil, false
 	}
 	if m.Session == "" && (m.Device == "" || m.Item == "") {
@@ -472,9 +492,12 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 		}
 		slices.SortStableFunc(previous, func(x, y *attempt) int { return x.last.Compare(y.last) })
 		for _, prev := range previous {
+			if prev.q.paused {
+				continue
+			}
 			prev.superseded = true
 			prev.observedUntil = t
-			rt.finish(prev, prev.last)
+			rt.finishLocked(prev, prev.last)
 		}
 	}
 	if a != nil && a.Route != "" {
@@ -488,6 +511,8 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 		}
 	}
 	rt.touch(a, m.identity, t)
+	a.planning = true
+	defer func() { a.planning = false }()
 
 	a.Band = m.Band
 
@@ -503,31 +528,45 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 		a.q.first = t
 	}
 	a.key = rt.stateKey(a)
+	var policy decisionFacts
+	rt.outside(func() {
+		rt.networkPolicy(&policy, a.Node, a.Network)
+		if a.Device != "" {
+			policy.Override = rt.deviceMode(a.Node, a.Device)
+		}
+	})
 	if a.Device == "" {
 		// Anonymous sessions obey the network policy but never train a personal profile.
 		f := decisionFacts{Threshold: initialThreshold, Target: a.TargetMbps, Capacity: rt.capacity, Upload: rt.upload.mbps(t), Reserved: rt.reserved(t)}
-		rt.networkPolicy(&f, a.Node, a.Network)
+		f.NetworkMode = policy.NetworkMode
 		d := chooseRoute(f)
 		a.Decision = &d
 		a.Reason, a.Route, a.Recommendation = d.Reason, d.Route, d.Route
 		a.reserve(t)
 		return a, a.Route == "vps"
 	}
-	st := rt.load(a.key)
-	if err := st.learnPeriod(rt.db, a, localDay(t)); err != nil {
-		rt.writeError.Store(true)
-		st = policyState{}
-	}
-	st.prepare(a.Slot, t)
+	var st policyState
+	rt.outside(func() {
+		st = rt.load(a.key)
+		if err := st.learnPeriod(rt.db, a, localDay(t)); err != nil {
+			rt.writeError.Store(true)
+			st = policyState{}
+		}
+		st.prepare(a.Slot, t)
+		if err := rt.inheritHabits(a, &st, t); err != nil {
+			rt.writeError.Store(true)
+		}
+	})
 	stopped, ok := rt.replays[a.replayKey()]
 	recent := ok && !t.Before(stopped.at) && t.Sub(stopped.at) <= replayWindow
 	changed := stopped.source != "" && stopped.source != a.Source || stopped.band != "" && stopped.band != "unknown" && a.Band != "unknown" && stopped.band != a.Band
 	a.QuickReplay = recent && !changed && !stopped.completed
-	if a.QuickReplay && rt.reopenRelay(stopped, &st, a.key) != nil {
-		rt.writeError.Store(true)
-	}
-	if err := rt.inheritHabits(a, &st, t); err != nil {
-		rt.writeError.Store(true)
+	if a.QuickReplay && stopped.route == "vps" {
+		rt.outside(func() {
+			if rt.reopenRelay(stopped, &st, a.key) != nil {
+				rt.writeError.Store(true)
+			}
+		})
 	}
 	a.describe(&st, t)
 	a.Recommendation, a.Reason = "direct", "default"
@@ -544,14 +583,16 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 		delete(rt.replays, replay)
 		retry := rt.retry[key]
 		f := rt.facts(a, &st, t, rt.probing(a.key))
-		f.Override = rt.deviceMode(a.Node, a.Device)
+		f.NetworkMode, f.Override = policy.NetworkMode, policy.Override
 		f.Retry = !(recent && (changed || stopped.completed)) && t.Before(retry.until) && (!a.QuickReplay || stopped.route == "direct" && stopped.key == a.key && retry.row == stopped.row)
 		decision := chooseRoute(f)
 		if decision.Reason == "default" && st.LastDirect == 0 && a.Verified == 0 {
-			a.Cold, f.Cold = rt.coldStart(a, t)
-			if f.Cold {
-				decision = chooseRoute(f)
-			}
+			var hint *coldHint
+			rt.outside(func() { hint, f.Cold = rt.coldStart(a, t) })
+			a.Cold = hint
+			// A different node can reserve bandwidth while the cold cohort loads.
+			f.Upload, f.Reserved = rt.upload.mbps(t), rt.reserved(t)
+			decision = chooseRoute(f)
 		}
 		if decision.Reason == "retry" {
 			a.previous = retry
@@ -576,9 +617,11 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 	})
 	revoked := !keepCompletion && st.revokeReplay(a.id.Item, t)
 	if !keepCompletion && (st.withdraw(a.id.Item) || revoked) {
-		if err := rt.updateRouteState(a.key, st); err != nil {
-			rt.writeError.Store(true)
-		}
+		rt.outside(func() {
+			if err := rt.updateRouteState(a.key, st); err != nil {
+				rt.writeError.Store(true)
+			}
+		})
 	}
 	if a.Isolated {
 		a.Recommendation = "source_issue"
@@ -604,7 +647,11 @@ func (rt *router) probing(k string) bool {
 	}
 	return false
 }
-func (rt *router) finish(a *attempt, t time.Time) {
+func (rt *router) finishLocked(a *attempt, t time.Time) {
+	if a.retired {
+		return
+	}
+	a.retired = true
 	for i, v := range rt.active {
 		if v == a {
 			rt.active[i] = rt.active[len(rt.active)-1]
@@ -629,7 +676,7 @@ func (rt *router) finish(a *attempt, t time.Time) {
 			v.Score = -1
 		}
 		v.LogOnly = true
-		rt.writeError.Store(rt.saveObservation(v, t) != nil)
+		rt.outside(func() { rt.writeError.Store(rt.saveObservation(v, t) != nil) })
 		return
 	}
 	v := a.display(observed, true)
@@ -643,8 +690,7 @@ func (rt *router) finish(a *attempt, t time.Time) {
 	if a.Route == "direct" {
 		a.evidence = retryEvidence{until: t.Add(retryWindow), slot: a.Slot, score: v.Score, provisional: v.Provisional || v.Confidence != "high" && !bad, variant: a.id.Variant, bad: bad, history: a.historyKey(), day: localDay(time.Unix(a.At, 0))}
 	}
-	err := rt.save(a, v, t, bad)
-	rt.writeError.Store(err != nil)
+	rt.outside(func() { rt.writeError.Store(rt.save(a, v, t, bad) != nil) })
 	if canRetry && !v.Isolated && (a.wantsRetry(v) || a.superseded && a.Route == "direct" && v.Status == loadingStatus) && a.id.Item != "" {
 		k := a.override()
 		if _, exists := rt.retry[k]; exists || len(rt.retry) < 256 {
@@ -653,15 +699,9 @@ func (rt *router) finish(a *attempt, t time.Time) {
 	}
 }
 func (rt *router) expire(t time.Time) {
+	rt.expireSessions(t)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	for i := len(rt.active) - 1; i >= 0; i-- {
-		a := rt.active[i]
-		if t.Sub(a.last) >= a.timeout() {
-			a.observedUntil = t
-			rt.finish(a, a.last)
-		}
-	}
 	for k, stopped := range rt.replays {
 		if t.Sub(stopped.at) > replayWindow {
 			delete(rt.replays, k)
@@ -697,6 +737,9 @@ func (rt *router) capturePolicy(node int64, read func() (bool, error)) (*routeEp
 func (rt *router) drop(node int64) {
 	rt.policyMu.Lock()
 	defer rt.policyMu.Unlock()
+	order := rt.order(node)
+	order.Lock()
+	defer order.Unlock()
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	if epoch, ok := rt.epochs.LoadAndDelete(node); ok {
