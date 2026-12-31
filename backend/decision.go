@@ -5,6 +5,7 @@ import "time"
 // Capture facts at selection time. Playback summaries may later contain
 // updated risk and cooldown values, so keep this snapshot immutable.
 type decisionFacts struct {
+	Health                                                    *lineHealth
 	Reserved                                                  float64
 	NetworkMode                                               string
 	Period                                                    *periodStats
@@ -36,6 +37,12 @@ func chooseRoute(f decisionFacts) routeDecision {
 		d.Route, d.Reason = "vps", "retry"
 	case f.Replay:
 		d.Route, d.Reason = "vps", "replay"
+	case f.Health != nil && f.Health.Alert && !f.Relay.poor():
+		if f.Health.Probe && (!f.Blocked || f.Probe) {
+			d.Reason = "health_probe"
+		} else {
+			d.Route, d.Reason = "vps", "regional"
+		}
 	case f.Probe:
 		d.Reason = "probe"
 	case f.Relay.poor():
@@ -49,6 +56,8 @@ func chooseRoute(f decisionFacts) routeDecision {
 		d.Reason = "completed"
 	case f.Direct.Count >= 3 && f.Relay.Count >= 3 && f.Direct.Average < float64(f.Threshold) && f.Relay.Average >= f.Direct.Average+10 && f.Relay.Average >= float64(f.Threshold):
 		d.Route, d.Reason = "vps", "better"
+	case f.Verified >= 6 && f.Helped*4 >= f.Verified*3 && f.Direct.Count >= 3 && f.Relay.Count >= 3 && f.Direct.Average < float64(f.Threshold) && f.Relay.Average >= float64(f.Threshold) && f.Relay.Average >= f.Direct.Average+5:
+		d.Route, d.Reason = "vps", "proven"
 	case f.Cold:
 		d.Route, d.Reason = "vps", "cold"
 	default:
@@ -65,7 +74,8 @@ func chooseRoute(f decisionFacts) routeDecision {
 		d.Reason = "default"
 	}
 	d.Steps = append(d.Steps, d.Reason)
-	if f.Verified >= 3 && f.Helped == 0 && (d.Reason == "better" || d.Reason == "cold") {
+	lowBenefit := f.Verified >= 3 && f.Helped == 0 || f.Verified >= 6 && f.Helped*4 <= f.Verified
+	if lowBenefit && (d.Reason == "better" || d.Reason == "cold") {
 		d.Route, d.Reason = "direct", "no_gain"
 		d.Steps = append(d.Steps, d.Reason)
 	}
@@ -97,7 +107,7 @@ func (a *attempt) describe(st *policyState, t time.Time) {
 }
 func (rt *router) facts(a *attempt, st *policyState, t time.Time, probing bool) decisionFacts {
 	f := decisionFacts{
-		Period: st.period, Reserved: rt.reserved(t),
+		Health: rt.lines.read(a.scope(), t), Period: st.period, Reserved: rt.reserved(t),
 		Replay: a.QuickReplay, Isolated: a.Isolated, Both: st.BothUntil > t.Unix(),
 		Probe:   st.ProbeAfter > 0 && t.Unix() >= st.ProbeAfter && t.Unix()-st.LastGood > 120 && !probing,
 		Blocked: st.ProbeAfter > 0, Risk: st.Risk, Completed: a.CompletedCount, Threshold: a.Threshold,

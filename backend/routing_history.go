@@ -188,6 +188,7 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	rt.lines.observe(a, v, t)
 	if a.Route == "direct" && !v.Isolated {
 		a.evidence.row = id
 		a.evidence.paired = true

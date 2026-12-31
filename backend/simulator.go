@@ -49,13 +49,14 @@ func (rt *router) simulateAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if v.Snapshot != nil && v.Key == "" {
 		s := v.Snapshot
-		if s.Verified < 0 || s.Helped < 0 || s.Helped > s.Verified || s.Completed < 0 || s.Capacity < 0 || s.Upload < 0 || s.Reserved < 0 || (s.Override != "" && s.Override != "direct" && s.Override != "vps" && s.Override != "auto") {
+		if s.Verified < 0 || s.Verified > maxFeedback || s.Helped < 0 || s.Helped > s.Verified || s.Completed < 0 || s.Capacity < 0 || s.Upload < 0 || s.Reserved < 0 || (s.Override != "" && s.Override != "direct" && s.Override != "vps" && s.Override != "auto") {
 			http.Error(w, "选路快照无效", 400)
 			return
 		}
 		f.Verified, f.Helped, f.Completed = s.Verified, s.Helped, s.Completed
 		f.Probe, f.Cold, f.Override = s.Probe, s.Cold, s.Override
 		f.Capacity, f.Upload, f.Reserved = s.Capacity, s.Upload, s.Reserved
+		f.Health = s.Health
 		f.NetworkMode, f.Period = s.NetworkMode, s.Period
 	}
 	if v.Key != "" {
@@ -69,7 +70,7 @@ func (rt *router) simulateAPI(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "设备学习记录异常", 500)
 			return
 		}
-		a := attempt{key: v.Key, summary: summary{Node: v.Node, Device: device, Network: st.Group.Network, Slot: v.Hour / 2 * 2, TargetMbps: v.Target}}
+		a := attempt{key: v.Key, summary: summary{Node: v.Node, Device: device, Network: st.Group.Network, Source: st.Group.Source, Band: st.Group.Band, Slot: v.Hour / 2 * 2, TargetMbps: v.Target}}
 		if err := st.learnPeriod(rt.db, &a, localDay(now)); err != nil {
 			http.Error(w, "读取时段风险失败", 500)
 			return

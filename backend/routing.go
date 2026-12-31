@@ -119,6 +119,7 @@ type overrideKey struct {
 	device, item, source, band, network string
 }
 type router struct {
+	lines healthWindow
 	// Protect the policy lookup and epoch capture against a concurrent drop.
 	policyMu sync.RWMutex
 	epochs   sync.Map // node ID -> *routeEpoch, removed on reconfiguration
@@ -559,7 +560,10 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 			a.previous.paired = false
 		}
 		delete(rt.retry, key)
-		a.probe = decision.Reason == "probe"
+		a.probe = decision.Reason == "probe" || decision.Reason == "health_probe"
+		if decision.Reason == "health_probe" {
+			rt.lines.reserveProbe(a.scope(), t)
+		}
 		a.Decision = &decision
 		a.Recommendation, a.Reason = decision.Route, decision.Reason
 	}
@@ -703,6 +707,7 @@ func (rt *router) clearMemory(node int64, d string) {
 			rt.active = append(rt.active[:i], rt.active[i+1:]...)
 		}
 	}
+	rt.lines.clear(node, d)
 	rt.trends.invalidate()
 	for k := range rt.cadences {
 		if k.node == node && (d == "" || k.device == d) {
