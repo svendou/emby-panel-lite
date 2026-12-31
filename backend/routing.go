@@ -8,12 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"golang.org/x/net/publicsuffix"
-
-	"net"
 	"net/url"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -166,10 +162,7 @@ func (rt *router) hash(parts ...string) string {
 	return hex.EncodeToString(mac.Sum(nil)[:12])
 }
 func (rt *router) source(u *url.URL) string {
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if root, err := publicsuffix.EffectiveTLDPlusOne(host); err == nil && net.ParseIP(host) == nil {
-		host = root
-	}
+	host := sourceHost(u.Hostname())
 	return rt.hash(host, mediaPort(u))
 }
 func slot(t time.Time) int       { return t.In(viewZone).Hour() / 2 * 2 }
@@ -415,6 +408,7 @@ func (rt *router) report(id identity, e observation, t time.Time) {
 }
 
 type policyState struct {
+	borrowed                                 *tolerance
 	period                                   *periodStats
 	Group                                    playbackGroup
 	Effects                                  []verifiedSwitch
@@ -524,6 +518,9 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 	changed := stopped.source != "" && stopped.source != a.Source || stopped.band != "" && stopped.band != "unknown" && a.Band != "unknown" && stopped.band != a.Band
 	a.QuickReplay = recent && !changed && !stopped.completed
 	if a.QuickReplay && rt.reopenRelay(stopped, &st, a.key) != nil {
+		rt.writeError.Store(true)
+	}
+	if err := rt.inheritHabits(a, &st, t); err != nil {
 		rt.writeError.Store(true)
 	}
 	a.describe(&st, t)

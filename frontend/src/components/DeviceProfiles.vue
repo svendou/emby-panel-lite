@@ -86,7 +86,7 @@ onMounted(()=>load())
         <dl v-for="g in [summary(p)]" :key="g.Key">
           <div><dt>直连均分 / 24 小时</dt><dd>{{score(g.Direct)}}</dd></div>
           <div><dt>VPS 均分 / 24 小时</dt><dd>{{score(g.Relay)}}</dd></div>
-          <div><dt>直连完播</dt><dd>{{g.Completed}} 集</dd></div>
+          <div><dt>{{g.Tolerance.Inherited?'跨网参考完播':'直连完播'}}</dt><dd>{{g.Completed}} 集</dd></div>
           <div><dt>长时间观看</dt><dd>{{g.Tolerance.Long}} 次</dd></div>
           <div><dt>切换有效 / 已验证</dt><dd>{{g.Helped}} / {{g.Verified}}</dd></div>
           <div><dt>首段推进中位数</dt><dd>{{g.Tolerance.Startup?g.Tolerance.Startup+' 秒':'—'}}</dd></div>

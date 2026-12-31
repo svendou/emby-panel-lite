@@ -81,6 +81,7 @@ func migrateRouting(db *sql.DB) error {
  CREATE TABLE IF NOT EXISTS route_devices(node INTEGER NOT NULL,device TEXT NOT NULL,alias TEXT NOT NULL,mode TEXT NOT NULL,PRIMARY KEY(node,device));
  CREATE TRIGGER IF NOT EXISTS remove_device_preferences AFTER DELETE ON nodes BEGIN DELETE FROM route_devices WHERE node=old.id; END;
  CREATE TRIGGER IF NOT EXISTS reset_device_preferences AFTER UPDATE OF target_url ON nodes WHEN old.target_url<>new.target_url BEGIN DELETE FROM route_devices WHERE node=old.id; END;
+ CREATE INDEX IF NOT EXISTS state_habits ON route_state(node,device,` + habitSource + `,` + habitBand + `,updated DESC,k);
  CREATE INDEX IF NOT EXISTS state_time ON route_state(updated);
  CREATE INDEX IF NOT EXISTS state_node ON route_state(node,device);
  CREATE TABLE IF NOT EXISTS route_days(k TEXT,day INTEGER,node INTEGER,device TEXT,total INTEGER,failed INTEGER,PRIMARY KEY(k,day));

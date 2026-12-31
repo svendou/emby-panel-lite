@@ -16,6 +16,7 @@ type habit struct {
 	Startup, StallsPerHour float64
 }
 type tolerance struct {
+	Inherited              bool
 	Long, Finished, Floor  int
 	Startup, StallsPerHour float64
 }
@@ -92,6 +93,9 @@ func (st *policyState) tolerance(t time.Time) tolerance {
 func (st *policyState) personalThreshold(slot int, t time.Time) (int, int, tolerance) {
 	base, count := st.threshold(slot, t)
 	h := st.tolerance(t)
+	if st.borrowed != nil {
+		h = *st.borrowed
+	}
 	if h.Floor > 0 {
 		base = min(base, h.Floor)
 	}

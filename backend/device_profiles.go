@@ -118,6 +118,7 @@ func (rt *router) profileGroups(p *deviceProfile, now time.Time) error {
 	}
 	defer rows.Close()
 	p.Groups = []profileGroup{}
+	var states []policyState
 	for rows.Next() {
 		var g profileGroup
 		var raw string
@@ -128,16 +129,23 @@ func (rt *router) profileGroups(p *deviceProfile, now time.Time) error {
 		if json.Unmarshal([]byte(raw), &st) != nil {
 			continue
 		}
-		a := attempt{summary: summary{Slot: slot(now)}}
-		st.confirmWatches(now)
-		a.describe(&st, now)
 		g.playbackGroup = st.Group
-		g.Threshold, g.Completed, g.Tolerance = a.Threshold, a.CompletedCount, a.Tolerance
-		g.Direct, g.Relay, g.Verified, g.Helped = a.DirectStats, a.RelayStats, a.Verified, a.Helped
 		p.Groups = append(p.Groups, g)
+		states = append(states, st)
 	}
 	if rows.Err() != nil {
 		return rows.Err()
+	}
+	for i, st := range states {
+		g := &p.Groups[i]
+		a := attempt{key: g.Key, summary: summary{Node: p.Node, Device: p.Device, Source: g.Source, Network: g.Network, Band: g.Band, Slot: slot(now)}}
+		st.confirmWatches(now)
+		if err := rt.inheritHabits(&a, &st, now); err != nil {
+			return err
+		}
+		a.describe(&st, now)
+		g.Threshold, g.Completed, g.Tolerance = a.Threshold, a.CompletedCount, a.Tolerance
+		g.Direct, g.Relay, g.Verified, g.Helped = a.DirectStats, a.RelayStats, a.Verified, a.Helped
 	}
 	// Pre-0.17 states have no labels. Recover only matching anonymized context.
 	needsContext := false

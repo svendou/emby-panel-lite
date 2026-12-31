@@ -76,6 +76,10 @@ func (rt *router) simulateAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		st.prepare(a.Slot, now)
+		if err := rt.inheritHabits(&a, &st, now); err != nil {
+			http.Error(w, "读取观看习惯失败", 500)
+			return
+		}
 		a.describe(&st, now)
 		rt.mu.Lock()
 		probing := rt.probing(v.Key)

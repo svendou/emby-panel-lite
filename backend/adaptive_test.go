@@ -54,7 +54,7 @@ func TestThreeDistinctEpisodesAtSixty(t *testing.T) {
 	m.Session = "other"
 	m.network = "another"
 	a, _ := rt.pick(m, "cdn", start.Add(2*time.Hour))
-	if a.key == key || a.Threshold != 85 || a.CompletedCount > 0 {
+	if a.key == key || a.Threshold != 60 || a.CompletedCount != 4 || !a.Tolerance.Inherited || a.DirectStats.Count != 0 {
 		t.Fatal(a.summary)
 	}
 	st.recordQuality(&attempt{summary: summary{Route: "direct"}}, summary{estimate: estimate{Status: "failed"}}, start.Add(2*time.Hour))
