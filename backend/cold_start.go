@@ -10,6 +10,16 @@ type storedPlay struct {
 	summary
 	Title string
 }
+
+// Skip the decision tree and diagnostics when building comparison cohorts.
+type coldSample struct {
+	Node                                                                   int64
+	Device, Title, Source, Confidence, Route, Network, Band, Phase, Status string
+	Isolated, LogOnly, Provisional, Completed                              bool
+	Score, Slot                                                            int
+	Seconds                                                                float64
+	Effect                                                                 *switchResult
+}
 type coldHint struct {
 	Scope                 string
 	Direct, Relay         int
@@ -20,7 +30,7 @@ type cohort struct {
 	devices, titles map[string]bool
 }
 
-func (g *cohort) add(v storedPlay) {
+func (g *cohort) add(v coldSample) {
 	if g.devices == nil {
 		g.devices = map[string]bool{}
 		g.titles = map[string]bool{}
@@ -49,12 +59,12 @@ func (rt *router) coldStart(a *attempt, t time.Time) (*coldHint, bool) {
 	defer rows.Close()
 	var groups [4]cohort
 	for rows.Next() {
-		var raw string
+		var raw []byte
 		if rows.Scan(&raw) != nil {
 			return nil, false
 		}
-		var v storedPlay
-		if json.Unmarshal([]byte(raw), &v) != nil || v.Node != a.Node || v.Device == "" || v.Title == "" || v.Source != a.Source || v.Isolated || v.LogOnly || v.Provisional || v.Score < 0 || v.Confidence != "high" || v.Route != "direct" && v.Route != "vps" || v.Network == "" || v.Band == "unknown" || v.Band == "" || v.Effect != nil && v.Effect.Grade == "reopened" {
+		var v coldSample
+		if json.Unmarshal(raw, &v) != nil || v.Node != a.Node || v.Device == "" || v.Title == "" || v.Source != a.Source || v.Isolated || v.LogOnly || v.Provisional || v.Score < 0 || v.Confidence != "high" || v.Route != "direct" && v.Route != "vps" || v.Network == "" || v.Band == "unknown" || v.Band == "" || v.Effect != nil && v.Effect.Grade == "reopened" {
 			continue
 		}
 		if v.Phase != "stopped" && v.Status != "failed" {

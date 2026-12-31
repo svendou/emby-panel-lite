@@ -51,6 +51,7 @@ Choose **服务管理 → 安装** (Service management → Install). For managed
 3. Select **智能分流** (Smart routing) and save. Open **客户端配置** (Client settings) and enter the node address in your player.
 4. Play an episode and check **智能分流 → 分流总览** (Smart routing → Overview). A pause report moves the session to **已暂停** (Paused).
 5. In **设备画像** (Device profiles) or **决策详情** (Decision details), select **带入模拟器** to test a different scenario without changing playback or learning data.
+6. Open **智能分流 → 效果分析** (Routing analysis). Compare seven days of direct and relay scores, then expand a relay group to inspect recent decisions.
 
 ## Screenshots
 
@@ -60,10 +61,14 @@ All screenshots use simulated data.
 
 ![24-hour route trends, active playback and paused sessions](./docs/images/diagnostics.png)
 
+![Seven-day routing outcomes and relay groups](./docs/images/analysis.png)
+
 [Device and time-of-day profiles](./docs/images/devices.png) · [Network policies](./docs/images/networks.png) · [Monthly allowance](./docs/images/cost.png)
 
 ## Operations
 
+- Since v0.20.0, repeated failures across multiple devices and titles can favor a healthy relay. Recovery probes test direct playback on new sessions. Group history also adjusts the score advantage required to switch.
+- Seven-day results start accumulating with v0.21.0. The window covers today and six previous calendar days (UTC+8), up to 100,000 anonymized results. Decision snapshots expire after 24 hours. The improvement rate excludes pending, uncertain and isolated outcomes. Relay bytes include only media sent through tracked sessions before archival.
 - For a custom HTTPS reverse proxy, preserve the original `Host` including any nonstandard port, set `X-Forwarded-Proto` to `https` and overwrite `X-Real-IP` with the client IP.
 - A fixed route in a device profile takes priority over automatic routing on that node for new sessions. Select **自动分流** to restore automatic routing.
 - Reopening an unfinished title within 60 seconds on the same node and device favors VPS relay. Changing source or bitrate tier triggers a fresh decision. A relay failure can temporarily suppress switching. Cached direct links may bypass the gateway.

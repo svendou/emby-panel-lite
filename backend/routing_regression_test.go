@@ -84,13 +84,13 @@ func TestRoutingIsolation(t *testing.T) {
 		t.Fatal("reset across nodes")
 	}
 	var st policyState
-	_, err = s.db.Exec("INSERT INTO route_days VALUES('k',2,1,'busy',3,1),('k',3,1,'busy',3,1)")
+	_, err = s.db.Exec("INSERT INTO route_days VALUES('k/0',2,1,'busy',3,1),('k/0',3,1,'busy',3,1)")
 	mustOK(t, err)
-	mustOK(t, st.refresh(s.db, "k", 31))
+	mustOK(t, st.learnPeriod(s.db, &attempt{key: "k"}, 31))
 	if !st.Risk {
 		t.Fatal(st)
 	}
-	mustOK(t, st.refresh(s.db, "k", 32))
+	mustOK(t, st.learnPeriod(s.db, &attempt{key: "k"}, 32))
 	if st.Risk || st.Total != 3 {
 		t.Fatal("expired risk", st)
 	}

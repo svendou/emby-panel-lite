@@ -5,7 +5,7 @@ import {mediaRoute,useHistory} from '../history'
 import HistoryPager from './HistoryPager.vue'
 import RouteTrends from './RouteTrends.vue'
 import RoutingToolbar from './RoutingToolbar.vue'
-import {reason,band} from '../decisions'
+import {reason,band,grade} from '../decisions'
 import DecisionView from './DecisionView.vue'
 defineEmits(['manage','simulate'])
 
@@ -22,7 +22,6 @@ const groups=computed(()=>props.decisions?[{title:'决策记录',rows:data.value
 const dialog=ref(null),target=ref(null)
 const phase={loading:'加载中',playing:'播放中',paused:'已暂停',silent:'上报中断',stopped:'已停止',stall:'疑似卡顿',failed:'失败'}
 const status={loading_stall:'疑似加载卡顿',insufficient:'信息不足',unknown:'加载中',pending:'等待选路',unrouted:'线路未确认',suspected_stall:'疑似卡顿',observe:'观察中',healthy:'达标',degraded:'降级',failed:'请求失败',short_play_ignored:'历史短播'}
-const grade={pending:'等待确认',insufficient:'证据不足',strong:'明显改善',effective:'有效改善',slight:'轻微改善',flat:'收益有限',worse:'评分下降',failed:'中转异常',reopened:'中转后再次重播',below_target:'改善后仍未达标'}
 const scope={device:'同设备同网络的其他码率',network:'同网络',slot:'同节点同时段',node:'同节点'}
 function verdict(r,live){
   if(r.Isolated)return '疑似片源异常，暂不参与学习'

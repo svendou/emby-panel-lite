@@ -1,6 +1,7 @@
 <script setup>
 defineProps({name: {type: String, required: true}})
 const paths = {
+  trend: 'M3 4v16h18M6 15l5-6 4 3 6-8m-5 0h5v5',
   route: 'M5 17v-6a5 5 0 0 1 5-5h10m-4-4 4 4-4 4M5 12c0 4 4 6 8 6h7m-4-4 4 4-4 4M2 19a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
   down: 'm6 9 6 6 6-6',
   more: 'M5 12h.1M12 12h.1M19 12h.1',

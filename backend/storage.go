@@ -58,6 +58,16 @@ func migrateRouting(db *sql.DB) error {
  CREATE INDEX IF NOT EXISTS attempt_recent ON playback_attempts(node,id);
  CREATE INDEX IF NOT EXISTS attempt_time ON playback_attempts(at);
  CREATE INDEX IF NOT EXISTS attempt_node ON playback_attempts(node,device);
+ CREATE TABLE IF NOT EXISTS route_results(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,play INTEGER NOT NULL,at INTEGER NOT NULL,node INTEGER NOT NULL,
+ device TEXT NOT NULL,network TEXT NOT NULL,source TEXT NOT NULL,band TEXT NOT NULL,
+ route TEXT NOT NULL,reason TEXT NOT NULL,score INTEGER,grade TEXT NOT NULL,gain INTEGER,bytes INTEGER NOT NULL);
+ CREATE INDEX IF NOT EXISTS results_time ON route_results(at);
+ CREATE INDEX IF NOT EXISTS results_node ON route_results(node,device,network,source,band,at);
+ CREATE INDEX IF NOT EXISTS results_play ON route_results(play,at);
+ CREATE TRIGGER IF NOT EXISTS limit_results AFTER INSERT ON route_results BEGIN DELETE FROM route_results WHERE id<=new.id-100000; END;
+ CREATE TRIGGER IF NOT EXISTS remove_results AFTER DELETE ON nodes BEGIN DELETE FROM route_results WHERE node=old.id; END;
+ CREATE TRIGGER IF NOT EXISTS reset_results AFTER UPDATE OF target_url ON nodes WHEN old.target_url<>new.target_url BEGIN DELETE FROM route_results WHERE node=old.id; END;
  CREATE TABLE IF NOT EXISTS route_state(k TEXT PRIMARY KEY,node INTEGER,device TEXT,updated INTEGER,state TEXT);
  CREATE TABLE IF NOT EXISTS route_budget(id INTEGER PRIMARY KEY,quota REAL);
  INSERT OR IGNORE INTO route_budget(id,quota) VALUES(1,0);
@@ -163,6 +173,7 @@ func (rt *router) clean(ctx context.Context) error {
 		"DELETE FROM traffic_hourly WHERE day<date('now')",
 		"DELETE FROM traffic_daily WHERE day<date('now','-179 days')",
 		"DELETE FROM playback_attempts WHERE at<=unixepoch('now','-1 day')",
+		"DELETE FROM route_results WHERE at<((unixepoch('now')+28800)/86400-6)*86400-28800",
 		"DELETE FROM playback_usage WHERE at<=unixepoch('now','-1 day')",
 		"DELETE FROM route_days WHERE day<(unixepoch('now')+28800)/86400-179",
 		"DELETE FROM route_state WHERE updated<unixepoch('now','-180 days')",

@@ -3,7 +3,6 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
-	"math"
 	"time"
 )
 
@@ -11,42 +10,6 @@ type dayReader interface {
 	Query(string, ...any) (*sql.Rows, error)
 }
 
-func (st *policyState) refresh(db dayReader, key string, day int64) error {
-	// Keep tentative observations in a separate counter so older databases
-	// and normal failure counts retain their integer semantics.
-	rows, err := db.Query(`SELECT day,SUM(total),SUM(failed),SUM(CASE WHEN k=? THEN total ELSE 0 END)
- FROM route_days WHERE k IN (?,?) AND day BETWEEN ? AND ? GROUP BY day`, key+"/loading", key, key+"/loading", day-29, day)
-	if err != nil {
-		return err
-	}
-	st.Total, st.Days, st.Weight, st.Decayed = 0, 0, 0, 0
-	badDays := 0
-	var effective float64
-	for rows.Next() {
-		var d int64
-		var n, f, loading int
-		if err := rows.Scan(&d, &n, &f, &loading); err != nil {
-			rows.Close()
-			return err
-		}
-		weight := math.Exp2(float64(d-day) / 7)
-		tentative := float64(loading) * loadingWeight
-		samples := float64(n-loading) + tentative
-		effective += samples
-		st.Weight += samples * weight
-		st.Decayed += (float64(f) + tentative) * weight
-		st.Total += n
-		st.Days++
-		if f > 0 || loading > 0 {
-			badDays++
-		}
-	}
-	if err = rows.Err(); err != nil {
-		return err
-	}
-	st.Risk = effective >= 5 && st.Days >= 2 && badDays >= 2 && st.Decayed > .15*st.Weight
-	return nil
-}
 func (s *policyState) update(a *attempt, v summary, bad bool, t time.Time) {
 	now := t.Unix()
 	if a.Route == "vps" {
@@ -170,6 +133,9 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 		return err
 	}
 	if _, err = tx.Exec("UPDATE playback_attempts SET summary=? WHERE id=?", string(data), id); err != nil {
+		return err
+	}
+	if err = recordResult(tx, id, t, v, a.meter.written()); err != nil {
 		return err
 	}
 	state, _ := json.Marshal(st)

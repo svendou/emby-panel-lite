@@ -17,7 +17,10 @@ type periodStats struct {
 	Rate             float64
 	Risk, Recovered  bool
 }
-type evidenceDay struct{ samples, fail float64 }
+type evidenceDay struct {
+	samples, fail float64
+	total         int
+}
 type periodData map[int64]evidenceDay
 type dayParts [12]periodData
 
@@ -35,6 +38,7 @@ func readPeriods(db dayReader, key string, day int64) (dayParts, error) {
 		if err := rows.Scan(&k, &d, &total, &failed); err != nil {
 			return out, err
 		}
+		count := int(total)
 		raw := strings.TrimPrefix(k, key+"/")
 		if strings.HasSuffix(raw, "/loading") {
 			raw = strings.TrimSuffix(raw, "/loading")
@@ -50,7 +54,7 @@ func readPeriods(db dayReader, key string, day int64) (dayParts, error) {
 			out[i] = periodData{}
 		}
 		s := out[i][d]
-		out[i][d] = evidenceDay{s.samples + total, s.fail + failed}
+		out[i][d] = evidenceDay{s.samples + total, s.fail + failed, s.total + count}
 	}
 	return out, rows.Err()
 }
@@ -62,7 +66,7 @@ func (parts dayParts) evaluate(hour int, day int64, recovered bool) periodStats 
 	merge := func(source periodData, weight float64) {
 		for d, s := range source {
 			v := data[d]
-			data[d] = evidenceDay{v.samples + s.samples*weight, v.fail + s.fail*weight}
+			data[d] = evidenceDay{samples: v.samples + s.samples*weight, fail: v.fail + s.fail*weight}
 			samples += s.samples * weight
 			fail += s.fail * weight
 			decay := math.Exp2(float64(d-day)/7) * weight
@@ -96,12 +100,18 @@ func (parts dayParts) evaluate(hour int, day int64, recovered bool) periodStats 
 	return p
 }
 func (st *policyState) learnPeriod(db dayReader, a *attempt, day int64) error {
-	if err := st.refresh(db, a.historyKey(), day); err != nil {
-		return err
-	}
 	parts, err := readPeriods(db, a.key, day)
 	if err != nil {
 		return err
+	}
+	// Reuse the same snapshot for the unsmoothed counters and neighboring risk.
+	current := parts[a.Slot/2]
+	st.Total, st.Days, st.Weight, st.Decayed = 0, len(current), 0, 0
+	for d, s := range current {
+		weight := math.Exp2(float64(d-day) / 7)
+		st.Total += s.total
+		st.Weight += s.samples * weight
+		st.Decayed += s.fail * weight
 	}
 	p := parts.evaluate(a.Slot, day, st.Recovered[a.Slot/2])
 	st.period = &p

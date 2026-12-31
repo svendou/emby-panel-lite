@@ -167,6 +167,7 @@ func (st *policyState) watchThreshold(base int, t time.Time) (int, int) {
 
 // A rolling ten-second window counts only successful media body writes.
 type delivery struct {
+	total   int64
 	mu      sync.Mutex
 	buckets [10]struct{ at, bytes int64 }
 }
@@ -180,6 +181,12 @@ func (d *delivery) add(t time.Time, n int) {
 		b.at, b.bytes = sec, 0
 	}
 	b.bytes += int64(n)
+	d.total += int64(n)
+}
+func (d *delivery) written() int64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.total
 }
 func (d *delivery) mbps(t time.Time) float64 {
 	d.mu.Lock()

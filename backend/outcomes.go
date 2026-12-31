@@ -119,6 +119,9 @@ func (rt *router) reopenRelay(stop lastStop, st *policyState, key string) error 
 		if _, err = tx.Exec("UPDATE playback_attempts SET summary=json_set(summary,'$.Effect.Grade','reopened') WHERE id=? AND at=? AND json_valid(summary)", stop.row, e.At); err != nil {
 			return err
 		}
+		if _, err = tx.Exec("UPDATE route_results SET grade='reopened',gain=NULL WHERE play=? AND at=?", stop.row, e.At); err != nil {
+			return err
+		}
 		if _, err = tx.Exec("UPDATE route_state SET state=? WHERE k=?", string(data), stop.key); err != nil {
 			return err
 		}
