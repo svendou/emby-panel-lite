@@ -4,6 +4,7 @@ import {ref,watch,computed,onMounted,onUnmounted} from 'vue'
 import Icon from './Icon.vue'
 import {mediaRoute,useHistory} from '../history'
 import HistoryPager from './HistoryPager.vue'
+import RouteQuality from './RouteQuality.vue'
 import RouteTrends from './RouteTrends.vue'
 import RoutingToolbar from './RoutingToolbar.vue'
 import {reason,band,grade} from '../decisions'
@@ -21,6 +22,7 @@ const groups=computed(()=>props.decisions?[{title:'决策记录',rows:plays(data
   ...(data.value.paused?.length?[{title:'已暂停',rows:data.value.paused,live:true}]:[]),
   {title:'分流历史',rows:plays(data.value.recent),live:false}
 ])
+const revision=ref(0)
 const dialog=ref(null),target=ref(null)
 const phase={completed:'已完播',switched:'已切集',replaced:'已替换',sampling:'采样中',incomplete:'未确认',loading:'加载中',playing:'播放中',paused:'已暂停',silent:'上报中断',stopped:'已停止',stall:'疑似卡顿',failed:'失败'}
 const status={loading_stall:'疑似加载卡顿',insufficient:'信息不足',unknown:'样本不足',pending:'等待选路',unrouted:'线路未确认',suspected_stall:'疑似卡顿',observe:'观察中',healthy:'达标',degraded:'降级',failed:'请求失败',short_play_ignored:'历史短播'}
@@ -61,7 +63,7 @@ function clearLearning(){
   const {node,scope,device}=target.value
   dialog.value.close()
   const body={node,device:scope==='node'?'':device}
-  return refresh(filter.value,[0],endpoint=>props.api(endpoint,'POST',body,{'X-Panel-Action':'reset-learning'}))
+  return refresh(filter.value,[0],endpoint=>props.api(endpoint,'POST',body,{'X-Panel-Action':'reset-learning'})).then(()=>revision.value++)
 }
 function poll(){
   if(props.visible && !document.hidden && !dialog.value?.open)refresh()
@@ -95,7 +97,7 @@ onUnmounted(()=>{
   <section v-else class="card diag-card routing" aria-label="智能分流">
     <div class="diag-head">
       <h2><Icon name="route"/>{{decisions?'决策详情':'智能节点'}}</h2>
-      <button class="icon" title="刷新智能分流" aria-label="刷新智能分流" :disabled="pending" @click="refresh()"><Icon name="refresh" :class="{spin:pending}"/></button>
+      <button class="icon" title="刷新智能分流" aria-label="刷新智能分流" :disabled="pending" @click="refresh().then(()=>revision++)"><Icon name="refresh" :class="{spin:pending}"/></button>
     </div>
     <p v-if="error" role="alert">{{error}}</p>
     <div v-else-if="!data" class="diag-loading" role="status" aria-label="读取智能节点"></div>
@@ -117,7 +119,8 @@ onUnmounted(()=>{
         <button v-if="!nodes.length" class="link" @click="$emit('manage')">管理节点<Icon name="arrow"/></button>
       </div>
       <template v-else>
-        <RouteTrends v-if="!decisions" :trends="data.trends" :load="data.load"/>
+        <RouteQuality v-if="!decisions" :api="api" :node="selected" :slot="data.slot" :revision="revision" :load="data.load"/>
+        <RouteTrends v-if="!decisions" :trends="data.trends"/>
         <section v-for="group in groups" :key="group.title" class="route-group" :aria-label="group.title">
           <div class="line group-title">
             <h3>{{group.title}}<span v-if="group.live" class="live-count">{{group.rows.length}}</span></h3>

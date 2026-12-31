@@ -111,6 +111,9 @@ func migrateRouting(db *sql.DB) error {
 	if err != nil {
 		return err
 	}
+	if err = migrateQuality(tx); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -208,6 +211,7 @@ func (rt *router) clean(ctx context.Context) error {
 		"DELETE FROM traffic_intervals WHERE bucket<unixepoch(date('now','-7 days'))",
 		"DELETE FROM traffic_daily WHERE day<date('now','-179 days')",
 		"DELETE FROM playback_attempts WHERE at<=unixepoch('now','-1 day')",
+		"DELETE FROM route_quality WHERE started<" + strconv.FormatInt(dayStart(today-29), 10),
 		"DELETE FROM route_results WHERE at<" + strconv.FormatInt(dayStart(today-6), 10),
 		"DELETE FROM playback_usage WHERE at<=unixepoch('now','-1 day')",
 		"DELETE FROM route_days WHERE day<" + strconv.FormatInt(today-179, 10),

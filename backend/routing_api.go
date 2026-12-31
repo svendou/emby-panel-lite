@@ -99,7 +99,7 @@ func (rt *router) reset(node int64, device string) error {
 			return err
 		}
 	}
-	for _, table := range []string{"playback_attempts", "route_results", "route_state", "route_days", "route_devices"} {
+	for _, table := range []string{"playback_attempts", "route_quality", "route_results", "route_state", "route_days", "route_devices"} {
 		if _, err = tx.Exec("DELETE FROM "+table+" WHERE node=? AND (?='' OR device=?)", node, device, device); err != nil {
 			return err
 		}

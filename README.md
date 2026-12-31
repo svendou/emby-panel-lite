@@ -53,6 +53,12 @@ Choose **服务管理 → 安装** (Service management → Install). For managed
 5. In **设备画像** (Device profiles) or **决策详情** (Decision details), select **带入模拟器** to test a different scenario without changing playback or learning data.
 6. Open **智能分流 → 效果分析** (Routing analysis). Compare seven days of direct and relay scores, then expand a relay group to inspect recent decisions.
 
+## Reading the quality matrix
+
+In **分流总览 → 时段质量**, select a node and media source, then switch between direct and VPS. The default window covers seven calendar days. You can also select 24 hours or 30 days. Select a score to see how many plays were scored and their mean threshold. A dash means no eligible score.
+
+The five time ranges group plays by start time. **当前时段建议** compares the same two-hour slot across the selected days. A direct average of 65 clears a learned threshold of 60. The suggestion describes historical performance. Device settings, network conditions and quick replays can change the actual route. From v0.21.21 the panel keeps up to 100,000 anonymous measurements for 30 days. The first upgrade imports only available snapshots from the last 24 hours.
+
 ## Pause, resume and replay
 
 | Player action | What to expect in Smart routing |
