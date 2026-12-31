@@ -23,10 +23,10 @@ func (s *Server) setupFile(name string) string { return filepath.Join(s.dataDir,
 func (s *Server) bootstrapCommand(args []string) error {
 	switch args[0] {
 	case "--init-domain":
-		if len(args) != 6 {
-			return errors.New("需要模式、面板域名、影视域名、公网 IP 和依赖安装选择")
+		if len(args) != 5 {
+			return errors.New("需要模式、面板域名、公网 IP 和依赖安装选择")
 		}
-		req := bootstrapRequest{routeConfig{args[1], args[2], args[3]}, args[4], args[5] == "yes"}
+		req := bootstrapRequest{routeConfig{args[1], args[2]}, args[3], args[4] == "yes"}
 		if err := req.Config.validate(); err != nil {
 			return err
 		}

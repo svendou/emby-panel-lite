@@ -4,7 +4,7 @@ import Icon from './Icon.vue'
 const props=defineProps(['api','settings'])
 const modes={direct:'IP 直连',managed:'域名托管',custom:'自定义反代'}
 const state=ref({}),mode=ref(props.settings.accessMode || 'direct')
-const panel=ref(''),media=ref(''),agree=ref(false),install=ref(false),pending=ref(false),error=ref(''),restore=ref(false)
+const panel=ref(''),agree=ref(false),install=ref(false),pending=ref(false),error=ref(''),restore=ref(false)
 const busy=computed(()=>state.value.busy||pending.value)
 const active=computed(()=>state.value.active)
 const trial=computed(()=>state.value.pending)
@@ -18,14 +18,13 @@ async function update(action=''){
   error.value=''
   pending.value=true
   try{
-    const data=action?await props.api('/api/access','POST',{mode:mode.value,panel:panel.value,media:media.value,action,install:install.value,agree:action==='direct'?restore.value:agree.value},{'X-Panel-Action':'access'}):await props.api('/api/access')
+    const data=action?await props.api('/api/access','POST',{mode:mode.value,panel:panel.value,action,install:install.value,agree:action==='direct'?restore.value:agree.value},{'X-Panel-Action':'access'}):await props.api('/api/access')
     if(closed)return
     state.value=data
     const target=data.active||data.pending
     if(target){
       mode.value=target.mode
       panel.value=target.panel
-      media.value=target.media
     }
     if(action==='confirm'||action==='direct'){
       if(action==='direct'&&!data.tunnel){
@@ -63,27 +62,25 @@ onUnmounted(()=>{closed=true;clearTimeout(timer)})
       <p v-if="mode==='direct' && state.localOnly" class="warning">当前为本机恢复模式，公网端口未开放。请选择域名模式重试，或通过脚本恢复 IP 直连。</p>
       <p v-else-if="mode==='direct'">使用 VPS 地址和独立端口直连。没有域名时，可在下方配置 IP 证书。</p>
       <template v-else>
-        <p v-if="managed">给两个域名添加指向 <b>{{settings.publicHost}}</b> 的 A 记录，使用仅 DNS 模式。保持 TCP 80 和 443 可达。托管助手会检查现有站点，优先复用匹配证书。</p>
-        <p v-else>先在本机反代配置两个 HTTPS 站点，保留原始 Host（含非标准端口），设置 X-Forwarded-Proto 为 https，覆盖 X-Real-IP 为客户端 IP。证书和续期由你的反代管理。</p>
-        <div class="pair">
+        <p v-if="managed">给面板域名添加指向 <b>{{settings.publicHost}}</b> 的 A 记录，使用仅 DNS 模式。保持 TCP 80 和 443 可达。托管助手会检查现有站点，优先复用匹配证书。</p>
+        <p v-else>先在本机反代配置面板 HTTPS 站点，保留原始 Host（含非标准端口），设置 X-Forwarded-Proto 为 https，覆盖 X-Real-IP 为客户端 IP。证书和续期由你的反代管理。</p>
+        <div>
           <label>面板域名<input v-model.trim="panel" :disabled="busy" placeholder="panel.example.com" autocapitalize="off" spellcheck="false" @input="clear">
             <small>转发至 http://127.0.0.1:{{settings.panelPort}}</small></label>
-          <label>网关验证域名<input v-model.trim="media" :disabled="busy" placeholder="emby.example.com" autocapitalize="off" spellcheck="false" @input="clear">
-            <small>转发至 http://127.0.0.1:{{settings.proxyPort}}</small></label>
         </div>
         <p v-if="managed && state.helper===false" class="warning">未连接托管助手，请用新版安装脚本更新服务。自定义反代无需助手。</p>
         <label v-if="managed" class="choice"><input type="checkbox" v-model="install" :disabled="busy">允许在缺少依赖时通过系统软件源安装 Nginx 和 Certbot</label>
-        <label class="choice"><input type="checkbox" v-model="agree" :disabled="busy"><span>我管理这两个域名，<template v-if="managed">同意 <a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener noreferrer">Let's Encrypt 条款</a> 并授权配置本机 Nginx，</template>确认切换后仅监听本机，请逐个设置独立子域名后再播放。</span></label>
+        <label class="choice"><input type="checkbox" v-model="agree" :disabled="busy"><span>我管理此面板域名，<template v-if="managed">同意 <a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener noreferrer">Let's Encrypt 条款</a> 并授权配置本机 Nginx，</template>确认切换后仅监听本机，请为每个节点填写完整域名后再播放。</span></label>
         <div class="tools">
-          <button class="soft" :disabled="busy||!panel||!media" @click="update('check')">检查环境</button>
-          <button class="primary" :disabled="busy||!panel||!media||!agree||(managed&&!state.helper)" @click="update('prepare')">{{managed?'配置并验证':'验证反代'}}</button>
+          <button class="soft" :disabled="busy||!panel" @click="update('check')">检查环境</button>
+          <button class="primary" :disabled="busy||!panel||!agree||(managed&&!state.helper)" @click="update('prepare')">{{managed?'配置并验证':'验证反代'}}</button>
         </div>
       </template>
     </template>
     <template v-if="active || trial">
       <dl>
         <div><dt>面板入口</dt><dd>https://{{panel}}</dd></div>
-        <div v-if="state.expires"><dt>面板与影视证书最早到期</dt><dd>{{fmt(state.expires)}}</dd></div>
+        <div v-if="state.expires"><dt>面板证书到期</dt><dd>{{fmt(state.expires)}}</dd></div>
         <div v-if="active"><dt>证书续期</dt><dd>{{managed?(state.managedCert?'Certbot · 每天检查两次':'复用证书 · 原任务续期'):'由外部反代负责'}}</dd></div>
         <div v-if="active && managed"><dt>最近检查</dt><dd :class="{offline:state.renewal?.failed}">{{state.renewal?fmt(state.renewal.time)+(state.renewal.failed?' · 失败，1 小时后重试':' · 正常'):'等待首次定时检查'}}</dd></div>
         <div v-if="trial"><dt>确认期限</dt><dd>{{fmt(state.deadline)}}</dd></div>
@@ -101,7 +98,7 @@ onUnmounted(()=>{closed=true;clearTimeout(timer)})
     </template>
     <template v-if="active">
       <p>后台仅监听 127.0.0.1，端口 {{settings.panelPort}} 和 {{settings.proxyPort}} 无需对公网开放。请保留 SSH 恢复通道。</p>
-      <p v-if="restore" class="warning">恢复后将重新监听原面板、影视和已启用的独立端口。{{managed?'将移除本项目托管的 Nginx 站点。':''}}子域名绑定将清除，请为节点设置独立端口。请确认防火墙和访问协议，尤其是 HTTP 明文风险。原面板地址为 {{state.directPanel}}。</p>
+      <p v-if="restore" class="warning">恢复后将重新监听原面板、影视和已启用的独立端口。{{managed?'将移除本项目托管的 Nginx 站点。':''}}节点域名绑定将清除，请为节点设置独立端口。请确认防火墙和访问协议，尤其是 HTTP 明文风险。原面板地址为 {{state.directPanel}}。</p>
       <div class="tools" style="margin-top:auto">
         <button class="soft" @click="update()" :disabled="pending"><Icon name="refresh" :class="{spin:pending}"/>刷新</button>
         <button v-if="!restore" class="danger" @click="restore=true">恢复直连</button>

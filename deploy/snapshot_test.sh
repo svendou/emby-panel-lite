@@ -7,7 +7,7 @@ APP_NAME=fixture
 mkdir "$DATA_DIR"
 BINARY=fake_binary
 fixture="$DATA_DIR/emby-panel.db"
-source <(sed -n '/^snapshot_supported()/,/^uninstall_service()/p' "$(dirname "$0")/relay-desk.sh" | sed '$d')
+source <(sed -n '/^snapshot_supported()/,/^uninstall_service()/p' "$(dirname "$0")/emby-panel-lite.sh" | sed '$d')
 timeout() { shift; "$@"; }
 require_root() { true; }
 say() { echo "$*"; }

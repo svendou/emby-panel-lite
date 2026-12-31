@@ -2,7 +2,9 @@
 .github
 .gitignore
 data
-relay-desk-linux
+emby-panel-lite
+emby-panel-lite.previous
+emby-panel-lite-linux*
 frontend/node_modules
 frontend/dist
 backend/web/assets

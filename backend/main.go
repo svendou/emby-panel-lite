@@ -182,7 +182,7 @@ func main() {
 	if addr == "" {
 		addr = ":8788"
 	}
-	log.Printf("relay desk listening on %s, database %s", addr, filepath.Join(dataDir, "emby-panel.db"))
+	log.Printf("Emby Panel Lite listening on %s, database %s", addr, filepath.Join(dataDir, "emby-panel.db"))
 	s.access.panel = &endpoint{addr: addr, handler: s.withSessionAuth(withCORS(panelMux)), panel: true}
 	if err := s.bindPair(s.localOnly()); err != nil {
 		log.Fatal(err)

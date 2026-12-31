@@ -3,8 +3,10 @@ frontend/dist/
 *.db
 *.db-wal
 *.db-shm
-relay-desk-linux
-relay-desk-linux-*
+/emby-panel-lite
+/emby-panel-lite.previous
+emby-panel-lite-linux
+emby-panel-lite-linux-*
 .env
 node-credentials.key
 data/managed-tls/

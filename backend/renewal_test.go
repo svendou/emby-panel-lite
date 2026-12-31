@@ -17,7 +17,7 @@ func TestRenewDomain(t *testing.T) {
 	g.conf = filepath.Join(dir, "panel.conf")
 	cert := filepath.Join(dir, "testcert")
 	g.roots = testChain(t, cert, c)
-	conf, err := nginxConfig(c, "58442", "58443", [2]string{cert, cert}, true)
+	conf, err := nginxConfig(c, "58442", "58443", cert, true)
 	mustOK(t, err)
 	mustOK(t, g.write(c, conf, true))
 	issued, reloads := 0, 0
@@ -71,7 +71,7 @@ func TestBootstrap(t *testing.T) {
 		s := testPanel(t)
 		mustOK(t, s.loadAccess())
 		c := exampleRoutes()
-		mustOK(t, s.bootstrapCommand([]string{"--init-domain", "managed", c.Panel, c.Media, testIP, "yes"}))
+		mustOK(t, s.bootstrapCommand([]string{"--init-domain", "managed", c.Panel, testIP, "yes"}))
 		mustOK(t, s.initLocal())
 		if !s.localOnly() {
 			t.Fatal("public listeners allowed at startup")

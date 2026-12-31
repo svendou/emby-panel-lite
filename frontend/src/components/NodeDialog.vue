@@ -9,10 +9,8 @@ const dialog = ref()
 const n = props.node
 const form = ref({name:n?.name || '', targetUrl:n?.targetUrl || '',
   strategy:playback[n?.strategy] ? n.strategy : n?.fullProxy === false ? 'direct' : 'vps', port:n?.ingress==='port'?String(n.publicPort):''})
-const suffix=props.settings.nodeSuffix
-const label = ref(n?.nodeDomain?.split('.')[0] || '')
-const prefix = computed(()=>label.value.trim().toLowerCase() || n?.shortId || '')
-const domain = computed(()=> (prefix.value || '自动名称')+'.'+suffix)
+const nodeDomain=ref(n?.nodeDomain || '')
+const domain=computed(()=>nodeDomain.value.trim().toLowerCase())
 const conflict = computed(()=>{
   const port=Number(form.value.port)
   const others=props.nodes.filter(item=>item.id!==n?.id)
@@ -23,9 +21,14 @@ const conflict = computed(()=>{
     const taken=others.find(item=>item.ingress==='port' && item.publicPort===port)
     if(taken)return '端口 '+port+' 已分配给「'+taken.name+'」，请更换端口'
   }
-  if(suffix){
-    if(prefix.value && !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(prefix.value))return '请使用英文字母、数字或中间的连字符'
-    if([props.settings.publicBase,props.settings.panelURL].includes('https://'+domain.value))return '此域名已用于面板或网关'
+  if(viaDomain && props.kind==='edit'){
+    const host=domain.value
+    if(!host)return nodeDomain.value?'请填写完整节点域名':''
+    const parts=host.split('.')
+    if(host.length>253 || parts.length<2 || parts.at(-1).length<2 || /^\d+$/.test(parts.at(-1)) ||
+      parts.some(s=>!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s)))
+      return '请输入完整域名，不含协议、端口或路径'
+    if(props.settings.panelURL && new URL(props.settings.panelURL).hostname===host)return '此域名已用于管理面板'
     const taken=others.find(item=>item.nodeDomain===domain.value)
     if(taken)return '该域名已分配给「'+taken.name+'」'
   }
@@ -140,13 +143,13 @@ async function submit() {
     const shared = Number(props.settings.proxyPort)
     const publicPort = ingress === 'port' ? Number(port) : shared
     const data = {name:name.trim(), targetUrl:targetUrl.trim(), ingress, publicPort, strategy:form.value.strategy, enabled:n?.enabled ?? true}
-    if(suffix){
-      data.useNodeDomain=true
-      data.domainLabel=label.value.trim()
+    if(viaDomain){
+      if(!domain.value)throw Error('请填写完整节点域名')
+      data.nodeDomain=domain.value
     }
     if (remove.value) data.credentials = {username:'',password:''}
     else if (replace.value && (secret.value.username || secret.value.password)) data.credentials = secret.value
-    const changingDomain=suffix && domain.value!==(n?.nodeDomain || '')
+    const changingDomain=viaDomain && domain.value!==(n?.nodeDomain || '')
     const result = await props.api(endpoint,n ? 'PUT' : 'POST',data,changingDomain?trackProgress():{})
     emit('saved',result.node)
   } catch(e) {
@@ -193,17 +196,20 @@ async function submit() {
         <fieldset v-else class="node-fields" :disabled="busy">
           <label>节点名称<input v-model="form.name" autofocus maxlength="100" placeholder="例如：墨云阁" required></label>
           <label>上游 Emby 地址<input type="url" v-model="form.targetUrl" placeholder="https://media.example.com:443" required autocapitalize="off" spellcheck="false"></label>
-          <template v-if="suffix">
-            <label>独立子域名 <span class="optional">选填</span>
-              <input v-model="label" type="text" maxlength="63" :placeholder="n?.shortId || '留空使用自动名称'" autocapitalize="off" spellcheck="false" :aria-invalid="!!conflict" aria-describedby="entry-help">
+          <template v-if="viaDomain">
+            <label>节点域名
+              <input v-model="nodeDomain" type="text" required maxlength="253" placeholder="例如 de.moyun.example.com" autocapitalize="off" spellcheck="false" :aria-invalid="!!conflict" aria-describedby="entry-help">
             </label>
-            <p class="mode-hint" id="entry-help"><code>https://{{domain}}</code> · 443 · 路径留空<br>请将 {{prefix?domain:'*.'+suffix}} 的 A 记录指向 VPS。{{settings.accessMode==='managed'?'保存时自动配置 Nginx 并申请证书。':'请自行配置该子域名的 HTTPS 并转发到本机网关端口，保留 Host。'}}</p>
+            <p class="mode-hint" id="entry-help">
+              <template v-if="domain && !conflict"><code>https://{{domain}}</code> · 443 · 路径留空<br></template>
+              <template v-if="settings.accessMode==='managed'">将完整域名的 A 记录指向 {{settings.publicHost || 'VPS 公网 IPv4'}}。保存时自动配置 Nginx、申请证书并验证转发。</template>
+              <template v-else>请先配置该域名的 HTTPS 站点，转发至 http://127.0.0.1:{{settings.proxyPort}}，保留 Host 并设置 X-Forwarded-Proto 为 https。</template>
+            </p>
           </template>
-          <template v-else-if="!viaDomain">
+          <template v-else>
             <label>独立端口<input v-model="form.port" inputmode="numeric" type="text" maxlength="5" placeholder="例如 58444" :aria-invalid="!!conflict" aria-describedby="entry-help"></label>
             <p class="mode-hint" id="entry-help">每个节点使用不同的 TCP 端口，请在防火墙放行。客户端路径留空。</p>
           </template>
-          <p v-else role="alert">请先完成域名配置。</p>
           <p v-if="conflict" role="alert">{{conflict}}</p>
           <fieldset><legend>播放方式</legend>
             <div class="segments strategy">

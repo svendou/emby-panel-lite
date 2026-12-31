@@ -17,20 +17,15 @@ func TestNodeDomainLifecycle(t *testing.T) {
 	s := testPanel(t)
 	mustOK(t, s.loadAccess())
 	c := exampleRoutes()
-	for _, host := range []string{"example.co.uk", "media.example.co.uk"} {
-		if (routeConfig{Mode: "managed", Media: host}).nodeSuffix() != "example.co.uk" {
-			t.Fatal(host)
-		}
-	}
 	body := func(label string) string {
-		return fmt.Sprintf(`{"name":"test","targetUrl":"https://example.test","useNodeDomain":true,"domainLabel":%q}`, label)
+		return fmt.Sprintf(`{"name":"test","targetUrl":"https://example.test","nodeDomain":%q}`, label)
 	}
 	const nodes = "/api/nodes"
 	request(t, s.nodes, "POST", nodes, body(""), 409)
 	c.Mode = "custom"
 	s.access.active.Store(&c)
-	if c.nodeSuffix() != "example.test" {
-		t.Fatal("custom domain suffix")
+	if !c.allowsNode("de.moyun.aerivo.top") || c.allowsNode(c.Panel) {
+		t.Fatal("custom domain validation")
 	}
 	c.Mode = "managed"
 	routes := map[string]bool{}
@@ -46,10 +41,10 @@ func TestNodeDomainLifecycle(t *testing.T) {
 		return "", nil
 	}
 	s.access.probe = func(tr *trial) (time.Time, error) {
-		if !routes[tr.Media] {
+		if !routes[tr.NodeHost] {
 			t.Error("not prepared")
 		}
-		r := httptest.NewRequest("GET", "http://"+tr.Media+probePath, nil)
+		r := httptest.NewRequest("GET", "http://"+tr.NodeHost+probePath, nil)
 		r.RemoteAddr = "127.0.0.1:1"
 		r.Header.Set("X-Forwarded-Proto", "https")
 		w := httptest.NewRecorder()
@@ -58,37 +53,37 @@ func TestNodeDomainLifecycle(t *testing.T) {
 		}
 		return time.Now().Add(time.Hour), nil
 	}
-	for _, label := range []string{"panel", "media", "-x", "abc.", "*.test", "evil.invalid", "abc;"} {
+	for _, label := range []string{"", "panel", "panel.example.test", "PANEL.EXAMPLE.TEST", "-x.invalid", "abc.", "*.test", "a..invalid", "abc;", "127.0.0.1", "https://a.test", "a.test:443", "a.test/path", strings.Repeat("a", 64) + ".test"} {
 		request(t, s.nodes, "POST", nodes, body(label), 409)
 	}
 	if len(routes) != 0 {
 		t.Fatal(routes)
 	}
 	var result struct{ Node Node }
-	mustOK(t, json.Unmarshal([]byte(request(t, s.nodes, "POST", nodes, body(""), 200)), &result))
-	host := result.Node.ShortID + ".example.test"
+	mustOK(t, json.Unmarshal([]byte(request(t, s.nodes, "POST", nodes, body(" De.MoYun.Aerivo.Top "), 200)), &result))
+	host := "de.moyun.aerivo.top"
 	if result.Node.PublicURL != "https://"+host || !routes[host] {
 		t.Fatal(result)
 	}
-	request(t, s.nodes, "POST", nodes, body("MoYun"), 200)
-	request(t, s.nodes, "POST", nodes, body("moyun"), 409)
-	request(t, s.nodeAction, "PUT", nodes+"/1", body("fail"), 409)
+	request(t, s.nodes, "POST", nodes, body("MoYun.example.org"), 200)
+	request(t, s.nodes, "POST", nodes, body("moyun.example.org"), 409)
+	request(t, s.nodeAction, "PUT", nodes+"/1", body("fail.example.test"), 409)
 	if !routes[host] {
 		t.Fatal("old route gone")
 	}
-	request(t, s.nodeAction, "PUT", nodes+"/1", body("renamed"), 200)
+	request(t, s.nodeAction, "PUT", nodes+"/1", body("renamed.example.test"), 200)
 	if routes[host] || !routes["renamed.example.test"] {
 		t.Fatal(routes)
 	}
 	_, err := s.db.Exec("CREATE TRIGGER reject_change BEFORE UPDATE ON nodes BEGIN SELECT RAISE(ABORT,'test'); END")
 	mustOK(t, err)
-	request(t, s.nodeAction, "PUT", nodes+"/1", body("uncommitted"), 409)
+	request(t, s.nodeAction, "PUT", nodes+"/1", body("uncommitted.example.test"), 409)
 	if len(routes) != 2 || !routes["renamed.example.test"] {
 		t.Fatal("db rollback lost domain")
 	}
 	_, err = s.db.Exec("DROP TRIGGER reject_change")
 	mustOK(t, err)
-	request(t, s.nodeAction, "PUT", nodes+"/1", strings.Replace(body(""), "true", "false", 1), 409)
+	request(t, s.nodeAction, "PUT", nodes+"/1", body(""), 409)
 	request(t, s.nodeAction, "DELETE", nodes+"/1", "", 200)
 	request(t, s.nodeAction, "DELETE", nodes+"/2", "", 200)
 	if len(routes) != 0 {
@@ -139,7 +134,7 @@ func TestNodeDomainRouting(t *testing.T) {
 		t.Fatal("cross-node routing")
 	}
 	for _, prefix := range []string{"/nabcdef1", "/proxy/1", "/wfc/1", "/wfc/nabcdef1"} {
-		get("media.example.test", prefix+path, local, false, 404)
+		get("media.example.test", prefix+path, local, false, 403)
 	}
 	playlist := get(one, "/emby/Videos/1/master.m3u8", local, false, 200)
 	_, link, ok := strings.Cut(strings.TrimSpace(playlist), "https://"+one)
@@ -161,7 +156,7 @@ func TestNodeGateway(t *testing.T) {
 	// Use one test authority for all vhosts.
 	authorityCA := newTestAuthority(t)
 	g.roots = testChainWithAuthority(t, dir, c, authorityCA)
-	conf, err := nginxConfig(c, "58442", "58443", [2]string{dir, dir}, true)
+	conf, err := nginxConfig(c, "58442", "58443", dir, true)
 	mustOK(t, err)
 	mustOK(t, g.write(c, conf, true))
 	var renewed []string
@@ -191,7 +186,7 @@ func TestNodeGateway(t *testing.T) {
 					if !strings.Contains(strings.Join(args, " "), "--cert-name "+nodeCertName(host)) {
 						t.Error("wrong scope")
 					}
-					testChainWithAuthority(t, g.nodeDir(host), routeConfig{Panel: host, Media: host}, authorityCA)
+					testChainWithAuthority(t, g.nodeDir(host), routeConfig{Panel: host}, authorityCA)
 				}
 			}
 		}
@@ -201,7 +196,7 @@ func TestNodeGateway(t *testing.T) {
 		return g.nodeSite(gatewayRequest{Action: action, NodeHost: host, Config: c})
 	}
 	const one = "one.example.test"
-	const two = "two.example.test"
+	const two = "z.de.moyun.aerivo.top"
 	for i := 0; i < 3; i++ {
 		fail, conflict, invalid = i == 0, i == 1, i == 2
 		if change("add-node", one) == nil {
@@ -215,6 +210,13 @@ func TestNodeGateway(t *testing.T) {
 	}
 	mustOK(t, change("add-node", one))
 	mustOK(t, change("add-node", two))
+	_, combined, err := g.owned()
+	mustOK(t, err)
+	if strings.Count(string(combined), "proxy_pass http://127.0.0.1:58442;") != 1 ||
+		strings.Count(string(combined), "proxy_pass http://127.0.0.1:58443;") != 2 ||
+		!strings.Contains(string(combined), "server_name "+two+";") {
+		t.Fatal("bad node routing")
+	}
 	mustOK(t, g.renew())
 	if strings.Join(renewed, ",") != "emby-panel-lite,"+nodeCertName(one)+","+nodeCertName(two) {
 		t.Fatal(renewed)
@@ -230,5 +232,26 @@ func TestNodeGateway(t *testing.T) {
 	mustOK(t, err)
 	if string(body) != conf {
 		t.Fatal("base changed")
+	}
+}
+
+func TestCustomNodeProbe(t *testing.T) {
+	s := testPanel(t)
+	mustOK(t, s.loadAccess())
+	c := routeConfig{Mode: "custom", Panel: "de.panel.aerivo.top:9443"}
+	s.access.active.Store(&c)
+	s.access.helper = func(gatewayRequest) (string, error) { t.Fatal("custom mode modified nginx"); return "", nil }
+	verified := false
+	s.access.probe = func(tr *trial) (time.Time, error) {
+		verified = tr.NodeHost == "de.moyun.aerivo.top" && tr.Panel == ""
+		return time.Now(), nil
+	}
+	if c.allowsNode("de.panel.aerivo.top") {
+		t.Fatal("panel collision")
+	}
+	_, err := s.changeDomain("", "de.moyun.aerivo.top", nil)
+	mustOK(t, err)
+	if !verified {
+		t.Fatal("node HTTPS not verified")
 	}
 }

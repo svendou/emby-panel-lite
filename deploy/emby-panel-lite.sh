@@ -2,11 +2,11 @@
 set -eu
 
 REPO="${REPO:-svendou/emby-panel-lite}"
-APP_NAME="relay-desk"
+APP_NAME="emby-panel-lite"
 INSTALL_DIR="${INSTALL_DIR:-/opt/emby-panel-lite}"
 DATA_DIR="${DATA_DIR:-$INSTALL_DIR/data}"
-CONFIG_DIR="${CONFIG_DIR:-/etc/relay-desk}"
-ENV_FILE="$CONFIG_DIR/relay-desk.env"
+CONFIG_DIR="${CONFIG_DIR:-/etc/emby-panel-lite}"
+ENV_FILE="$CONFIG_DIR/emby-panel-lite.env"
 BINARY="$INSTALL_DIR/$APP_NAME"
 PREVIOUS="$INSTALL_DIR/$APP_NAME.previous"
 SERVICE_FILE="/etc/systemd/system/$APP_NAME.service"
@@ -15,8 +15,8 @@ UNIT_DIR=/etc/systemd/system
 PANEL_PORT_DEFAULT="58442"
 PROXY_PORT_DEFAULT="58443"
 
-say() { printf '%s\n' "[relay-desk] $*"; }
-die() { printf '%s\n' "[relay-desk] error: $*" >&2; exit 1; }
+say() { printf '%s\n' "[Emby Panel Lite] $*"; }
+die() { printf '%s\n' "[Emby Panel Lite] error: $*" >&2; exit 1; }
 require_root() { [ "$(id -u)" -eq 0 ] || die "请使用 root 运行"; }
 require_command() { command -v "$1" >/dev/null 2>&1 || die "缺少命令: $1"; }
 load_config() {
@@ -51,8 +51,8 @@ EOF
 
 asset_name() {
   case "$(uname -m)" in
-    x86_64|amd64) printf 'relay-desk-linux-amd64' ;;
-    aarch64|arm64) printf 'relay-desk-linux-arm64' ;;
+    x86_64|amd64) printf 'emby-panel-lite-linux-amd64' ;;
+    aarch64|arm64) printf 'emby-panel-lite-linux-arm64' ;;
     *) die "不支持的 CPU 架构: $(uname -m)" ;;
   esac
 }
@@ -60,7 +60,7 @@ asset_name() {
 download_binary() {
   require_command curl; require_command mktemp; require_command sha256sum
   mkdir -p "$INSTALL_DIR"
-  asset="$(asset_name)"; tmp="$(mktemp "$INSTALL_DIR/.relay-desk.XXXXXX")"; sum="$(mktemp)"
+  asset="$(asset_name)"; tmp="$(mktemp "$INSTALL_DIR/.emby-panel-lite.XXXXXX")"; sum="$(mktemp)"
   trap 'rm -f "$tmp" "$sum"' EXIT INT TERM
   say "下载 Release 二进制: $asset"
   curl -fL --retry 3 --connect-timeout 15 "$(release_base)/$asset" -o "$tmp" || die "下载二进制失败"
@@ -132,7 +132,7 @@ write_service() {
   load_config; mkdir -p "$DATA_DIR" "$INSTALL_DIR"
   cat > "$SERVICE_FILE" <<EOF
 [Unit]
-Description=Emby Panel Lite Emby node panel
+Description=Emby Panel Lite
 After=network.target
 
 [Service]
@@ -188,20 +188,19 @@ choose_install_access() {
   esac
   say "后台只监听 127.0.0.1，无需放行 $PANEL_PORT、$PROXY_PORT。"
   printf '管理面板域名（例如 panel.example.com）: '; read -r PANEL_DOMAIN || return 1
-  printf '网关验证域名（例如 emby.example.com）: '; read -r MEDIA_DOMAIN || return 1
   if [ "$ACCESS_CHOICE" = managed ]; then
     printf 'VPS 公网 IPv4 [%s]: ' "$PUBLIC_HOST"; read -r input_ip || return 1
     PUBLIC_HOST="${input_ip:-$PUBLIC_HOST}"
     [[ "$PUBLIC_HOST" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { say "请输入有效的 IPv4 地址"; return 1; }
-    say "请确认两个域名的 A 记录均指向 $PUBLIC_HOST，公网 TCP 80、443 可达。"
+    say "请确认面板域名的 A 记录指向 $PUBLIC_HOST，公网 TCP 80、443 可达。"
     printf '允许缺少依赖时安装 Nginx 和 Certbot？[y/N] '; read -r ans || return 1
     case "$ans" in y|Y|yes) INSTALL_PACKAGES=yes ;; esac
     say "启用托管将启动 Nginx、创建独立站点，并在需要时申请及续期证书。"
     say "请阅读 Let's Encrypt 服务条款 https://letsencrypt.org/repository/"
-    printf '确认管理这两个域名并同意条款和上述操作？[y/N] '; read -r ans || return 1
+    printf '确认管理此面板域名并同意条款和上述操作？[y/N] '; read -r ans || return 1
     case "$ans" in y|Y|yes) ;; *) return 1 ;; esac
   else
-    say "请先将两个 HTTPS 域名反代到本机 HTTP 端口 $PANEL_PORT、$PROXY_PORT，并转发 Host、X-Forwarded-Proto 和 X-Real-IP。"
+    say "请先将面板域名通过 HTTPS 反代到本机 HTTP 端口 $PANEL_PORT，并转发 Host、X-Forwarded-Proto 和 X-Real-IP。"
     printf '已完成反代配置？[y/N] '; read -r ans || return 1
     case "$ans" in y|Y|yes) ;; *) return 1 ;; esac
   fi
@@ -209,7 +208,7 @@ choose_install_access() {
 
 prepare_access() {
   [ "$ACCESS_CHOICE" != keep ] || return 0
-  DATA_DIR="$DATA_DIR" PUBLIC_HOST="$PUBLIC_HOST" "$BINARY" --init-domain "$ACCESS_CHOICE" "$PANEL_DOMAIN" "$MEDIA_DOMAIN" "$PUBLIC_HOST" "$INSTALL_PACKAGES"
+  DATA_DIR="$DATA_DIR" PUBLIC_HOST="$PUBLIC_HOST" "$BINARY" --init-domain "$ACCESS_CHOICE" "$PANEL_DOMAIN" "$PUBLIC_HOST" "$INSTALL_PACKAGES"
 }
 
 wait_access() {
@@ -416,7 +415,7 @@ snapshot_supported() {
 archive_snapshot() {
   local dir=$1 out
   mkdir -p "$INSTALL_DIR/backups" || return 1
-  out=$(mktemp "$INSTALL_DIR/backups/relay-desk-$(date +%Y%m%d-%H%M%S)-XXXXXX.tar.gz") || return 1
+  out=$(mktemp "$INSTALL_DIR/backups/emby-panel-lite-$(date +%Y%m%d-%H%M%S)-XXXXXX.tar.gz") || return 1
   if ! tar -czf "$out" -C "$dir" data/emby-panel.db; then
     unlink "$out"
     return 1

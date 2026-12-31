@@ -1,3 +1,3 @@
 #!/usr/bin/env bash
 set -eu
-exec bash "$(dirname "$0")/relay-desk.sh" install "$@"
+exec bash "$(dirname "$0")/emby-panel-lite.sh" install "$@"

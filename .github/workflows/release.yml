@@ -20,19 +20,25 @@ jobs:
           cache-dependency-path: backend/go.sum
       - name: Build Linux binary
         working-directory: backend
-        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=${GITHUB_REF_NAME}" -o ../relay-desk-linux-amd64 .
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=${GITHUB_REF_NAME}" -o ../emby-panel-lite-linux-amd64 .
       - name: Build ARM64 binary
         working-directory: backend
-        run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.version=${GITHUB_REF_NAME}" -o ../relay-desk-linux-arm64 .
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.version=${GITHUB_REF_NAME}" -o ../emby-panel-lite-linux-arm64 .
       - name: Generate checksums
-        run: sha256sum relay-desk-linux-amd64 | sed 's#  relay-desk-linux-amd64##' > relay-desk-linux-amd64.sha256 && sha256sum relay-desk-linux-arm64 | sed 's#  relay-desk-linux-arm64##' > relay-desk-linux-arm64.sha256
+        run: sha256sum emby-panel-lite-linux-amd64 | sed 's#  emby-panel-lite-linux-amd64##' > emby-panel-lite-linux-amd64.sha256 && sha256sum emby-panel-lite-linux-arm64 | sed 's#  emby-panel-lite-linux-arm64##' > emby-panel-lite-linux-arm64.sha256
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
+          name: Emby Panel Lite ${{ github.ref_name }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
+          body: |
+            安装脚本为 `emby-panel-lite.sh`，服务名为 `emby-panel-lite.service`。v0.14.0 起不提供旧版就地迁移。旧版用户请先备份数据和配置，用原版本脚本移除旧服务和托管站点，避免端口冲突。
+
+            域名托管只需填写管理面板域名和 VPS 公网 IPv4。添加节点时填写完整域名，支持多级子域名和不同主域名。
           files: |
-            relay-desk-linux-amd64
-            relay-desk-linux-arm64
-            relay-desk-linux-amd64.sha256
-            relay-desk-linux-arm64.sha256
-            deploy/relay-desk.sh
+            emby-panel-lite-linux-amd64
+            emby-panel-lite-linux-arm64
+            emby-panel-lite-linux-amd64.sha256
+            emby-panel-lite-linux-arm64.sha256
+            deploy/emby-panel-lite.sh

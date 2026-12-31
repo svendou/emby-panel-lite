@@ -42,12 +42,12 @@ func TestNodeProgress(t *testing.T) {
 		return "", nil
 	}
 	s.access.probe = func(tr *trial) (time.Time, error) {
-		if tr.Panel != "" || tr.Media != "new.example.test" || !strings.Contains(read("a"), "HTTPS") {
+		if tr.Panel != "" || tr.NodeHost != "new.example.test" || !strings.Contains(read("a"), "HTTPS") {
 			t.Fatal("wrong HTTPS check")
 		}
 		return time.Now(), nil
 	}
-	r := httptest.NewRequest("POST", "/api/nodes", strings.NewReader(`{"name":"test","targetUrl":"https://example.test","useNodeDomain":true,"domainLabel":"new"}`))
+	r := httptest.NewRequest("POST", "/api/nodes", strings.NewReader(`{"name":"test","targetUrl":"https://example.test","nodeDomain":"new.example.test"}`))
 	r.Header.Set("X-Node-Task", "a")
 	w := httptest.NewRecorder()
 	s.nodes(w, r)

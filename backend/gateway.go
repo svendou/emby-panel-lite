@@ -254,24 +254,20 @@ func (g *gateway) certificate(dir, host string) bool {
 
 var safeLineage = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
-func (g *gateway) findPair(c routeConfig) ([2]string, bool) {
-	var dirs [2]string
+func (g *gateway) panelCertificate(host string) (string, bool) {
 	entries, _ := os.ReadDir(g.live)
-	for i, host := range []string{c.Panel, c.Media} {
-		for _, e := range entries {
-			if !e.IsDir() || !safeLineage.MatchString(e.Name()) {
-				continue
-			}
-			dir := filepath.Join(g.live, e.Name())
-			if g.certificate(dir, host) {
-				dirs[i] = dir
-				break
-			}
+	for _, e := range entries {
+		if !e.IsDir() || !safeLineage.MatchString(e.Name()) {
+			continue
+		}
+		dir := filepath.Join(g.live, e.Name())
+		if g.certificate(dir, host) {
+			return dir, true
 		}
 	}
-	return dirs, dirs[0] != "" && dirs[1] != ""
+	return "", false
 }
-func nginxConfig(c routeConfig, panelPort, mediaPort string, dirs [2]string, local bool) (string, error) {
+func nginxConfig(c routeConfig, panelPort, mediaPort, dir string, local bool) (string, error) {
 	if c.validate() != nil || c.Mode != "managed" || !validPort(panelPort) || !validPort(mediaPort) || panelPort == mediaPort {
 		return "", errors.New("托管域名或后端端口无效")
 	}
@@ -280,18 +276,14 @@ func nginxConfig(c routeConfig, panelPort, mediaPort string, dirs [2]string, loc
 	if local {
 		fmt.Fprintf(&b, `server {
     listen 80;
-    server_name %s %s;
+    server_name %s;
     location ^~ /.well-known/acme-challenge/ { root %s; }
     location / { return 404; }
 }
-`, c.Panel, c.Media, webroot)
+`, c.Panel, webroot)
 	}
-	for i, host := range []string{c.Panel, c.Media} {
-		if dirs[i] == "" {
-			continue
-		}
-		port := []string{panelPort, mediaPort}[i]
-		writeTLSHost(&b, host, dirs[i], port)
+	if dir != "" {
+		writeTLSHost(&b, c.Panel, dir, panelPort)
 	}
 	return b.String(), nil
 }
@@ -329,7 +321,7 @@ func conflict(text string, c routeConfig) bool {
 	for _, line := range namesDirective.FindAllStringSubmatch(text, -1) {
 		for _, name := range strings.Fields(line[1]) {
 			name = strings.ToLower(strings.Trim(name, "'\""))
-			if name == c.Panel || name == c.Media {
+			if name == c.Panel {
 				return true
 			}
 		}
@@ -394,7 +386,7 @@ func (g *gateway) handle(req gatewayRequest) (msg string, err error) {
 				req.progress("正在检查 DNS 解析")
 			}
 			check := c
-			check.Media = req.NodeHost
+			check.Panel = req.NodeHost
 			if err := checkDNS(check, req.IP); err != nil {
 				return "", err
 			}
@@ -414,7 +406,7 @@ func (g *gateway) handle(req gatewayRequest) (msg string, err error) {
 }
 func (g *gateway) configure(c routeConfig, apply, install bool) (msg string, err error) {
 	panel, media := os.Getenv("PANEL_PORT"), os.Getenv("PROXY_PORT")
-	challenge, err := nginxConfig(c, panel, media, [2]string{}, true)
+	challenge, err := nginxConfig(c, panel, media, "", true)
 	if err != nil {
 		return "", err
 	}
@@ -426,9 +418,9 @@ func (g *gateway) configure(c routeConfig, apply, install bool) (msg string, err
 		return "", errors.New("存在其他托管配置，请先用脚本检查并清理本项目的旧入口")
 	}
 	if owner != nil && len(owner.Nodes) > 0 {
-		return "", errors.New("当前托管入口已有独立子域名，请从节点管理中修改")
+		return "", errors.New("当前托管入口已有节点域名，请从节点管理中修改")
 	}
-	dirs, reuse := g.findPair(c)
+	dir, reuse := g.panelCertificate(c.Panel)
 	if err = g.dependencies(apply && install, !reuse); err != nil {
 		return "", err
 	}
@@ -487,24 +479,24 @@ func (g *gateway) configure(c routeConfig, apply, install bool) (msg string, err
 		if err = os.MkdirAll(webroot, 0755); err != nil {
 			return "", err
 		}
-		if !g.certificate(lineage, c.Panel) || !g.certificate(lineage, c.Media) {
+		if !g.certificate(lineage, c.Panel) {
 			if err = g.write(c, challenge, true); err != nil {
 				return "", err
 			}
 			if err = g.reload(true); err != nil {
 				return "", err
 			}
-			args := certbotArgs("certonly", "--webroot", "-w", webroot, "--cert-name", "emby-panel-lite", "--agree-tos", "--register-unsafely-without-email", "--renew-with-new-domains", "-d", c.Panel, "-d", c.Media)
+			args := certbotArgs("certonly", "--webroot", "-w", webroot, "--cert-name", "emby-panel-lite", "--agree-tos", "--register-unsafely-without-email", "--renew-with-new-domains", "-d", c.Panel)
 			if _, err = g.run("certbot", args...); err != nil {
 				return "", errors.New("证书签发失败，请检查 TCP 80、DNS、CAA 与 Certbot 日志")
 			}
-			if !g.certificate(lineage, c.Panel) || !g.certificate(lineage, c.Media) {
-				return "", errors.New("新证书未通过两个域名的信任校验")
+			if !g.certificate(lineage, c.Panel) {
+				return "", errors.New("新证书未通过面板域名的信任校验")
 			}
 		}
-		dirs = [2]string{lineage, lineage}
+		dir = lineage
 	}
-	conf, err := nginxConfig(c, panel, media, dirs, !reuse)
+	conf, err := nginxConfig(c, panel, media, dir, !reuse)
 	if err != nil {
 		return "", err
 	}
@@ -545,7 +537,7 @@ func (g *gateway) renew() error {
 		return renewErr
 	}
 	files := certFiles.FindAllSubmatch(body, -1)
-	hosts := append([]string{owner.Config.Panel, owner.Config.Media}, owner.Nodes...)
+	hosts := append([]string{owner.Config.Panel}, owner.Nodes...)
 	if len(files) != len(hosts) {
 		return errors.New("托管站点证书配置异常")
 	}

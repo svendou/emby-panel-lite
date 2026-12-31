@@ -37,7 +37,7 @@ func (g *gateway) nodeSite(req gatewayRequest) (err error) {
 		return errors.New("托管影视端口无效")
 	}
 	base, _, _ := strings.Cut(string(body), nodeMarker)
-	if len(certFiles.FindAllString(base, -1)) != 2 {
+	if len(certFiles.FindAllString(base, -1)) != 1 {
 		return errors.New("原托管站点未就绪")
 	}
 	hosts := slices.Clone(owner.Nodes)
@@ -58,7 +58,7 @@ func (g *gateway) nodeSite(req gatewayRequest) (err error) {
 		if e != nil {
 			return e
 		}
-		if conflict(dump, routeConfig{Panel: host, Media: host}) {
+		if conflict(dump, routeConfig{Panel: host}) {
 			return fmt.Errorf("Nginx 已有同名站点 %s", host)
 		}
 		hosts = append(hosts, host)

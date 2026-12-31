@@ -26,9 +26,9 @@ import (
 type routeConfig struct {
 	Mode  string `json:"mode"`
 	Panel string `json:"panel"`
-	Media string `json:"media"`
 }
 type trial struct {
+	NodeHost string
 	routeConfig
 	Token    string
 	Deadline time.Time
@@ -126,28 +126,28 @@ func (c *routeConfig) validate() error {
 	if c.Panel, err = authority(c.Panel, custom); err != nil {
 		return err
 	}
-	if c.Media, err = authority(c.Media, custom); err != nil {
-		return err
-	}
-	if hostname(c.Panel) == hostname(c.Media) {
-		return errors.New("面板和影视需要使用不同的主机名")
-	}
 	return nil
 }
 func hostname(h string) string { name, _, _ := strings.Cut(h, ":"); return name }
 
-func (c routeConfig) host(panel bool) string {
+func (t *trial) host(panel bool) string {
 	if panel {
-		return c.Panel
+		return t.Panel
 	}
-	return c.Media
+	return t.NodeHost
+}
+func (t *trial) forwarded(r *http.Request, panel bool) bool {
+	return forwardedTo(r, t.host(panel))
 }
 func loopback(r *http.Request) bool {
 	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
 	return net.ParseIP(peer).IsLoopback()
 }
 func (c routeConfig) forwarded(r *http.Request, panel bool) bool {
-	return loopback(r) && strings.EqualFold(strings.TrimSuffix(r.Host, ":443"), c.host(panel)) && r.Header.Get("X-Forwarded-Proto") == "https"
+	return panel && forwardedTo(r, c.Panel)
+}
+func forwardedTo(r *http.Request, host string) bool {
+	return host != "" && loopback(r) && strings.EqualFold(strings.TrimSuffix(r.Host, ":443"), host) && r.Header.Get("X-Forwarded-Proto") == "https"
 }
 func (s *Server) viaHTTPS(r *http.Request, panel bool) bool {
 	if r.TLS != nil || (!panel && verifiedNodeHost(r) != "") {
@@ -187,7 +187,7 @@ func (s *Server) domainRequest(w http.ResponseWriter, r *http.Request, panel boo
 	if c == nil && !s.access.matchesTrial(r, panel) {
 		return false
 	}
-	if !panel && c != nil && !c.forwarded(r, false) && s.routeNodeHost(w, r, *c) {
+	if !panel && c != nil && s.routeNodeHost(w, r, *c) {
 		return true
 	}
 	if (panel && isTunnel(r)) || (c != nil && c.forwarded(r, panel)) || (panel && s.access.matchesTrial(r, panel)) {
@@ -206,8 +206,7 @@ func probeWithRoots(t *trial, roots *x509.CertPool) (time.Time, error) {
 	var earliest time.Time
 	for _, panel := range []bool{true, false} {
 		host := t.host(panel)
-		// A node change only adds a media host. The panel is already active.
-		if panel && host == "" {
+		if host == "" {
 			continue
 		}
 		// Pin connections to the local reverse proxy. Never let a submitted name select a remote target.
@@ -243,16 +242,15 @@ func checkDNS(c routeConfig, ip string) error {
 	if c.Mode == "managed" && !publicIPv4(ip) {
 		return errors.New("请先在直连设置保存本机公网 IPv4")
 	}
-	for _, name := range []string{c.Panel, c.Media} {
-		addrs, err := net.DefaultResolver.LookupHost(ctx, hostname(name)+".")
-		if err != nil || len(addrs) == 0 {
-			return fmt.Errorf("%s 未解析，请检查 DNS 和域名状态", name)
-		}
-		if c.Mode == "managed" {
-			for _, addr := range addrs {
-				if addr != ip {
-					return fmt.Errorf("%s 解析到 %s，请只保留指向 %s 的 A 记录，关闭代理并检查 AAAA 记录", name, addr, ip)
-				}
+	name := c.Panel
+	addrs, err := net.DefaultResolver.LookupHost(ctx, hostname(name)+".")
+	if err != nil || len(addrs) == 0 {
+		return fmt.Errorf("%s 未解析，请检查 DNS 和域名状态", name)
+	}
+	if c.Mode == "managed" {
+		for _, addr := range addrs {
+			if addr != ip {
+				return fmt.Errorf("%s 解析到 %s，请只保留指向 %s 的 A 记录，关闭代理并检查 AAAA 记录", name, addr, ip)
 			}
 		}
 	}
@@ -382,7 +380,7 @@ func (s *Server) prepareAccess(t *trial, action string, install bool, ip string)
 	var expires time.Time
 	if err == nil && action == "prepare" {
 		a.mu.Lock()
-		a.report = "正在验证两个 HTTPS 入口"
+		a.report = "正在验证面板 HTTPS 入口"
 		a.mu.Unlock()
 		for i := 0; i < 5; i++ {
 			expires, err = a.probe(t)
@@ -410,7 +408,7 @@ func (s *Server) prepareAccess(t *trial, action string, install bool, ip string)
 	if action == "prepare" {
 		a.ready = true
 		a.expires = expires
-		a.report = "两个 HTTPS 入口验证通过，请在新面板登录并确认切换"
+		a.report = "面板 HTTPS 入口验证通过，请在新面板登录并确认切换"
 		time.AfterFunc(time.Until(t.Deadline), func() {
 			a.mu.Lock()
 			defer a.mu.Unlock()

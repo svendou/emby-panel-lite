@@ -1,7 +1,7 @@
 services:
-  relay-desk:
+  emby-panel-lite:
     image: ghcr.io/svendou/emby-panel-lite:latest
-    container_name: relay-desk
+    container_name: emby-panel-lite
     restart: unless-stopped
     environment:
       DATA_DIR: /data

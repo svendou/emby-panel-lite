@@ -170,16 +170,15 @@ func (s *Server) showCredentials(w http.ResponseWriter, r *http.Request, id int6
 }
 
 type nodeInput struct {
-	Name          string
-	TargetURL     string
-	PublicPort    int
-	Ingress       string
-	Enabled       bool
-	Credentials   *credentials
-	Strategy      strategy
-	FullProxy     *bool
-	UseNodeDomain *bool
-	DomainLabel   string
+	Name        string
+	TargetURL   string
+	PublicPort  int
+	Ingress     string
+	Enabled     bool
+	Credentials *credentials
+	Strategy    strategy
+	FullProxy   *bool
+	NodeDomain  string
 }
 
 func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
@@ -226,12 +225,12 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		http.Error(w, "无效的分流配置", 400)
 		return
 	}
-	if in.Ingress == "root" && (in.UseNodeDomain == nil || !*in.UseNodeDomain || !s.domain()) {
-		http.Error(w, "请配置独立子域名或独立端口", 409)
+	if in.Ingress == "root" && (strings.TrimSpace(in.NodeDomain) == "" || !s.domain()) {
+		http.Error(w, "请配置完整节点域名或独立端口", 409)
 		return
 	}
-	if in.Ingress == "port" && (s.localOnly() || in.UseNodeDomain != nil && *in.UseNodeDomain) {
-		http.Error(w, "此模式需要独立子域名", 409)
+	if in.Ingress == "port" && (s.localOnly() || in.NodeDomain != "") {
+		http.Error(w, "此模式需要完整节点域名", 409)
 		return
 	}
 	listener, code, err := s.preparePort(&in, old)
@@ -248,7 +247,7 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 	if id == 0 {
 		slug = "n" + strings.ToLower(rand.Text()[:7])
 	}
-	host, err := s.chooseDomain(old, slug, in.UseNodeDomain, in.DomainLabel)
+	host, err := s.chooseDomain(old, in.NodeDomain)
 	if err != nil {
 		jsonErr(w, 409, err)
 		return

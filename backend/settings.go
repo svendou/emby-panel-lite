@@ -19,7 +19,7 @@ func (s *Server) setting(key, fallback string) string {
 
 func (s *Server) publicBase() string {
 	if c := s.access.active.Load(); c != nil {
-		return "https://" + c.Media
+		return "" // Managed and custom modes only advertise verified per-node hosts.
 	}
 	host := s.setting("publicHost", "")
 	if host == "" {
@@ -62,13 +62,11 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		out["publicBase"] = s.publicBase()
 		out["panelURL"] = s.displayPanel()
 		out["accessMode"] = "direct"
-		out["nodeSuffix"] = ""
 		if s.access.local.Load() {
 			out["localOnly"] = "true"
 		}
 		if c := s.access.active.Load(); c != nil {
 			out["accessMode"] = c.Mode
-			out["nodeSuffix"] = c.nodeSuffix()
 			out["certificateWarning"] = s.domainWarning()
 		} else {
 			out["certificateWarning"] = s.certs.warning()

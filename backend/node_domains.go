@@ -9,29 +9,10 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"golang.org/x/net/publicsuffix"
 )
 
-// Use a sibling of the media host, or a child when media is the registrable domain.
-func (c routeConfig) nodeSuffix() string {
-	if c.Mode != "managed" && c.Mode != "custom" {
-		return ""
-	}
-	media, _, _ := strings.Cut(c.Media, ":")
-	root, err := publicsuffix.EffectiveTLDPlusOne(media)
-	if err != nil {
-		return ""
-	}
-	if media == root {
-		return root
-	}
-	_, suffix, _ := strings.Cut(media, ".")
-	return suffix
-}
 func (c routeConfig) allowsNode(host string) bool {
-	_, suffix, _ := strings.Cut(host, ".")
-	return validDomain(host) && suffix == c.nodeSuffix() && host != strings.Split(c.Panel, ":")[0] && host != strings.Split(c.Media, ":")[0]
+	return (c.Mode == "managed" || c.Mode == "custom") && validDomain(host) && host != hostname(c.Panel)
 }
 
 type verifiedHostKey struct{}
@@ -56,24 +37,14 @@ func (s *Server) routeNodeHost(w http.ResponseWriter, r *http.Request, c routeCo
 	return true
 }
 
-func (s *Server) chooseDomain(old Node, slug string, use *bool, label string) (string, error) {
-	if use == nil {
-		return old.NodeDomain, nil
-	}
-	if !*use {
+func (s *Server) chooseDomain(old Node, input string) (string, error) {
+	host := strings.ToLower(strings.TrimSpace(input))
+	if host == "" {
 		return "", nil
 	}
 	c := s.access.active.Load()
-	if c == nil || c.nodeSuffix() == "" {
-		return "", errors.New("独立子域名需要启用域名托管")
-	}
-	label = strings.ToLower(strings.TrimSpace(label))
-	if label == "" {
-		label = slug
-	}
-	host := label + "." + c.nodeSuffix()
-	if !domainLabel.MatchString(label) || !c.allowsNode(host) {
-		return "", errors.New("子域名只能使用英文字母、数字和中间的连字符，不能与面板或影视域名相同")
+	if c == nil || !c.allowsNode(host) {
+		return "", errors.New("请输入完整节点域名，不含协议、端口或路径，且不能与面板域名相同")
 	}
 	var taken bool
 	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM node_entries WHERE node_domain=? AND node_id<>?)", host, old.ID).Scan(&taken); err != nil {
@@ -107,15 +78,12 @@ func (s *Server) changeDomain(from, to string, report func(string)) (func(), err
 	}
 	a := &s.access
 	c := a.active.Load()
-	if c != nil && c.Mode == "custom" {
-		return func() {}, nil
-	}
-	if c == nil || c.Mode != "managed" {
+	if c == nil || (c.Mode != "managed" && c.Mode != "custom") {
 		return nil, errors.New("当前未启用域名托管，请刷新")
 	}
 	ip := s.setting("publicHost", "")
 	apply := func(action, host string) error {
-		if host == "" {
+		if host == "" || c.Mode == "custom" {
 			return nil
 		}
 		_, err := a.helper(gatewayRequest{Action: action, Config: *c, IP: ip, NodeHost: host, progress: report})
@@ -125,13 +93,12 @@ func (s *Server) changeDomain(from, to string, report func(string)) (func(), err
 		if err := apply("add-node", to); err != nil {
 			return nil, err
 		}
-		trialConfig := *c
-		trialConfig.Panel = ""
-		trialConfig.Media = to
+		trialConfig := routeConfig{Mode: c.Mode}
+
 		if report != nil {
 			report("正在验证新入口的 HTTPS 证书和转发")
 		}
-		t := &trial{routeConfig: trialConfig, Token: rand.Text()}
+		t := &trial{routeConfig: trialConfig, NodeHost: to, Token: rand.Text()}
 		a.nodeTrial.Store(t)
 		var err error
 		for i := 0; i < 5; i++ {

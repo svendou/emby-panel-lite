@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
@@ -28,7 +29,7 @@ func mustOK(t *testing.T, err error) {
 	}
 }
 func exampleRoutes() routeConfig {
-	return routeConfig{"managed", "panel.example.test", "media.example.test"}
+	return routeConfig{"managed", "panel.example.test"}
 }
 
 func TestAccess(t *testing.T) {
@@ -42,13 +43,12 @@ func TestAccess(t *testing.T) {
 	c := exampleRoutes()
 	c.Mode = "custom"
 	c.Panel = "HTTPS://PANEL.example.test:443/"
-	c.Media += ":8443"
 	mustOK(t, c.validate())
 	if c.Panel != "panel.example.test" {
 		t.Fatal(c)
 	}
 	a := &s.access
-	a.pending.Store(&trial{c, "token", time.Now().Add(time.Minute)})
+	a.pending.Store(&trial{routeConfig: c, Token: "token", Deadline: time.Now().Add(time.Minute)})
 	a.ready = true
 	a.probe = func(*trial) (time.Time, error) { return time.Time{}, errors.New("failed test handshake") }
 	req := httptest.NewRequest("POST", "http://"+c.Panel+"/api/access", nil)
@@ -110,9 +110,9 @@ func TestDiscovery(t *testing.T) {
 		req.Header.Set("Origin", "https://panel.example.test")
 		req.Header.Set("If-None-Match", "stale")
 		w := httptest.NewRecorder()
-		s.proxyForNode(w, req, 1, p)
+		s.proxyForNode(w, req.WithContext(context.WithValue(req.Context(), verifiedHostKey{}, "de.moyun.example.test")), 1, p)
 		body := w.Body.String()
-		if w.Code != 200 || strings.Count(body, "https://media.example.test") != 4 || !strings.Contains(body, "9999999999999999999") || w.Header().Get("ETag") != "" {
+		if w.Code != 200 || strings.Count(body, "https://de.moyun.example.test") != 4 || !strings.Contains(body, "9999999999999999999") || w.Header().Get("ETag") != "" {
 			t.Fatal(body)
 		}
 		if strings.Contains(strings.ToLower(p), "public") && w.Header().Get("Access-Control-Allow-Origin") != "https://panel.example.test" {
@@ -179,7 +179,7 @@ func testChainWithAuthority(t *testing.T, dir string, c routeConfig, ca *testAut
 	mustOK(t, os.MkdirAll(dir, 0700))
 	key, k, err := generateKey()
 	mustOK(t, err)
-	leaf := &x509.Certificate{SerialNumber: big.NewInt(11), DNSNames: []string{hostname(c.Panel), hostname(c.Media)}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(30 * 24 * time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(11), DNSNames: []string{hostname(c.Panel)}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(30 * 24 * time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, leaf, ca.root, key.Public(), ca.key)
 	mustOK(t, err)
 	mustOK(t, os.WriteFile(filepath.Join(dir, "privkey.pem"), k, 0600))
@@ -256,7 +256,11 @@ func TestLocalNginx(t *testing.T) {
 	}
 	dir := t.TempDir()
 	c := exampleRoutes()
-	ca := testChain(t, dir, c)
+	authorityCA := newTestAuthority(t)
+	ca := testChainWithAuthority(t, dir, c, authorityCA)
+	const nodeHost = "de.moyun.aerivo.top"
+	nodeDir := filepath.Join(dir, "node")
+	testChainWithAuthority(t, nodeDir, routeConfig{Panel: nodeHost}, authorityCA)
 	s := testPanel(t)
 	mustOK(t, s.loadAccess())
 	a := &s.access
@@ -265,8 +269,14 @@ func TestLocalNginx(t *testing.T) {
 	a.media = &endpoint{addr: "0.0.0.0:" + media, handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "media") })}
 	mustOK(t, s.bindPair(false))
 	defer func() { a.panel.ln.Close(); a.media.ln.Close() }()
-	cfg, err := nginxConfig(c, panel, media, [2]string{dir, dir}, false)
+	cfg, err := nginxConfig(c, panel, media, dir, false)
 	mustOK(t, err)
+	if strings.Contains(cfg, ":"+media+";") || strings.Count(cfg, "server_name ") != 1 {
+		t.Fatal("panel setup registered a media host")
+	}
+	var nodeSite strings.Builder
+	writeTLSHost(&nodeSite, nodeHost, nodeDir, media)
+	cfg += nodeSite.String()
 	cfg = strings.ReplaceAll(cfg, "listen 443 ssl;", "listen 127.0.0.1:"+front+" ssl;")
 	cfg = strings.ReplaceAll(cfg, "Host $host;", "Host $http_host;")
 	cfg = "pid " + dir + "/pid; error_log stderr; events {} http { access_log off; client_body_temp_path client; proxy_temp_path proxy; fastcgi_temp_path fastcgi; scgi_temp_path scgi; uwsgi_temp_path uwsgi;\n" + cfg + "\n}"
@@ -278,8 +288,7 @@ func TestLocalNginx(t *testing.T) {
 	defer func() { _ = cmd.Process.Signal(os.Interrupt); _ = cmd.Wait() }()
 	c.Mode = "custom"
 	c.Panel += ":" + front
-	c.Media += ":" + front
-	pending := &trial{c, "private", time.Now().Add(time.Minute)}
+	pending := &trial{routeConfig: c, Token: "private", Deadline: time.Now().Add(time.Minute)}
 	a.pending.Store(pending)
 	a.ready = true
 	a.probe = func(tr *trial) (time.Time, error) { return probeWithRoots(tr, ca) }
@@ -298,6 +307,11 @@ func TestLocalNginx(t *testing.T) {
 	if !strings.HasPrefix(a.panel.ln.Addr().String(), "127.0.0.1:") || !strings.HasPrefix(a.media.ln.Addr().String(), "127.0.0.1:") {
 		t.Fatal("nonlocal listener left active")
 	}
+	nodeCheck := &trial{NodeHost: nodeHost + ":" + front, Token: "node-check"}
+	a.nodeTrial.Store(nodeCheck)
+	_, err = a.probe(nodeCheck)
+	a.nodeTrial.Store(nil)
+	mustOK(t, err)
 	s.checkDomainHealth()
 	if a.failure != "" {
 		t.Fatal(a.failure)
