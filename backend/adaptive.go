@@ -49,7 +49,11 @@ func (rt *router) progress(a *attempt, e observation, t time.Time) {
 	q := &a.q
 	dt := t.Sub(q.base)
 	before := q.samples
+	wasPaused := q.paused
 	q.update(e, t)
+	if a.Route == "vps" && (wasPaused || e.paused || e.seek || !q.seekAt.IsZero()) {
+		a.meter.interrupt(t)
+	}
 	if q.samples > before && dt >= 3*time.Second && dt <= 60*time.Second && !e.skip && !e.seek && !q.stalled {
 		c.recent[c.n%len(c.recent)] = dt
 		c.n++
@@ -130,6 +134,7 @@ func (st *policyState) stats(route string, t time.Time) routeStats {
 
 // A rolling ten-second window counts only successful media body writes.
 type delivery struct {
+	tracker relayTracker
 	total   int64
 	mu      sync.Mutex
 	buckets [10]struct{ at, bytes int64 }

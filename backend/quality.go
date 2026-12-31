@@ -45,6 +45,8 @@ func (e observation) movement(now, base time.Time, position, rate float64) (elap
 
 type interval struct{ advance, expected float64 }
 type quality struct {
+	seeks                                                     [32]float64
+	seekCount                                                 int
 	paused                                                    bool
 	reported                                                  time.Time
 	grace                                                     time.Duration
@@ -119,7 +121,7 @@ func (q *quality) update(e observation, t time.Time) {
 	}
 	if !q.seekAt.IsZero() {
 		if delta > 0 {
-			q.seek = math.Max(q.seek, t.Sub(q.seekAt).Seconds())
+			q.recordSeek(t.Sub(q.seekAt).Seconds())
 			q.seekAt = time.Time{}
 		}
 		return

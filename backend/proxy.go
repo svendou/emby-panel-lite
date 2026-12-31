@@ -8,6 +8,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, rest string) {
@@ -143,6 +144,13 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 				s.smart.concurrent.Add(1)
 				if play.routing != nil {
 					counted.session = play.routing.chosen
+					if counted.session != nil {
+						header := ""
+						if resp.StatusCode == http.StatusPartialContent {
+							header = r.Header.Get("Range")
+						}
+						counted.session.meter.begin(time.Now(), header)
+					}
 				}
 			}
 			if play.success && play.recordStream != nil {
@@ -185,6 +193,9 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 
 	defer func() {
 		if counted.relay != nil {
+			if counted.session != nil {
+				counted.session.meter.end()
+			}
 			counted.relay.concurrent.Add(-1)
 		}
 		if counted.bytes > 0 {

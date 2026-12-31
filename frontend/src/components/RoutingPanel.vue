@@ -146,7 +146,7 @@ onUnmounted(()=>{
             <div v-if="r.Route||r.Samples" class="reading-grid">
               <span>首段推进<b>{{fmt(r.Startup)}}</b></span>
               <span>推进率<b>{{r.Samples?Math.round(r.Ratio*100)+'%':'—'}}</b></span>
-              <span>拖动恢复<b>{{fmt(r.Seek)}}</b></span>
+              <span>{{r.SeekSamples?'拖动恢复 P75':'拖动恢复'}}<b>{{fmt(r.Seek)}}</b></span>
               <span>卡顿次数<b>{{r.Stalls||0}} 次</b></span>
               <span>有效观看<b>{{r.Duration?Math.min(100,Math.round(100*r.Covered/r.Duration))+'%':'—'}}</b></span>
               <span>完播<b>{{r.Completed?'是':r.Duration?'否':'未知'}}</b></span>
@@ -165,6 +165,9 @@ onUnmounted(()=>{
                 <div v-if="r.Duration"><dt>播放进度</dt><dd>{{Math.min(100,Math.round(100*r.Position/r.Duration))}}%</dd></div>
                 <div v-if="r.TargetMbps"><dt>目标码率</dt><dd>{{r.TargetMbps.toFixed(1)}} Mbps</dd></div>
                 <div v-if="r.Route==='vps'"><dt>中转速率</dt><dd>{{(r.DeliveredMbps||0).toFixed(1)}} Mbps</dd></div>
+                <div v-if="r.RangeRestarts"><dt>异常 Range 重连</dt><dd>{{r.RangeRestarts}} 次</dd></div>
+                <div v-if="r.RelaySignal"><dt>中转卡顿依据</dt><dd>{{({slow:'持续低速',reconnect:'频繁重连',startup:'首包过慢'})[r.RelaySignal]}}且推进缓慢</dd></div>
+                <div v-else-if="r.SlowRelay"><dt>吞吐观察</dt><dd>低于目标码率一半</dd></div>
                 <div v-if="r.Upstream"><dt>上游响应</dt><dd>HTTP {{r.Upstream}} · {{r.FirstByteMS}} ms</dd></div>
                 <template v-if="r.Route && !r.LogOnly">
                   <div v-if="!r.Decision"><dt>选路达标线</dt><dd>{{r.Threshold}} 分</dd></div>

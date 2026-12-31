@@ -57,6 +57,10 @@ type mediaContext struct {
 	Band string
 }
 type summary struct {
+	RangeRestarts                                   int            `json:",omitempty"`
+	SlowRelay                                       bool           `json:",omitempty"`
+	RelaySignal                                     string         `json:",omitempty"`
+	SeekSamples                                     int            `json:",omitempty"`
 	Decision                                        *routeDecision `json:",omitempty"`
 	Effect                                          *switchResult  `json:",omitempty"`
 	Cold                                            *coldHint      `json:",omitempty"`
@@ -209,6 +213,8 @@ func (a *attempt) display(now time.Time, finished bool) summary {
 	}
 	v.DeliveredMbps = a.meter.mbps(now)
 	v.Completed = a.completed(v)
+	v.SeekSamples = min(a.q.seekCount, len(a.q.seeks))
+	a.relayEvidence(&v, now)
 	switch {
 	case a.q.failed:
 		v.Phase = "failed"
@@ -218,7 +224,7 @@ func (a *attempt) display(now time.Time, finished bool) summary {
 		v.Phase = "silent"
 	case a.q.paused:
 		v.Phase = "paused"
-	case v.Status == loadingStatus || a.q.stalled || a.q.earlyStall:
+	case v.RelaySignal != "" || v.Status == loadingStatus || a.q.stalled || a.q.earlyStall:
 		v.Phase = "stall"
 	case v.Silence > max(15, 2*v.ReportEvery+5):
 		v.Phase = "silent"
