@@ -146,19 +146,31 @@ func TestFeedbackBoundsAndExpiry(t *testing.T) {
 	}
 	a.Route = "vps"
 	a.Reason = "retry"
-	a.previous = retryEvidence{slot: 10, score: 77}
+	a.previous = retryEvidence{slot: 10, score: 77, paired: true}
+	a.stopped = true
+	a.PreviousScore = &a.previous.score
+	observe := func(id int64) {
+		v.Effect = a.evaluate(v)
+		st.rememberEffect(&a, v, id, now)
+	}
 	v.Status = "healthy"
 	v.Score = 92
 	v.Seconds = 179
-	st.learn(&a, v, now)
+	observe(1)
 	v.Seconds = 180
 	v.Score = 81
-	st.learn(&a, v, now)
+	observe(2)
+	st.confirmEffects(now.Add(61 * time.Second))
 	if len(st.Preferences[10]) != 0 {
 		t.Fatal("inconclusive fallback")
 	}
 	v.Score = 92
-	st.learn(&a, v, now)
+	observe(3)
+	st.confirmEffects(now.Add(60 * time.Second))
+	if len(st.Preferences[10]) != 0 {
+		t.Fatal("premature credit")
+	}
+	st.confirmEffects(now.Add(61 * time.Second))
 	if len(st.Preferences[10]) != 1 || len(st.Preferences[12]) != 0 {
 		t.Fatal("lost original slot")
 	}

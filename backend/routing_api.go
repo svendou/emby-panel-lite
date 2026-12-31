@@ -175,6 +175,9 @@ func (rt *router) api(w http.ResponseWriter, r *http.Request) {
 		var id, at int64
 		if rows.Scan(&last, &id, &at, &raw) == nil && selected[id] && json.Unmarshal([]byte(raw), &v) == nil && v.Node == id {
 			v.RecordedAt = at
+			if v.Effect != nil && v.Effect.Grade != "insufficient" && v.Effect.Grade != "reopened" && time.Now().Unix()-at <= 60 {
+				v.Effect.Grade = "pending"
+			}
 			v.restoreReference()
 			recent = append(recent, v)
 		}

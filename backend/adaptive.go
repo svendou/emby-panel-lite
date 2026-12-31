@@ -74,6 +74,9 @@ type watch struct {
 	At    time.Time
 }
 type routeSample struct {
+	ID    int64
+	Item  string
+	Good  bool
 	Route string
 	Score int
 	Bad   bool
@@ -91,12 +94,14 @@ func (a *attempt) completed(v summary) bool {
 		v.Covered >= .8*v.Duration && v.Confidence == "high" && !v.bad() && !v.Severe && !v.Provisional && !a.q.failed
 }
 func (st *policyState) revokeReplay(item string, t time.Time) bool {
-	before := len(st.Watches)
+	before := len(st.Watches) + len(st.Habits)
+	st.Habits = slices.DeleteFunc(st.Habits, func(h habit) bool { return h.Item == item && t.Sub(h.At) < retryWindow })
 	st.Watches = slices.DeleteFunc(st.Watches, func(w watch) bool { return w.Item == item && t.Sub(w.At) < retryWindow })
-	return before != len(st.Watches)
+	return before != len(st.Watches)+len(st.Habits)
 }
 func (st *policyState) recordQuality(a *attempt, v summary, t time.Time) {
 	if a.Route == "direct" {
+		st.observeHabit(a, v, t)
 		switch {
 		case v.bad() || v.Status == "suspected_stall" || v.Severe:
 			st.Watches = nil
@@ -111,7 +116,7 @@ func (st *policyState) recordQuality(a *attempt, v summary, t time.Time) {
 	if v.Provisional || v.Score < 0 || v.LogOnly {
 		return
 	}
-	st.Recent = append(st.Recent, routeSample{a.Route, v.Score, v.bad(), t.Unix()})
+	st.Recent = append(st.Recent, routeSample{ID: a.row, Item: a.id.Item, Good: v.Status == "healthy", Route: a.Route, Score: v.Score, Bad: v.bad(), At: t.Unix()})
 	if len(st.Recent) > 40 {
 		st.Recent = st.Recent[1:]
 	}

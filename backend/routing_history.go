@@ -115,8 +115,24 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil
 	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	a.row = id
+	st.confirmEffects(t)
+	v.Effect = a.evaluate(v)
+	if err = st.isolate(tx, a, &v, t); err != nil {
+		return err
+	}
+	if a.Route == "direct" && !v.Isolated {
+		st.LastDirect = id
+		if bad {
+			a.evidence.before = &beforeFailure{watches: st.Watches, habits: st.Habits, failures: st.Failures, backoff: st.Backoff, probe: st.ProbeAfter, lastBad: st.LastBad, recovered: st.Recovered[a.Slot/2]}
+		}
+	}
 	day := localDay(time.Unix(a.At, 0))
-	if a.Route == "direct" && (bad || v.Status == "healthy" || v.Status == "observe" || v.Status == loadingStatus) {
+	if !v.Isolated && a.Route == "direct" && (bad || v.Status == "healthy" || v.Status == "observe" || v.Status == loadingStatus) {
 		key := a.historyKey()
 		if v.Status == loadingStatus {
 			key += "/loading"
@@ -132,19 +148,23 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	if st.Recovered[a.Slot/2] && !(a.Route == "direct" && bad) {
 		st.Risk = false
 	}
-	st.update(a, v, bad, t)
-	st.learn(a, v, t)
+	if !v.Isolated {
+		st.update(a, v, bad, t)
+		st.learn(a, v, t)
+		st.rememberEffect(a, v, id, t)
+	}
 	if st.Risk && st.ProbeAfter == 0 {
 		st.ProbeAfter = t.Add(15 * time.Minute).Unix()
 	}
 	v.ProbeAfter, v.Total, v.Days, v.Risk = st.ProbeAfter, st.Total, st.Days, st.Risk
-	if st.BothUntil > t.Unix() {
+	if v.Isolated {
+		v.Recommendation = "source_issue"
+	} else if st.BothUntil > t.Unix() {
 		v.Recommendation = "both_failed"
 	} else if st.ProbeAfter > t.Unix() {
 		v.Recommendation = "vps"
 	}
-	data, _ = json.Marshal(v)
-	id, err := res.LastInsertId()
+	data, err = json.Marshal(storedPlay{summary: v, Title: a.id.Item})
 	if err != nil {
 		return err
 	}
@@ -164,5 +184,12 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if a.Route == "direct" && !v.Isolated {
+		a.evidence.row = id
+		a.evidence.paired = true
+	}
+	return nil
 }

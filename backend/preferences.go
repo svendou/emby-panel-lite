@@ -18,11 +18,14 @@ const (
 // The stop timestamp comes from an accepted playback report, never from
 // a Range request, pause, idle timeout or the start of a previous play.
 type lastStop struct {
-	at    time.Time
-	score int
+	row        int64
+	key, route string
+	evidence   retryEvidence
+	at         time.Time
+	score      int
 }
 
-func (rt *router) rememberStop(key replayKey, at time.Time, score int) {
+func (rt *router) rememberStop(key replayKey, stop lastStop) {
 	if _, exists := rt.replays[key]; !exists && len(rt.replays) >= 256 {
 		var oldest replayKey
 		var first time.Time
@@ -33,13 +36,17 @@ func (rt *router) rememberStop(key replayKey, at time.Time, score int) {
 		}
 		delete(rt.replays, oldest)
 	}
-	rt.replays[key] = lastStop{at, score}
+	rt.replays[key] = stop
 }
 
 type retryEvidence struct {
-	provisional bool
-	until       time.Time
-	slot, score int
+	paired, bad      bool
+	row, day         int64
+	variant, history string
+	before           *beforeFailure
+	provisional      bool
+	until            time.Time
+	slot, score      int
 }
 
 type viewFeedback struct {
@@ -56,7 +63,7 @@ type pendingWatch struct {
 }
 
 func (a *attempt) wantsRetry(v summary) bool {
-	if a.Route != "direct" || a.Reason == "both_failed" {
+	if a.Route != "direct" || a.Reason == "both_failed" || a.Isolated {
 		return false
 	}
 	if v.Status == "suspected_stall" {
@@ -82,9 +89,9 @@ func (a *attempt) acceptedWatch(v summary) bool {
 }
 
 func (a *attempt) improvedRetry(v summary) bool {
-	return a.Device != "" && a.Route == "vps" && a.Reason == "retry" &&
+	return a.Device != "" && a.Route == "vps" && a.previous.paired &&
 		!a.previous.provisional && a.previous.score >= 70 && a.previous.score < maxThreshold && v.Status == "healthy" &&
-		v.Seconds >= 180 && v.Score >= a.previous.score+5
+		v.Seconds >= 180 && v.Score >= a.previous.score+10
 }
 
 // A single anomalous request cannot set a preference. Decay toward the
@@ -115,15 +122,13 @@ func (st *policyState) threshold(slot int, now time.Time) (int, int) {
 func (st *policyState) learn(a *attempt, v summary, now time.Time) {
 	st.confirmWatches(now)
 	st.recordQuality(a, v, now)
-	switch {
-	case a.acceptedWatch(v):
+	if a.acceptedWatch(v) {
 		// Never evict confirmed observations while a quick retry is possible.
 		st.Pending = append(st.Pending, pendingWatch{viewFeedback{now.UTC(), v.Score - initialThreshold}, a.Slot, a.id.Item})
 		if len(st.Pending) > maxFeedback {
 			st.Pending = st.Pending[1:]
 		}
-	case a.improvedRetry(v):
-		st.addFeedback(a.previous.slot, viewFeedback{now.UTC(), min(maxThreshold-initialThreshold, v.Score-a.previous.score)})
+
 	}
 }
 

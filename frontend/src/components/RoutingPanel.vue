@@ -21,8 +21,11 @@ const dialog=ref(null),target=ref(null)
 const phase={loading:'加载中',playing:'播放中',paused:'已暂停',silent:'上报中断',stopped:'已停止',stall:'疑似卡顿',failed:'失败'}
 const band={ultra:'超高码率',unknown:'码率未知',low:'低码率',medium:'中码率',high:'高码率'}
 const status={loading_stall:'疑似加载卡顿',insufficient:'信息不足',unknown:'加载中',pending:'等待选路',unrouted:'线路未确认',suspected_stall:'疑似卡顿',observe:'观察中',healthy:'达标',degraded:'降级',failed:'请求失败',short_play_ignored:'历史短播'}
-const reason={busy:'VPS 上行接近容量，优先直连',better:'近期 VPS 均分明显更高',relay_poor:'近期 VPS 表现不佳，优先直连',completed:'多集直连完播，已达到学习门槛',replay:'一分钟内重播，按网络波动处理',both_failed:'双线路异常，暂缓切换',retry:'同集快速重试',blocked:'临时熔断',peak:'时段风险',probe:'恢复试播',default:'优先直连'}
+const grade={pending:'等待确认',insufficient:'证据不足',strong:'明显改善',effective:'有效改善',slight:'轻微改善',flat:'收益有限',worse:'评分下降',failed:'中转异常',reopened:'中转后再次重播',below_target:'改善后仍未达标'}
+const scope={device:'同设备同网络的其他码率',network:'同网络',slot:'同节点同时段',node:'同节点'}
+const reason={source_issue:'疑似片源异常，暂缓切换',no_gain:'近期切换未带来明显改善',cold:'参考相似播放记录，首次尝试中转',busy:'VPS 上行接近容量，优先直连',better:'近期 VPS 均分明显更高',relay_poor:'近期 VPS 表现不佳，优先直连',completed:'多集直连完播，已达到学习门槛',replay:'一分钟内重播，按网络波动处理',both_failed:'双线路异常，暂缓切换',retry:'同集快速重试',blocked:'临时熔断',peak:'时段风险',probe:'恢复试播',default:'优先直连'}
 function verdict(r,live){
+  if(r.Isolated)return '同一集直连和中转都出现异常，近期其他影片直连正常。已单独处理这集，暂不影响其他影片的学习。'
   if(r.Phase==='paused')return '暂停期间不评分，继续播放沿用原线路。'
   if(r.Phase==='silent' && live)return '客户端上报中断，暂时保留会话。'
   if(r.Status==='loading_stall'){
@@ -118,23 +121,30 @@ onUnmounted(()=>{
             <span>{{group.live?'每 5 秒刷新':'最近 24 小时'}}</span>
           </div>
           <p v-if="!group.rows.length" class="empty-group">{{group.live?'暂无播放会话。请通过智能节点打开视频。':pages.length>1?'本页记录已过期。':'暂无已结束的分流记录。'}}</p>
-          <div v-else class="route-line route-labels"><span v-for="label in ['节点 / 客户端','开始时间','码率','线路','推进率','评分与状态']" :key="label">{{label}}</span></div>
+          <div v-else class="route-line route-labels"><span v-for="label in ['节点','设备','状态','开始时间','码率','线路','推进率','评分']" :key="label">{{label}}</span></div>
           <details v-for="(r,i) in group.rows" :key="[r.Node,r.Device,r.At,r.Source,i].join('-')">
             <summary class="route-line">
-              <b class="route-name">{{names.get(r.Node)}}<small>{{r.Client||'客户端未知'}}{{r.Phase?' · '+phase[r.Phase]:''}}</small></b>
+              <b class="route-name" :title="names.get(r.Node)">{{names.get(r.Node)}}</b>
+              <span class="device">{{r.Client||'未知'}}</span>
+              <span class="phase" :class="r.Phase">{{phase[r.Phase]||status[r.Status]||'未知'}}</span>
               <span class="route-time">{{time(r.At)}}</span>
               <span class="rate">{{band[r.Band]||'码率未知'}}</span>
-              <span class="route-type" :class="mediaRoute(r.Route).tone">{{mediaRoute(r.Route).label}}<small v-if="r.QuickReplay">快速重播</small></span>
+              <span class="route-type" :class="mediaRoute(r.Route).tone">{{mediaRoute(r.Route).label}}</span>
               <span class="ratio">{{r.Samples?Math.round(r.Ratio*100)+'%':'—'}}</span>
               <span class="score" :class="{offline:['failed','degraded','suspected_stall','loading_stall'].includes(r.Status)}">
-                {{r.Score>=0?r.Score+' 分':status[r.Status]}}
-                <small v-if="r.Score>=0">{{r.Status==='loading_stall'?'疑似加载卡顿':r.Provisional?'参考分':status[r.Status]}}{{r.Status==='suspected_stall'?' · 疑似卡顿':''}}</small>
+                {{r.Score>=0?r.Score+' 分':'—'}}
               </span>
               <Icon name="down"/>
             </summary>
             <div class="expanded">
-            <p v-if="r.QuickReplay">退出 {{r.ReplaySeconds}} 秒后重播同一影片，按网络波动处理。</p>
-            <p v-if="r.PreviousScore!=null">上次评分 {{r.PreviousScore>=0?r.PreviousScore+' 分':'暂无'}}<template v-if="!r.QuickReplay"> · 距上次 {{r.ReplaySeconds}} 秒</template></p>
+            <p><template v-if="r.Isolated">疑似片源异常 · </template>{{status[r.Status]||'状态未知'}}<template v-if="r.Provisional && r.Status!=='loading_stall'"> · 参考分</template><template v-if="r.QuickReplay"> · 快速重播</template></p>
+            <p v-if="r.QuickReplay && !r.Isolated">退出 {{r.ReplaySeconds}} 秒后重播同一影片，按网络波动处理。</p>
+            <p v-if="r.Effect && !r.Isolated" class="outcome">
+              直连转 VPS · {{grade[r.Effect.Grade]}}
+              <template v-if="!['insufficient','pending'].includes(r.Effect.Grade)"> · {{r.PreviousScore}} → {{r.Score}} 分（{{r.Effect.Gain>0?'+':''}}{{r.Effect.Gain}}）</template>
+              <template v-if="r.Effect.Grade==='pending'"> · 停止 60 秒后确认</template>
+            </p>
+            <p v-if="r.PreviousScore!=null && (!r.Effect || ['insufficient','pending'].includes(r.Effect.Grade) || r.Isolated)">上次评分 {{r.PreviousScore>=0?r.PreviousScore+' 分':'暂无'}}<template v-if="!r.QuickReplay"> · 距上次 {{r.ReplaySeconds}} 秒</template></p>
             <p :class="{warning:r.Status==='suspected_stall'}">{{verdict(r,group.live)}}</p>
             <div v-if="r.Route||r.Samples" class="reading-grid">
           <span>首段推进<b>{{fmt(r.Startup)}}</b></span>
@@ -145,6 +155,10 @@ onUnmounted(()=>{
         <p v-if="r.Duration">进度 {{Math.min(100,Math.round(100*r.Position/r.Duration))}}% · 有效观看 {{Math.min(100,Math.round(100*r.Covered/r.Duration))}}%{{r.Completed?' · 已完播':''}}</p>
         <template v-if="r.Route && !r.LogOnly">
         <p v-if="r.TargetMbps || r.Route==='vps'">目标 {{r.TargetMbps?r.TargetMbps.toFixed(1)+' Mbps':'未知'}}<template v-if="r.Route==='vps'"> · 近 10 秒中转 {{(r.DeliveredMbps||0).toFixed(1)}} Mbps</template></p>
+        <p v-if="r.Cold">冷启动参考 · {{scope[r.Cold.Scope]}} · 直连 {{r.Cold.DirectMean}} 分（{{r.Cold.Direct}} 次） · VPS {{r.Cold.RelayMean}} 分（{{r.Cold.Relay}} 次）</p>
+        <p v-if="r.Verified">选路前 7 天内同组切换 · 最近 {{r.Verified}} 次中 {{r.Helped}} 次有效</p>
+        <p v-if="r.Tolerance?.Floor && r.Threshold===r.Tolerance.Floor">本次达标线采用长时间观看记录推算。</p>
+        <p v-if="r.Tolerance && (r.Tolerance.Long || r.Tolerance.Finished)">直连观看习惯 · 长播 {{r.Tolerance.Long}} 次 · 完播 {{r.Tolerance.Finished}} 次 · 首段推进中位数 {{fmt(r.Tolerance.Startup)}} · 每小时卡顿中位数 {{r.Tolerance.StallsPerHour}} 次</p>
         <p v-if="r.DirectStats">选路时近 24 小时均分 · 直连 {{r.DirectStats.Count?r.DirectStats.Average:'—'}}（{{r.DirectStats.Count}} 次） · VPS {{r.RelayStats.Count?r.RelayStats.Average:'—'}}（{{r.RelayStats.Count}} 次）</p>
         <p>{{reason[r.Reason]}} · 有效区间 {{r.Samples||0}} 次 · 置信度 {{({low:'低',medium:'中',high:'高'})[r.Confidence]}}</p>
         <p>{{r.AutomaticThreshold?'自动达标线':'历史达标线'}} {{r.Threshold}} 分<template v-if="r.AutomaticThreshold"> · 已确认 {{r.CompletedCount||0}} 集直连完播 · {{r.FeedbackCount}} 次时段反馈 · {{r.ThresholdAdjusted?'已调整':'初始值'}}</template></p>
@@ -187,41 +201,51 @@ details:last-of-type {border:0}
 .group-title h3 {color:var(--ink)}
 .live-count {padding:2px 9px;margin-left:8px;border-radius:9px;background:#7ddcbb12;color:var(--green);font-size:13px}
 .empty-group {padding:18px;background:var(--subtle);border-radius:12px;margin-bottom:14px;text-align:center}
-.route-line {display:grid;grid-template-columns:minmax(0,1.25fr) minmax(155px,1.35fr) .75fr .65fr .65fr minmax(135px,1fr) 18px;align-items:center;gap:12px;padding:15px 0}
+.route-line {display:grid;grid-template-columns:minmax(0,1.18fr) minmax(84px,1.08fr) minmax(62px,.9fr) minmax(153px,1.65fr) minmax(72px,.88fr) .68fr .68fr .67fr 18px;align-items:center;gap:12px;padding:15px 0}
 .route-labels {color:var(--muted);font-size:13px;background:var(--subtle);padding-block:10px}
 .route-labels span:last-child{text-align:right}
-.route-line>:first-child {padding-left:10px}
+@media(min-width:901px){.route-line>:first-child {padding-left:10px}}
 .route-time,.rate {color:var(--muted)}
+.outcome {color:var(--gold);font-weight:600}
 .expanded {padding:4px 12px 10px}
 .reading-grid {margin-top:12px}
-.score.offline small {color:inherit}
+.route-name,.device {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.phase.playing {color:var(--green)}
+.phase.paused,.phase.stall,.phase.silent {color:var(--gold)}
+.phase.failed {color:var(--red,#f39393)}
+.phase.stopped {color:var(--muted)}
 summary::-webkit-details-marker {display:none}
 summary:hover b {color:var(--gold)}
 summary b {font-size:16px}
-.route-name small {font-weight:400}
-summary small {display:block;color:var(--muted);font-size:13px;margin-top:3px}
 summary svg {color:var(--muted)}
 details[open] summary svg {transform:rotate(180deg)}
 .score {text-align:right}
 details p {margin-bottom:7px;line-height:1.7}
 .record-actions {display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 14px}
-@media(max-width:860px){
+@media(max-width:900px){
   .route-labels {display:none}
-  .route-line {grid-template-columns:minmax(0,1fr) auto auto 18px;gap:6px 12px}
-  .route-line>:first-child {padding:0}
-  .route-time {grid-column:1/3;grid-row:2;font-size:13px}
-  .rate {grid-column:2;grid-row:1;font-size:13px}
-  .route-type {grid-column:3;grid-row:1;text-align:right}
-  .score {grid-column:3;grid-row:2}
+  .route-line {grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto auto 18px;gap:10px 12px}
+  .route-name {grid-column:1;grid-row:1}
+  .device {grid-column:2;grid-row:1}
+  .phase {grid-column:3;grid-row:1}
+  .route-time {grid-column:1/3;grid-row:2}
+  .rate {grid-column:3;grid-row:2}
+  .route-type {grid-column:4;grid-row:1;text-align:right}
+  .score {grid-column:4;grid-row:2}
   .ratio {display:none}
-  .route-line svg {grid-column:4;grid-row:1/3}
+  .route-line svg {grid-column:5;grid-row:1/3}
   .expanded {padding-inline:0}
 }
-@media(max-width:500px){
+@media(max-width:540px){
   .slot {text-align:left}
   .routing .diag-toolbar {display:grid;grid-template-columns:minmax(0,1fr)}
-  .route-line {gap:6px}
-  .score {max-width:8em}
-  .score small {font-size:12px}
+  .route-line {grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto 18px;gap:9px 6px}
+  .phase {text-align:right}
+  .rate {grid-column:2;grid-row:2}
+  .route-time {grid-column:1/3;grid-row:3}
+  .route-type {grid-column:1;grid-row:2;text-align:left}
+  .score {grid-column:3;grid-row:2}
+  .ratio {display:block;grid-column:3;grid-row:3;text-align:right}
+  .route-line svg {grid-column:4;grid-row:1/4}
 }
 </style>

@@ -61,6 +61,11 @@ type mediaContext struct {
 	Band string
 }
 type summary struct {
+	Effect                                          *switchResult `json:",omitempty"`
+	Cold                                            *coldHint     `json:",omitempty"`
+	Isolated                                        bool          `json:",omitempty"`
+	Verified, Helped                                int
+	Tolerance                                       tolerance
 	Phase                                           string
 	ReportEvery, Silence, TargetMbps, DeliveredMbps float64
 	Completed                                       bool
@@ -94,6 +99,8 @@ type attempt struct {
 	last, locked               time.Time
 	probe, stopped, superseded bool
 	previous                   retryEvidence
+	evidence                   retryEvidence
+	row                        int64
 }
 
 // Reopening the same title is independent of the CDN and bitrate.
@@ -377,10 +384,10 @@ func (rt *router) report(id identity, e observation, t time.Time) {
 		if e.paused || e.seek {
 			a.q.interrupted = true
 		}
-		if a.Device != "" && a.id.Item != "" && (a.Route != "vps" || !a.q.failed && !a.q.started.IsZero()) {
-			rt.rememberStop(a.replayKey(), t, a.display(t, true).Score)
-		}
 		rt.finish(a, t)
+		if a.Device != "" && a.id.Item != "" && (a.Route != "vps" || !a.q.failed && !a.q.started.IsZero()) {
+			rt.rememberStop(a.replayKey(), lastStop{at: t, score: a.display(t, true).Score, route: a.Route, key: a.key, row: a.row, evidence: a.evidence})
+		}
 		return
 	}
 	if e.kind == "start" && a.q.started.IsZero() && t.Sub(a.q.first) > 30*time.Second {
@@ -393,6 +400,10 @@ func (rt *router) report(id identity, e observation, t time.Time) {
 }
 
 type policyState struct {
+	Effects                                  []verifiedSwitch
+	Flags                                    []flaggedTitle
+	LastDirect                               int64
+	Habits                                   []habit
 	Watches                                  []watch
 	Recent                                   []routeSample
 	Pending                                  []pendingWatch         `json:",omitempty"`
@@ -490,8 +501,18 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 		st.ProbeAfter = 0
 	}
 	st.confirmWatches(t)
+	stopped, ok := rt.replays[a.replayKey()]
+	a.QuickReplay = a.Device != "" && ok && !t.Before(stopped.at) && t.Sub(stopped.at) <= replayWindow
+	if a.QuickReplay && rt.reopenRelay(stopped, &st, a.key) != nil {
+		rt.writeError.Store(true)
+	}
+	st.confirmEffects(t)
+	a.Verified, a.Helped = st.switchHistory(t)
+	a.Isolated = st.flagged(a.id.Item, a.id.Variant, t)
 	a.Threshold, a.FeedbackCount = st.threshold(a.Slot, t)
 	a.Threshold, a.CompletedCount = st.watchThreshold(a.Threshold, t)
+	a.Tolerance = st.tolerance(t)
+	a.Threshold = a.Tolerance.adjust(a.Threshold)
 	a.DirectStats = st.stats("direct", t)
 	a.RelayStats = st.stats("vps", t)
 	a.ThresholdAdjusted = a.Threshold != initialThreshold
@@ -501,25 +522,30 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 	if a.Device != "" {
 		key := a.override()
 		replay := a.replayKey()
-		stopped, ok := rt.replays[replay]
-		a.QuickReplay = ok && !t.Before(stopped.at) && t.Sub(stopped.at) <= replayWindow
 		if a.QuickReplay {
+			if stopped.route == "direct" && stopped.key == a.key {
+				a.previous = stopped.evidence
+			}
 			a.PreviousScore = &stopped.score
 			a.ReplaySeconds = int(t.Sub(stopped.at).Seconds())
 		}
 		delete(rt.replays, replay)
 		switch {
+		case a.Isolated:
+			a.Reason = "source_issue"
+			delete(rt.retry, key)
 		case st.BothUntil > t.Unix():
 			a.Reason = "both_failed"
 			a.Recommendation = "direct"
 			delete(rt.retry, key)
-		case t.Before(rt.retry[key].until):
+		case t.Before(rt.retry[key].until) && (!a.QuickReplay || stopped.route == "direct" && stopped.key == a.key && rt.retry[key].row == stopped.row):
 			a.Recommendation, a.Reason = "vps", "retry"
 			a.previous = rt.retry[key]
 			a.PreviousScore = &a.previous.score
 			a.ReplaySeconds = int(t.Sub(a.previous.until.Add(-retryWindow)).Seconds())
 			delete(rt.retry, key)
 		case a.QuickReplay:
+			delete(rt.retry, key)
 			a.Recommendation, a.Reason = "vps", "replay"
 		case st.ProbeAfter > 0 && t.Unix() >= st.ProbeAfter && t.Unix()-st.LastGood > 120 && !rt.probing(a.key):
 			a.probe = true
@@ -536,6 +562,19 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 		case a.DirectStats.Count >= 3 && a.RelayStats.Count >= 3 && a.DirectStats.Average < float64(a.Threshold) && a.RelayStats.Average >= a.DirectStats.Average+10 && a.RelayStats.Average >= float64(a.Threshold):
 			a.Recommendation, a.Reason = "vps", "better"
 		}
+		if a.previous.variant != a.id.Variant {
+			a.previous.paired = false
+		}
+		if a.Reason == "default" && st.LastDirect == 0 && a.Verified == 0 {
+			var useRelay bool
+			a.Cold, useRelay = rt.coldStart(a, t)
+			if useRelay {
+				a.Recommendation, a.Reason = "vps", "cold"
+			}
+		}
+		if a.Verified >= 3 && a.Helped == 0 && (a.Reason == "better" || a.Reason == "cold") {
+			a.Recommendation, a.Reason = "direct", "no_gain"
+		}
 		if a.Recommendation == "vps" && !a.QuickReplay && a.Reason != "retry" && rt.busy(a.TargetMbps, t) {
 			a.Recommendation, a.Reason = "direct", "busy"
 		}
@@ -546,6 +585,9 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 		if err := rt.updateRouteState(a.key, st); err != nil {
 			rt.writeError.Store(true)
 		}
+	}
+	if a.Isolated {
+		a.Recommendation = "source_issue"
 	}
 	if a.Reason == "both_failed" {
 		a.Recommendation = "both_failed"
@@ -592,13 +634,17 @@ func (rt *router) finish(a *attempt, t time.Time) {
 	if !canRetry {
 		v.Recommendation = a.Route
 	}
-	if canRetry && (a.wantsRetry(v) || a.superseded && a.Route == "direct" && v.Status == loadingStatus) && a.id.Item != "" {
+	if a.Route == "direct" {
+		a.evidence = retryEvidence{until: t.Add(retryWindow), slot: a.Slot, score: v.Score, provisional: v.Provisional || v.Confidence != "high" && !bad, variant: a.id.Variant, bad: bad, history: a.historyKey(), day: localDay(time.Unix(a.At, 0))}
+	}
+	err := rt.save(a, v, t, bad)
+	rt.writeError.Store(err != nil)
+	if canRetry && !v.Isolated && (a.wantsRetry(v) || a.superseded && a.Route == "direct" && v.Status == loadingStatus) && a.id.Item != "" {
 		k := a.override()
 		if _, exists := rt.retry[k]; exists || len(rt.retry) < 256 {
-			rt.retry[k] = retryEvidence{until: t.Add(retryWindow), slot: a.Slot, score: v.Score, provisional: v.Provisional}
+			rt.retry[k] = a.evidence
 		}
 	}
-	rt.writeError.Store(rt.save(a, v, t, bad) != nil)
 }
 func (rt *router) expire(t time.Time) {
 	rt.mu.Lock()
