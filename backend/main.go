@@ -216,7 +216,9 @@ func main() {
 	if !s.life.drain(6*time.Second, 5*time.Second) {
 		log.Print("service drain timed out; saving available routing state")
 	}
-	if err := s.smart.checkpoint(time.Now()); err != nil {
+	saveCtx, cancelSave := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelSave()
+	if err := s.smart.checkpoint(saveCtx, time.Now()); err != nil {
 		log.Printf("short-term routing checkpoint failed: %T", err)
 	}
 }

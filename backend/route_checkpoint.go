@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"sync"
 	"time"
 )
 
@@ -53,14 +55,37 @@ func (e savedEvidence) thaw(t time.Time) retryEvidence {
 	}
 	return retryEvidence{until: e.Until, slot: e.Slot, score: e.Score, row: e.Row, day: e.Day, history: e.History, variant: e.Variant, bad: e.Bad, provisional: e.Provisional, paired: e.Paired, before: e.Undo}
 }
-func (rt *router) checkpoint(t time.Time) error {
+
+// The drain deadline may already have expired. Never wait indefinitely
+// for a busy node or the shared routing lock during shutdown.
+func lockForCheckpoint(ctx context.Context, mu *sync.Mutex) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if mu.TryLock() {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+func (rt *router) checkpoint(ctx context.Context, t time.Time) error {
 	// Drain in-flight decisions and settlement transactions before taking
 	// a coherent snapshot. Only the shutdown path takes all stripes.
 	for i := range rt.stripes {
-		rt.stripes[i].Lock()
+		if err := lockForCheckpoint(ctx, &rt.stripes[i]); err != nil {
+			return err
+		}
 		defer rt.stripes[i].Unlock()
 	}
-	rt.mu.Lock()
+	if err := lockForCheckpoint(ctx, &rt.mu); err != nil {
+		return err
+	}
 	rt.closing = true
 	groups := map[int64]*routeCheckpoint{}
 	group := func(id int64) *routeCheckpoint {
@@ -99,20 +124,23 @@ func (rt *router) checkpoint(t time.Time) error {
 		g.Stops = append(g.Stops, savedStop{k.device, k.item, v.source, v.band, v.route, v.key, v.at, v.row, v.score, v.completed, freezeEvidence(v.evidence)})
 	}
 	rt.mu.Unlock()
-	tx, err := rt.db.Begin()
+	tx, err := rt.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec("DELETE FROM route_checkpoint"); err != nil {
+	if _, err = tx.ExecContext(ctx, "DELETE FROM route_checkpoint"); err != nil {
 		return err
 	}
 	for node, g := range groups {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		raw, err := json.Marshal(g)
 		if err != nil {
 			return err
 		}
-		if _, err = tx.Exec("INSERT INTO route_checkpoint SELECT n.id,?,?"+smartNodeSource+" AND n.id=?", t.Unix(), string(raw), node); err != nil {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO route_checkpoint SELECT n.id,?,?"+smartNodeSource+" AND n.id=?", t.Unix(), string(raw), node); err != nil {
 			return err
 		}
 	}

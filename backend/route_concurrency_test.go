@@ -109,7 +109,7 @@ func TestRestartBriefState(t *testing.T) {
 		recordLine(&rt.lines, "d2", "i2", "direct", true, now)
 		k := healthKey{1, "home", "cdn", "low"}
 		rt.lines.reserveProbe(k, now)
-		mustOK(t, rt.checkpoint(now))
+		mustOK(t, rt.checkpoint(context.Background(), now))
 		at := now.Add(time.Duration(gap) * time.Second)
 		next, err := newRouter(s.db)
 		mustOK(t, err)
@@ -136,7 +136,7 @@ func TestCheckpointRemovedWithSource(t *testing.T) {
 	s, rt := routingTest(t)
 	now := time.Now()
 	recordLine(&rt.lines, "d", "i", "direct", true, now)
-	mustOK(t, rt.checkpoint(now))
+	mustOK(t, rt.checkpoint(context.Background(), now))
 	_, err := s.db.Exec("UPDATE nodes SET target_url='https://new.test'")
 	mustOK(t, err)
 	next, err := newRouter(s.db)
@@ -245,5 +245,47 @@ func TestRelayActivityWithoutReports(t *testing.T) {
 			t.Fatal("hung stream held slot")
 		}
 		a.meter.end(f)
+	}
+}
+
+func TestCheckpointDeadline(t *testing.T) {
+	for _, block := range []string{"stripe", "router", "database"} {
+		t.Run(block, func(t *testing.T) {
+			s, rt := routingTest(t)
+			switch block {
+			case "stripe":
+				rt.stripes[12].Lock()
+			case "router":
+				rt.mu.Lock()
+			case "database":
+				s.db.SetMaxOpenConns(1)
+				conn, err := s.db.Conn(context.Background())
+				mustOK(t, err)
+				defer conn.Close()
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			err := rt.checkpoint(ctx, time.Now())
+			if err != context.DeadlineExceeded || time.Since(start) > time.Second {
+				t.Fatalf("blocked by %s: %v after %s", block, err, time.Since(start))
+			}
+			if block == "stripe" {
+				rt.stripes[12].Unlock()
+			}
+			if block == "router" {
+				rt.mu.Unlock()
+			}
+			for i := range rt.stripes {
+				if !rt.stripes[i].TryLock() {
+					t.Fatalf("stripe %d held", i)
+				}
+				rt.stripes[i].Unlock()
+			}
+			if !rt.mu.TryLock() {
+				t.Fatal("router lock held")
+			}
+			rt.mu.Unlock()
+		})
 	}
 }

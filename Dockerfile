@@ -1,9 +1,11 @@
 # Build frontend, then compile the self-contained Go service.
-FROM node:22-alpine AS frontend-build
-WORKDIR /src/frontend
-COPY frontend/package*.json ./
-RUN npm ci
-COPY frontend/ ./
+FROM node:24-alpine AS frontend-build
+WORKDIR /src
+COPY frontend/package*.json ./frontend/
+RUN npm --prefix frontend ci --no-audit --no-fund
+COPY frontend/ ./frontend/
+COPY package.json ./
+COPY scripts/copy-dist.mjs ./scripts/
 RUN npm run build
 
 FROM golang:1.26-alpine AS backend-build
@@ -11,7 +13,8 @@ WORKDIR /src/backend
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./
-COPY --from=frontend-build /src/frontend/dist/ ./web/
+RUN rm -rf /src/backend/web
+COPY --from=frontend-build /src/backend/web/ ./web/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/emby-panel-lite .
 
 FROM alpine:3.21

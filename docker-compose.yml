@@ -3,6 +3,7 @@ services:
     image: ghcr.io/svendou/emby-panel-lite:latest
     container_name: emby-panel-lite
     restart: unless-stopped
+    stop_grace_period: 30s
     environment:
       DATA_DIR: /data
       LISTEN_ADDR: 0.0.0.0:58442

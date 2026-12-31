@@ -67,10 +67,13 @@ All screenshots use simulated data.
 
 ## Operations
 
+- The monthly traffic card and allowance share one UTC ledger. Deleting a node keeps its monthly usage in the ledger. Daily and hourly charts cover retained node records. Refreshing totals preserves unsaved allowance edits.
+- Device simulations use the same cold-start score comparisons as live routing. The decision view rounds the averages for display. A simulation leaves learning data unchanged.
+- The included Compose file allows 30 seconds for shutdown. The service gives requests up to 11 seconds to finish and sets a 5-second deadline for saving short-term routing state. A forced stop can lose that state.
+
 - Routing defaults to Beijing time. Set `VIEW_TIME_ZONE` to an IANA name such as `America/New_York` or to `UTC`. The installer reads `/etc/emby-panel-lite/emby-panel-lite.env`. Restart the service and check **设置 → 数据存储** (Settings → Storage). Invalid zones prevent startup. Changing zones keeps confirmed viewing habits and starts fresh time-of-day feedback. Site traffic and billing months stay on UTC.
 - On a new network, long watches gradually adjust a borrowed completion threshold. Three verified local completions of distinct titles establish an independent threshold. Fault protection still applies.
 - A suspected late stall preserves an established relay score. Repeated or backward range requests can count as retries when older streams stop writing. The panel also checks player progress before reporting a stall.
-
 - A single failure preserves viewing habits. On a new network the same device can borrow confirmed viewing history for the same node, source and bitrate tier. Network policies and failure history stay separate. Distinct source hosts may need fresh observations.
 - Expand playback measurements under Decision details to inspect relay throughput and range restarts. Idle buffers alone do not trigger failures. Seek recovery uses the 75th percentile of up to 32 recent measurements.
 - From v0.21.5, clean shutdowns preserve unexpired replay, retry and route health evidence. Open streaming connections do not survive a restart.
