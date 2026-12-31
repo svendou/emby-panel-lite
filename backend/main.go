@@ -162,6 +162,8 @@ func main() {
 	panelMux.HandleFunc("/api/nodes/domain-progress", s.domainProgress)
 	panelMux.HandleFunc("/api/nodes/", s.nodeAction)
 	panelMux.HandleFunc("/api/routing", s.smart.api)
+	panelMux.HandleFunc("/api/routing/devices", s.smart.deviceAPI)
+	panelMux.HandleFunc("/api/routing/simulate", s.smart.simulateAPI)
 	panelMux.HandleFunc("/api/usage", s.smart.usageAPI)
 	panelMux.HandleFunc("/api/traffic", s.traffic)
 	panelMux.HandleFunc("/api/diagnostics", s.diagnostics.api)

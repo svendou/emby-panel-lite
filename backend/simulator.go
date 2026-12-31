@@ -1,0 +1,79 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"time"
+)
+
+// An empty key denotes a synthetic scenario. A real key is scoped to one
+// enabled smart node. Never invoke pick, open a session or consume a retry.
+type scenario struct {
+	Snapshot                                     *decisionFacts
+	Node                                         int64
+	Key                                          string
+	Hour                                         int
+	Target                                       float64
+	Replay, Retry, Risk, Blocked, Both, Isolated bool
+	Threshold                                    int
+	Direct, Relay                                routeStats
+}
+
+func validStats(v routeStats) bool {
+	return v.Count >= 0 && v.Count <= 10000 && v.Bad >= 0 && v.Bad <= v.Count && v.Average >= 0 && v.Average <= 100 && (v.Count > 0 || v.Average == 0)
+}
+func (rt *router) simulateAPI(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != "POST" {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	var v scenario
+	if !readRouteAction(w, r, "simulate", &v) || v.Node < 1 || v.Hour < 0 || v.Hour > 23 || v.Target < 0 || v.Target > 100000 || (v.Key == "" && (v.Threshold < 60 || v.Threshold > 92 || !validStats(v.Direct) || !validStats(v.Relay))) {
+		http.Error(w, "请检查模拟参数", 400)
+		return
+	}
+	var active bool
+	if err := rt.db.QueryRow("SELECT EXISTS(SELECT 1"+smartNodeSource+" AND n.id=?)", v.Node).Scan(&active); err != nil || !active {
+		http.Error(w, "请选择已启用的智能节点", 409)
+		return
+	}
+	now := time.Now()
+	f := decisionFacts{Threshold: v.Threshold, Target: v.Target, Direct: v.Direct, Relay: v.Relay, Risk: v.Risk, Blocked: v.Blocked, Both: v.Both, Isolated: v.Isolated, Capacity: rt.capacity, Upload: rt.upload.mbps(now)}
+	if v.Snapshot != nil && v.Key == "" {
+		s := v.Snapshot
+		if s.Verified < 0 || s.Helped < 0 || s.Helped > s.Verified || s.Completed < 0 || s.Capacity < 0 || s.Upload < 0 || (s.Override != "" && s.Override != "direct" && s.Override != "vps" && s.Override != "auto") {
+			http.Error(w, "选路快照无效", 400)
+			return
+		}
+		f.Verified, f.Helped, f.Completed = s.Verified, s.Helped, s.Completed
+		f.Probe, f.Cold, f.Override = s.Probe, s.Cold, s.Override
+		f.Capacity, f.Upload = s.Capacity, s.Upload
+	}
+	if v.Key != "" {
+		var raw, device string
+		if err := rt.db.QueryRow("SELECT device,state FROM route_state WHERE k=? AND node=?", v.Key, v.Node).Scan(&device, &raw); err != nil {
+			http.Error(w, "设备学习记录已失效", 409)
+			return
+		}
+		var st policyState
+		if json.Unmarshal([]byte(raw), &st) != nil {
+			http.Error(w, "设备学习记录异常", 500)
+			return
+		}
+		a := attempt{key: v.Key, summary: summary{Node: v.Node, Device: device, Slot: v.Hour / 2 * 2, TargetMbps: v.Target}}
+		if err := st.refresh(rt.db, a.historyKey(), localDay(now)); err != nil {
+			http.Error(w, "读取时段风险失败", 500)
+			return
+		}
+		st.prepare(a.Slot, now)
+		a.describe(&st, now)
+		rt.mu.Lock()
+		probing := rt.probing(v.Key)
+		rt.mu.Unlock()
+		f = rt.facts(&a, &st, now, probing)
+		f.Override = rt.deviceMode(v.Node, device)
+	}
+	f.Replay, f.Retry = v.Replay, v.Retry
+	jsonOut(w, chooseRoute(f))
+}

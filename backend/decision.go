@@ -1,0 +1,113 @@
+package main
+
+import "time"
+
+// Capture facts at selection time. Playback summaries may later contain
+// updated risk and cooldown values, so keep this snapshot immutable.
+type decisionFacts struct {
+	Retry, Replay, Isolated, Both, Probe, Blocked, Risk, Cold bool
+	Completed, Threshold, Verified, Helped                    int
+	Direct, Relay                                             routeStats
+	Upload, Capacity, Target                                  float64
+	Override                                                  string
+}
+type routeDecision struct {
+	Facts         decisionFacts
+	Route, Reason string
+	Steps         []string
+}
+
+// Both live streams and the sandbox pass through this side-effect-free policy.
+func chooseRoute(f decisionFacts) routeDecision {
+	d := routeDecision{Facts: f, Route: "direct"}
+	switch {
+	case f.Override == "direct" || f.Override == "vps":
+		d.Route, d.Reason = f.Override, "manual"
+	case f.Isolated:
+		d.Reason = "source_issue"
+	case f.Both:
+		d.Reason = "both_failed"
+	case f.Retry:
+		d.Route, d.Reason = "vps", "retry"
+	case f.Replay:
+		d.Route, d.Reason = "vps", "replay"
+	case f.Probe:
+		d.Reason = "probe"
+	case f.Relay.poor():
+		d.Reason = "relay_poor"
+	case f.Blocked || f.Risk:
+		d.Route, d.Reason = "vps", "blocked"
+		if f.Risk {
+			d.Reason = "peak"
+		}
+	case f.Completed >= 3 && f.Threshold != initialThreshold && f.Direct.Average >= float64(f.Threshold):
+		d.Reason = "completed"
+	case f.Direct.Count >= 3 && f.Relay.Count >= 3 && f.Direct.Average < float64(f.Threshold) && f.Relay.Average >= f.Direct.Average+10 && f.Relay.Average >= float64(f.Threshold):
+		d.Route, d.Reason = "vps", "better"
+	case f.Cold:
+		d.Route, d.Reason = "vps", "cold"
+	default:
+		switch {
+		case f.Direct.Count < 3 || f.Relay.Count < 3:
+			d.Steps = append(d.Steps, "few")
+		case f.Direct.Average >= float64(f.Threshold):
+			d.Steps = append(d.Steps, "qualified")
+		case f.Relay.Average < float64(f.Threshold):
+			d.Steps = append(d.Steps, "below")
+		default:
+			d.Steps = append(d.Steps, "close")
+		}
+		d.Reason = "default"
+	}
+	d.Steps = append(d.Steps, d.Reason)
+	if f.Verified >= 3 && f.Helped == 0 && (d.Reason == "better" || d.Reason == "cold") {
+		d.Route, d.Reason = "direct", "no_gain"
+		d.Steps = append(d.Steps, d.Reason)
+	}
+	if d.Route == "vps" && d.Reason != "manual" && !f.Replay && !f.Retry && uplinkBusy(f.Upload, f.Target, f.Capacity) {
+		d.Route, d.Reason = "direct", "busy"
+		d.Steps = append(d.Steps, d.Reason)
+	}
+	return d
+}
+
+func uplinkBusy(upload, target, capacity float64) bool {
+	return capacity > 0 && upload+target >= capacity*.85
+}
+
+func (a *attempt) describe(st *policyState, t time.Time) {
+	st.confirmEffects(t)
+	a.Verified, a.Helped = st.switchHistory(t)
+	a.Isolated = st.flagged(a.id.Item, a.id.Variant, t)
+	a.Threshold, a.FeedbackCount = st.threshold(a.Slot, t)
+	a.Threshold, a.CompletedCount = st.watchThreshold(a.Threshold, t)
+	a.Tolerance = st.tolerance(t)
+	a.Threshold = a.Tolerance.adjust(a.Threshold)
+	a.DirectStats = st.stats("direct", t)
+	a.RelayStats = st.stats("vps", t)
+	a.ThresholdAdjusted = a.Threshold != initialThreshold
+	a.rules.threshold = a.Threshold
+	a.Total, a.Days, a.ProbeAfter, a.Risk = st.Total, st.Days, st.ProbeAfter, st.Risk
+}
+func (rt *router) facts(a *attempt, st *policyState, t time.Time, probing bool) decisionFacts {
+	return decisionFacts{
+		Replay: a.QuickReplay, Isolated: a.Isolated, Both: st.BothUntil > t.Unix(),
+		Probe:   st.ProbeAfter > 0 && t.Unix() >= st.ProbeAfter && t.Unix()-st.LastGood > 120 && !probing,
+		Blocked: st.ProbeAfter > 0, Risk: st.Risk, Completed: a.CompletedCount, Threshold: a.Threshold,
+		Verified: a.Verified, Helped: a.Helped, Direct: a.DirectStats, Relay: a.RelayStats,
+		Upload: rt.upload.mbps(t), Target: a.TargetMbps, Capacity: rt.capacity,
+	}
+}
+
+func (st *policyState) prepare(slot int, t time.Time) {
+	if st.Recovered[slot/2] {
+		st.Risk = false
+	}
+	if st.Risk && st.ProbeAfter == 0 {
+		st.ProbeAfter = t.Unix()
+	}
+	if !st.Risk && st.ProbeAfter > 0 && t.Unix()-st.ProbeAfter > 7200 {
+		st.ProbeAfter = 0
+	}
+	st.confirmWatches(t)
+}

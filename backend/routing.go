@@ -61,9 +61,10 @@ type mediaContext struct {
 	Band string
 }
 type summary struct {
-	Effect                                          *switchResult `json:",omitempty"`
-	Cold                                            *coldHint     `json:",omitempty"`
-	Isolated                                        bool          `json:",omitempty"`
+	Decision                                        *routeDecision `json:",omitempty"`
+	Effect                                          *switchResult  `json:",omitempty"`
+	Cold                                            *coldHint      `json:",omitempty"`
+	Isolated                                        bool           `json:",omitempty"`
 	Verified, Helped                                int
 	Tolerance                                       tolerance
 	Phase                                           string
@@ -400,6 +401,7 @@ func (rt *router) report(id identity, e observation, t time.Time) {
 }
 
 type policyState struct {
+	Group                                    playbackGroup
 	Effects                                  []verifiedSwitch
 	Flags                                    []flaggedTitle
 	LastDirect                               int64
@@ -491,33 +493,13 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 		rt.writeError.Store(true)
 		st = policyState{}
 	}
-	if st.Recovered[a.Slot/2] {
-		st.Risk = false
-	}
-	if st.Risk && st.ProbeAfter == 0 {
-		st.ProbeAfter = t.Unix()
-	}
-	if !st.Risk && st.ProbeAfter > 0 && t.Unix()-st.ProbeAfter > 7200 {
-		st.ProbeAfter = 0
-	}
-	st.confirmWatches(t)
+	st.prepare(a.Slot, t)
 	stopped, ok := rt.replays[a.replayKey()]
 	a.QuickReplay = a.Device != "" && ok && !t.Before(stopped.at) && t.Sub(stopped.at) <= replayWindow
 	if a.QuickReplay && rt.reopenRelay(stopped, &st, a.key) != nil {
 		rt.writeError.Store(true)
 	}
-	st.confirmEffects(t)
-	a.Verified, a.Helped = st.switchHistory(t)
-	a.Isolated = st.flagged(a.id.Item, a.id.Variant, t)
-	a.Threshold, a.FeedbackCount = st.threshold(a.Slot, t)
-	a.Threshold, a.CompletedCount = st.watchThreshold(a.Threshold, t)
-	a.Tolerance = st.tolerance(t)
-	a.Threshold = a.Tolerance.adjust(a.Threshold)
-	a.DirectStats = st.stats("direct", t)
-	a.RelayStats = st.stats("vps", t)
-	a.ThresholdAdjusted = a.Threshold != initialThreshold
-	a.rules.threshold = a.Threshold
-	a.Total, a.Days, a.ProbeAfter, a.Risk = st.Total, st.Days, st.ProbeAfter, st.Risk
+	a.describe(&st, t)
 	a.Recommendation, a.Reason = "direct", "default"
 	if a.Device != "" {
 		key := a.override()
@@ -530,54 +512,29 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 			a.ReplaySeconds = int(t.Sub(stopped.at).Seconds())
 		}
 		delete(rt.replays, replay)
-		switch {
-		case a.Isolated:
-			a.Reason = "source_issue"
-			delete(rt.retry, key)
-		case st.BothUntil > t.Unix():
-			a.Reason = "both_failed"
-			a.Recommendation = "direct"
-			delete(rt.retry, key)
-		case t.Before(rt.retry[key].until) && (!a.QuickReplay || stopped.route == "direct" && stopped.key == a.key && rt.retry[key].row == stopped.row):
-			a.Recommendation, a.Reason = "vps", "retry"
-			a.previous = rt.retry[key]
+		retry := rt.retry[key]
+		f := rt.facts(a, &st, t, rt.probing(a.key))
+		f.Override = rt.deviceMode(a.Node, a.Device)
+		f.Retry = t.Before(retry.until) && (!a.QuickReplay || stopped.route == "direct" && stopped.key == a.key && retry.row == stopped.row)
+		decision := chooseRoute(f)
+		if decision.Reason == "default" && st.LastDirect == 0 && a.Verified == 0 {
+			a.Cold, f.Cold = rt.coldStart(a, t)
+			if f.Cold {
+				decision = chooseRoute(f)
+			}
+		}
+		if decision.Reason == "retry" {
+			a.previous = retry
 			a.PreviousScore = &a.previous.score
 			a.ReplaySeconds = int(t.Sub(a.previous.until.Add(-retryWindow)).Seconds())
-			delete(rt.retry, key)
-		case a.QuickReplay:
-			delete(rt.retry, key)
-			a.Recommendation, a.Reason = "vps", "replay"
-		case st.ProbeAfter > 0 && t.Unix() >= st.ProbeAfter && t.Unix()-st.LastGood > 120 && !rt.probing(a.key):
-			a.probe = true
-			a.Reason = "probe"
-		case a.RelayStats.poor():
-			a.Reason = "relay_poor"
-		case st.ProbeAfter > 0 || st.Risk:
-			a.Recommendation, a.Reason = "vps", "blocked"
-			if st.Risk {
-				a.Reason = "peak"
-			}
-		case a.CompletedCount >= 3 && a.ThresholdAdjusted && a.DirectStats.Average >= float64(a.Threshold):
-			a.Reason = "completed"
-		case a.DirectStats.Count >= 3 && a.RelayStats.Count >= 3 && a.DirectStats.Average < float64(a.Threshold) && a.RelayStats.Average >= a.DirectStats.Average+10 && a.RelayStats.Average >= float64(a.Threshold):
-			a.Recommendation, a.Reason = "vps", "better"
 		}
-		if a.previous.variant != a.id.Variant {
+		if a.previous.variant != a.id.Variant || decision.Reason == "manual" {
 			a.previous.paired = false
 		}
-		if a.Reason == "default" && st.LastDirect == 0 && a.Verified == 0 {
-			var useRelay bool
-			a.Cold, useRelay = rt.coldStart(a, t)
-			if useRelay {
-				a.Recommendation, a.Reason = "vps", "cold"
-			}
-		}
-		if a.Verified >= 3 && a.Helped == 0 && (a.Reason == "better" || a.Reason == "cold") {
-			a.Recommendation, a.Reason = "direct", "no_gain"
-		}
-		if a.Recommendation == "vps" && !a.QuickReplay && a.Reason != "retry" && rt.busy(a.TargetMbps, t) {
-			a.Recommendation, a.Reason = "direct", "busy"
-		}
+		delete(rt.retry, key)
+		a.probe = decision.Reason == "probe"
+		a.Decision = &decision
+		a.Recommendation, a.Reason = decision.Route, decision.Reason
 	}
 	a.Route = a.Recommendation
 	revoked := st.revokeReplay(a.id.Item, t)

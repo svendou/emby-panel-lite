@@ -1,26 +1,31 @@
 <script setup>
-import {ref} from 'vue'
+import {ref,computed} from 'vue'
 import RoutingPanel from './RoutingPanel.vue'
 import PlaybackDiagnostics from './PlaybackDiagnostics.vue'
+import DeviceProfiles from './DeviceProfiles.vue'
+import RouteSimulator from './RouteSimulator.vue'
 import Icon from './Icon.vue'
 
-defineProps({api:Function,nodes:Array})
+const props=defineProps({api:Function,nodes:Array,routing:Boolean})
 defineEmits(['manage'])
-const watching=ref(false)
+const smart=computed(()=>props.nodes.filter(n=>n.enabled && n.strategy==='smart'))
+const tabs=[['overview','分流总览','route'],['devices','设备画像','user'],['decisions','决策详情','activity'],['simulator','分流模拟器','play']]
+const tab=ref('overview'),preset=ref(null)
+function simulate(data){
+  preset.value=data
+  tab.value='simulator'
+}
 </script>
 
 <template>
   <div class="diagnostics">
-    <div class="diag-switch" role="group" aria-label="选择诊断工具">
-      <button :aria-pressed="!watching" @click="watching=false"><Icon name="route"/>智能分流</button>
-      <button :aria-pressed="watching" @click="watching=true"><Icon name="activity"/>实时观察</button>
+    <PlaybackDiagnostics v-if="!routing" :visible="true" :api="api" :nodes="nodes"/>
+    <div v-if="routing" class="diag-switch" role="group" aria-label="智能分流工具">
+      <button v-for="[key,title,icon] in tabs" :key="key" :aria-pressed="tab===key" @click="tab=key; preset=null"><Icon :name="icon"/>{{title}}</button>
     </div>
-    <div v-show="!watching">
-      <RoutingPanel :visible="!watching" :api="api" @manage="$emit('manage')"/>
-    </div>
-    <div v-show="watching">
-      <PlaybackDiagnostics :visible="watching" :api="api" :nodes="nodes"/>
-    </div>
+    <RoutingPanel v-if="routing && (tab==='overview'||tab==='decisions')" :key="tab" :decisions="tab==='decisions'" visible :api="api" @manage="$emit('manage')" @simulate="simulate"/>
+    <DeviceProfiles v-if="routing && tab==='devices'" :api="api" :nodes="smart" @simulate="simulate"/>
+    <RouteSimulator v-if="routing && tab==='simulator'" :api="api" :nodes="smart" :preset="preset" @manage="$emit('manage')"/>
   </div>
 </template>
 
@@ -29,7 +34,7 @@ const watching=ref(false)
   display:grid;grid-template-columns:minmax(0,1fr);
   align-items:start;gap:20px;--inset:clamp(18px,1.85vw,26px)
 }
-.diag-switch {width:min(100%,350px)}
+.diag-switch {width:min(100%,620px)}
 .diag-card {padding:var(--inset);min-height:400px;display:flex;flex-direction:column}
 .diag-card :is(p,summary,button) {font-size:14px}
 .diag-card summary {cursor:pointer}
@@ -47,8 +52,9 @@ const watching=ref(false)
 .diag-center {flex:1;display:grid;place-content:center;text-align:center;justify-items:center;gap:8px;padding:24px 0 14px}
 .diag-center p {max-width:24em;line-height:1.7}
 .diag-loading {height:190px;margin-top:20px;border-radius:14px;background:linear-gradient(var(--subtle) 44px,transparent 44px 60px,var(--subtle) 60px)}
-  .diag-switch {display:grid;grid-template-columns:1fr 1fr;border-radius:14px;background:var(--field);padding:4px;border:1px solid var(--line)}
+  .diag-switch {display:grid;grid-template-columns:repeat(4,1fr);border-radius:14px;background:var(--field);padding:4px;border:1px solid var(--line)}
   .diag-switch [aria-pressed=true] {color:var(--gold);background:#eed5a915;border-color:#eed5a931;box-shadow:var(--shine)}
+@media(max-width:620px){.diag-switch{grid-template-columns:1fr 1fr}}
 @media(max-width:460px){
   .diagnostics {--inset:16px}
   .diag-card {min-height:356px}

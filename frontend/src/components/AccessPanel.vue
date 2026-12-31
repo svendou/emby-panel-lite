@@ -60,13 +60,11 @@ onUnmounted(()=>{closed=true;clearTimeout(timer)})
         </label></div>
       </fieldset>
       <p v-if="mode==='direct' && state.localOnly" class="warning">当前为本机恢复模式，公网端口未开放。请选择域名模式重试，或通过脚本恢复 IP 直连。</p>
-      <p v-else-if="mode==='direct'">使用 VPS 地址和独立端口直连。没有域名时，可在下方配置 IP 证书。</p>
-      <template v-else>
-        <p v-if="managed">给面板域名添加指向 <b>{{settings.publicHost}}</b> 的 A 记录，使用仅 DNS 模式。保持 TCP 80 和 443 可达。托管助手会检查现有站点，优先复用匹配证书。</p>
-        <p v-else>先在本机反代配置面板 HTTPS 站点，保留原始 Host（含非标准端口），设置 X-Forwarded-Proto 为 https，覆盖 X-Real-IP 为客户端 IP。证书和续期由你的反代管理。</p>
+      <template v-if="mode!=='direct'">
         <div>
           <label>面板域名<input v-model.trim="panel" :disabled="busy" placeholder="panel.example.com" autocapitalize="off" spellcheck="false" @input="clear">
-            <small>转发至 http://127.0.0.1:{{settings.panelPort}}</small></label>
+          </label>
+          <dl v-if="!managed"><div><dt>转发目标</dt><dd>http://127.0.0.1:{{settings.panelPort}}</dd></div></dl>
         </div>
         <p v-if="managed && state.helper===false" class="warning">未连接托管助手，请用新版安装脚本更新服务。自定义反代无需助手。</p>
         <label v-if="managed" class="choice"><input type="checkbox" v-model="install" :disabled="busy">允许在缺少依赖时通过系统软件源安装 Nginx 和 Certbot</label>
@@ -113,7 +111,6 @@ onUnmounted(()=>{closed=true;clearTimeout(timer)})
 .access{grid-column:1/-1;width:100%;gap:16px}
 .access .tools,.access .line{flex-wrap:wrap}
 .access p,.choice{font-size:14px;line-height:1.7}
-.access small{display:block;margin-top:7px;color:var(--muted);font-size:13px}
 .access a{color:var(--gold);text-decoration:underline;text-underline-offset:3px}
 .access .open{display:inline-flex;align-items:center;gap:8px;font-size:15px;min-height:44px}
 .choice{display:flex;align-items:flex-start;gap:10px}

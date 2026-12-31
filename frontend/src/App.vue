@@ -1,7 +1,6 @@
 <script setup>
 import {useDashboard} from './dashboard'
 import {useApi} from './api'
-import {playback} from './playback'
 import RoutingPanel from "./components/RoutingPanel.vue"
 import {computed, nextTick, onMounted, onUnmounted, ref, watch} from 'vue'
 import NodeDialog from './components/NodeDialog.vue'
@@ -12,8 +11,8 @@ import UsagePanel from './components/UsagePanel.vue'
 import DiagnosticsWorkspace from './components/DiagnosticsWorkspace.vue'
 import Icon from './components/Icon.vue'
 
-const nav = {overview:'总览',nodes:'节点',traffic:'流量',usage:'使用记录',diagnostics:'诊断',account:'账号管理',settings:'设置'}
-const headings = {overview:'服务总览',nodes:'线路节点',traffic:'流量统计',usage:'使用记录',diagnostics:'播放诊断',account:'账号管理',settings:'运行设置'}
+const nav = {overview:'总览',nodes:'节点',routing:'智能分流',traffic:'流量',usage:'使用记录',diagnostics:'实时诊断',account:'账号管理',settings:'设置'}
+const headings = {overview:'服务总览',nodes:'线路节点',routing:'智能分流',traffic:'流量统计',usage:'使用记录',diagnostics:'实时诊断',account:'账号管理',settings:'运行设置'}
 const view = ref('overview')
 const auth = ref(null)
 const login = ref({username:'',password:''})
@@ -236,7 +235,7 @@ onUnmounted(()=>{
       <div v-if="error" role="alert" class="line">{{error}}<button class="soft" @click="refresh(false,true)">重新加载</button></div>
       <template v-if="last">
         <UsagePanel v-if="view==='usage'" :api="api" :nodes="nodes"/>
-        <DiagnosticsWorkspace v-if="view==='diagnostics'" :api="api" :nodes="nodes" @manage="view='nodes'"/>
+        <DiagnosticsWorkspace v-if="view==='diagnostics' || view==='routing'" :routing="view==='routing'" :api="api" :nodes="nodes" @manage="view='nodes'"/>
         <div v-if="view==='overview' && settings.certificateWarning" class="line" role="alert">
           <span>{{settings.certificateWarning}}</span>
           <button class="soft" @click="view='settings'">检查证书</button>
@@ -252,25 +251,22 @@ onUnmounted(()=>{
         <section v-if="view==='nodes'||view==='overview'" class="card ledger" :class="{compact:view==='overview'}">
           <div v-if="view==='overview'" class="line panel-title"><h2>节点状态</h2><button class="link" @click="view='nodes'">管理节点<Icon name="arrow"/></button></div>
           <div class="row columns" v-if="visible.length" aria-hidden="true">
-            <span>节点 / 播放方式</span><span>客户端地址 / 上游</span><span>累计流量</span><span>上游状态</span><span>操作</span>
+            <span>节点</span><span>客户端地址</span><span>累计流量</span><span>上游状态</span><span>操作</span>
           </div>
           <article class="row" v-for="node in visible" :key="node.id">
             <div class="identity">
               <button class="name" :title="'编辑 '+node.name" @click="open('edit',node)">{{node.name}}</button>
-              <span>{{(playback[node.strategy] || playback.direct)[0]}}</span>
             </div>
             <div class="urls" v-if="node.publicUrl">
               <div class="copy-line">
                 <code>{{node.publicUrl}}</code>
                 <button class="icon" title="复制地址" :aria-label="'复制地址 '+node.name" @click="copy(node.publicUrl).then(flash)"><Icon name="copy"/></button>
               </div>
-              <span>上游 <code>{{ node.targetUrl }}</code></span>
             </div>
-            <button class="link" v-else @click="open('edit',node)">待配置入口</button>
+            <button class="link urls" v-else @click="open('edit',node)">待配置入口</button>
             <div class="usage"><span>累计流量</span>{{size(node.traffic)}}</div>
             <div class="state">
               <span :class="['badge',status(node)]"><i class="dot"></i>{{labels[status(node)]}}</span>
-              <span v-if="status(node)==='online'">{{node.latency}} ms</span>
             </div>
             <div class="row-actions">
               <button class="link" :disabled="!node.publicUrl" @click="open('client',node)">客户端配置</button>
@@ -302,7 +298,6 @@ onUnmounted(()=>{
           <div v-for="node in nodes" :key="node.id" class="line">
             <span>{{node.name}}</span><b>{{size(node.mediaBytes / 1073741824)}}</b>
           </div>
-          <p>自升级后累计，包含经 VPS 转发的视频、音频、字幕和播放列表，已计入总流量。请求结束后更新。</p>
         </section>
         <section v-if="view==='account'" class="settings">
         <form class="card profile" @submit.prevent="saveAccount">

@@ -1,5 +1,1 @@
-export const playback = {
-  vps:['全程代理','VPS 跟随视频跳转并转发分片，消耗 VPS 流量。'],
-  direct:['普通代理','允许播放器直连第三方视频源。'],
-  smart:['智能分流','优先直连。根据观影记录、码率和时段自动选路，可在「诊断」查看结果。']
-}
+export const playback = {vps:'全程代理',direct:'普通代理',smart:'智能分流'}

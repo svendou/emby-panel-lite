@@ -77,12 +77,7 @@ onUnmounted(()=>{closed=true;clearTimeout(timeout);document.removeEventListener(
       <div v-for="[label,value] in totals" :key="label"><span>{{label}}</span><strong>{{value}}</strong></div>
     </div>
     <div v-if="!rows.length && data" class="guide">
-      <h3>{{active?'等待播放器请求':'如何测试播放'}}</h3>
-      <ol class="spine-story">
-        <li>{{active?'在播放器中重新打开一集视频。':'点击「开始观察」，5 分钟后自动停止。'}}</li>
-        <li>播放约 60 秒，拖动一次进度条。</li>
-        <li>再播放 20～30 秒，退出后对照事件时间。</li>
-      </ol>
+      <h3>{{active?'等待播放器请求':'暂无观察记录'}}</h3>
     </div>
     <aside class="notes">
       <details>
@@ -98,32 +93,31 @@ onUnmounted(()=>{closed=true;clearTimeout(timeout);document.removeEventListener(
     <div class="line"><h2>播放记录</h2><p>更新于 {{synced}}</p></div>
     <article v-for="r in rows" :key="r.id" class="card record">
       <div class="line identity-line">
-        <div>
-          <h3>{{names.get(r.node) || '节点 '+r.node}} <span>· #{{r.id}}</span></h3>
-          <p>{{r.client || '客户端未知'}} · {{r.redirects?'已返回跳转':r.fullProxy?'服务端处理':'普通代理'}}{{r.source?' · 源 '+r.source:''}}</p>
-        </div>
+        <h3>{{names.get(r.node) || '节点 '+r.node}}</h3>
+        <span>{{r.client || '客户端未知'}}</span>
         <span :class="['badge',assessment(r)[1]]"><i class="dot"/>{{assessment(r)[0]}}</span>
       </div>
       <div class="readings">
-        <div><span>Range 请求</span><b>{{r.ranges}} 次</b><small>重复区间 {{r.linked?r.repeats:'—'}}</small></div>
-        <div><span>进度上报</span><b>{{r.progress}} 次</b><small>最近间隔 {{r.interval?r.interval.toFixed(1)+' 秒':'—'}}</small></div>
-        <div><span>进度比例</span><b>{{r.samples?percent(r.ratio):'—'}}</b><small>有效区间 {{r.samples}}</small></div>
+        <div><span>Range 请求</span><b>{{r.ranges}} 次</b></div>
+        <div><span>进度上报</span><b>{{r.progress}} 次</b></div>
+        <div><span>进度比例</span><b>{{r.samples?percent(r.ratio):'—'}}</b></div>
         <div><span>疑似卡顿</span><b :class="{offline:r.stalls}">{{r.samples>=2?r.stalls+' 次':'—'}}</b>
           <div class="spark" v-if="r.history?.length" aria-label="最近有效区间的进度比例">
             <i v-for="(v,i) in r.history" :key="i" :class="v<.7?'offline':'online'" :style="{height:percent(v)}" :title="percent(v)"/>
           </div>
-          <small v-else>等待有效上报</small>
         </div>
       </div>
       <div class="line foot">
         <span class="event-totals"><span>开始 {{r.starts}} · 停止 {{r.stops}}</span><span>媒体请求 {{r.requests}} · 跨域跳转 {{r.redirects}}</span></span>
         <span>{{r.linked && r.stops?'已停止':r.paused?'已暂停':'最近活动'}} · {{clock(r.last)}}</span>
       </div>
-      <p v-if="!r.linked" class="reason">缺少播放会话或设备与影片标识，仅汇总请求，无法判断卡顿。</p>
-      <p v-else-if="!r.progress" class="reason">尚未收到进度上报，无法判断播放是否流畅。</p>
-      <p v-else-if="r.lastStall" class="reason">最近一次疑似卡顿出现在 {{clock(r.lastStall)}}，请结合播放器表现核对。</p>
+      <p v-if="r.lastStall" class="reason">最近卡顿 {{clock(r.lastStall)}}</p>
       <details class="events" v-if="r.events?.length">
         <summary>查看最近 {{r.events.length}} 条事件</summary>
+        <div class="line foot">
+          <span>{{r.redirects?'已返回跳转':r.fullProxy?'服务端处理':'普通代理'}}{{r.source?' · 源 '+r.source:''}}</span>
+          <span>重复区间 {{r.linked?r.repeats:'—'}} · 最近间隔 {{r.interval?r.interval.toFixed(1)+' 秒':'—'}} · 有效区间 {{r.samples}}</span>
+        </div>
         <ol class="spine-story">
           <li v-for="(event,index) in r.events" :key="index">
             <time :datetime="event.at">{{clock(event.at)}}</time>
@@ -150,24 +144,17 @@ onUnmounted(()=>{closed=true;clearTimeout(timeout);document.removeEventListener(
 .watch-actions,.watch-actions span {display:flex;align-items:center;gap:12px}
 .watch-actions span {font-size:13px;color:var(--muted);gap:7px}
 .watch-actions .online {color:var(--green)}
-.guide {padding:22px 0 14px;flex:1}
-.guide ol {counter-reset:step;margin:16px 0 0;padding:0;list-style:none;color:var(--muted);font-size:14px}
-.guide li {position:relative;display:flex;gap:12px;align-items:baseline;min-height:26px}
-.guide li::before {counter-increment:step;content:counter(step);flex:none;width:24px;line-height:24px;text-align:center;background:var(--subtle);border:1px solid var(--line);border-radius:50%;color:var(--gold);font-size:13px}
-.guide li:not(:last-child) {padding-bottom:14px}
-.guide li:not(:last-child)::after {content:"";position:absolute;top:26px;left:13px;bottom:0;border-left:1px solid var(--line)}
+.guide {display:grid;place-items:center;flex:1;color:var(--muted)}
 .expiry {margin-top:14px;flex-wrap:wrap;gap:4px}
 .record {padding:var(--inset);min-width:0}
 .identity-line,.foot {flex-wrap:wrap;gap:12px}
-.identity-line p {margin-top:6px}
 .watch p,.sessions p,.notes,.foot,.counts span,.readings span {color:var(--muted);font-size:14px}
 .counts,.readings {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:18px}
 .foot {padding-top:18px;border-top:1px solid var(--line)}
 .counts strong,.readings b {display:block;font-size:22px;line-height:1.25;margin-top:5px;overflow-wrap:anywhere}
 .sessions {display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
 .identity-line h3 {font-size:18px;overflow-wrap:anywhere}
-.identity-line h3 span {color:var(--muted);font-weight:400;font-size:14px}
-.readings small,.spark {display:flex;margin-top:6px;min-height:20px;font-size:13px;color:var(--muted)}
+.spark {display:flex;margin-top:6px;min-height:20px;font-size:13px;color:var(--muted)}
 .spark {align-items:end;gap:3px;height:20px}
 .spark i {display:block;min-height:2px;width:7px;background:currentColor;border-radius:2px}
 .foot {margin-top:20px;gap:6px 16px}

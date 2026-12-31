@@ -48,7 +48,6 @@ const rows=computed(()=>['direct','vps'].map(route=>{
     <p>只比较同一设备、同集、同网络、同片源与码率档的直连转 VPS 播放。VPS 提升至少 10 分且达标或完播，才算有效。停止后 60 秒内再次重播会撤销改善结论。</p>
     <p>样本不足和疑似片源异常不计入有效率。没有可比较的记录时显示「—」。</p>
   </details>
-  <p class="hint">趋势从左至右每 6 小时一组，均分排除参考分。异常含失败、降级和疑似卡顿。</p>
 </template>
 <style scoped>
 .effects {margin:4px 0 10px;border-bottom:1px solid var(--line);padding-bottom:12px}
@@ -61,7 +60,7 @@ const rows=computed(()=>['direct','vps'].map(route=>{
 .trends {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:18px 0 8px}
 .trend {background:var(--subtle);border:1px solid var(--line);border-radius:14px;padding:14px 16px;font-variant-numeric:tabular-nums}
 .heading,.metric {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
-.heading,small,.hint {font-size:12px;color:var(--muted);font-weight:400}
+.heading,small {font-size:12px;color:var(--muted);font-weight:400}
 .heading b {font-size:15px}
 .metric {margin:9px 0}
 strong {font-size:24px;color:var(--ink)}

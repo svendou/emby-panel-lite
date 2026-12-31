@@ -9,7 +9,7 @@
 ## Highlights
 
 - Give each node a domain or port and choose direct, full proxy or smart routing.
-- Review all routes in Usage. In Diagnostics, compare smart routes and expand a session to see why the router chose it.
+- Review all routes in Usage. Open Smart routing to compare routes, manage devices and replay a decision in the simulator.
 - See paused sessions separately. The router learns how often a client reports progress.
 
 ## Architecture
@@ -46,7 +46,8 @@ Choose **服务管理 → 安装** (Service management → Install). For managed
 1. Open **添加节点** (Add node) and enter a name and upstream Emby URL.
 2. For managed domains, point the node’s A record to the VPS and enter the full hostname, such as `de.tv.example.com`. In IP mode, use a dedicated port.
 3. Select **智能分流** (Smart routing) and save. Open **客户端配置** (Client settings) and enter the node address in your player.
-4. Play an episode and check **诊断 → 智能分流** (Diagnostics → Smart routing). A pause report moves the session to **已暂停** (Paused).
+4. Play an episode and check **智能分流 → 分流总览** (Smart routing → Overview). A pause report moves the session to **已暂停** (Paused).
+5. In **设备画像** (Device profiles) or **决策详情** (Decision details), select **带入模拟器** to test a different scenario without changing playback or learning data.
 
 ## Screenshots
 
@@ -58,6 +59,8 @@ Both screenshots use simulated data.
 
 ## Operations
 
+- For a custom HTTPS reverse proxy, preserve the original `Host` including any nonstandard port, set `X-Forwarded-Proto` to `https` and overwrite `X-Real-IP` with the client IP.
+- A fixed route in a device profile takes priority over automatic routing on that node for new sessions. Select **自动分流** to restore automatic routing.
 - Reopening the same title on the same node and device within 60 seconds of stopping favors VPS relay. A relay failure can temporarily suppress switching. Cached direct links may bypass the gateway.
 - Set the optional service environment variable `VPS_UPLINK_MBPS` to your upload capacity in Mbps. Without it, the panel reports measured traffic only. See the [routing rules in Chinese](./docs/smart-routing-design.md).
 - Back up data and configuration before updating. Releases from v0.14.0 onward do not support in-place migration from pre-v0.14.0 versions.

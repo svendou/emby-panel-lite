@@ -28,13 +28,12 @@ onMounted(()=>load())
       <div class="usage-line usage-labels"><span v-for="s in ['首次记录','节点','客户端','播放方式','媒体线路','状态','最近活动']" :key="s">{{s}}</span></div>
       <div v-if="!data.items.length" class="diag-center">
         <Icon name="activity"/><h3>{{pages.length>1?'本页记录已过期':'暂无播放记录'}}</h3>
-        <p>播放器通过面板发起可关联的播放请求后，记录会显示在这里。</p>
       </div>
       <article v-for="r in data.items" :key="r.ID" class="usage-line">
         <span data-label="首次记录">{{date(r.At)}}</span>
         <b data-label="节点">{{r.Name}}</b>
         <span data-label="客户端">{{r.Client||'未知'}}</span>
-        <span data-label="播放方式">{{playback[r.Mode]?.[0]}}</span>
+        <span data-label="播放方式">{{playback[r.Mode]}}</span>
         <span data-label="媒体线路" :class="mediaRoute(r.Route).tone">{{mediaRoute(r.Route).label}}</span>
         <span data-label="状态" :class="{offline:r.State==='failed'}">{{state[r.State]}}</span>
         <span data-label="最近活动">{{date(r.Last)}}</span>

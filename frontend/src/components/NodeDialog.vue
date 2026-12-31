@@ -177,7 +177,7 @@ async function submit() {
         </dl>
         <p v-if="entry?.HTTPS === '关闭'" class="warning">该入口使用 HTTP，公网登录会明文传输凭据。</p>
         <div class="line"><h3>客户端入口</h3><button class="soft" :disabled="checking||!n.enabled" @click="checkEntry">{{checking?'检测中…':'检测入口'}}</button></div>
-        <p role="status" :class="result?(passed?'online':'warning'):''">{{result||'从当前浏览器检查 Emby 公共接口，不发送登录凭据。'}}</p>
+        <p v-if="result" role="status" :class="passed?'online':'warning'">{{result}}</p>
         <div class="line"><h3>Emby 账号</h3>
           <button v-if="n.hasCredentials" class="soft" :disabled="busy" @click="shown ? hideSecret() : reveal()">{{ shown ? '隐藏' : '查看账号密码' }}</button>
           <span v-else>未保存</span>
@@ -194,32 +194,21 @@ async function submit() {
       <form v-else @submit.prevent="submit" novalidate autocomplete="off">
         <p v-if="kind === 'delete'">确定删除「{{ n.name }}」？该节点的入口、账号密码和流量记录将一起删除，无法恢复。</p>
         <fieldset v-else class="node-fields" :disabled="busy">
-          <label>节点名称<input v-model="form.name" autofocus maxlength="100" placeholder="例如：墨云阁" required></label>
+          <label>节点名称<input v-model="form.name" autofocus maxlength="100" placeholder="例如：星河影院" required></label>
           <label>上游 Emby 地址<input type="url" v-model="form.targetUrl" placeholder="https://media.example.com:443" required autocapitalize="off" spellcheck="false"></label>
-          <template v-if="viaDomain">
-            <label>节点域名
-              <input v-model="nodeDomain" type="text" required maxlength="253" placeholder="例如 de.moyun.example.com" autocapitalize="off" spellcheck="false" :aria-invalid="!!conflict" aria-describedby="entry-help">
-            </label>
-            <p class="mode-hint" id="entry-help">
-              <template v-if="domain && !conflict"><code>https://{{domain}}</code> · 443 · 路径留空<br></template>
-              <template v-if="settings.accessMode==='managed'">将完整域名的 A 记录指向 {{settings.publicHost || 'VPS 公网 IPv4'}}。保存时自动配置 Nginx、申请证书并验证转发。</template>
-              <template v-else>请先配置该域名的 HTTPS 站点，转发至 http://127.0.0.1:{{settings.proxyPort}}，保留 Host 并设置 X-Forwarded-Proto 为 https。</template>
-            </p>
-          </template>
-          <template v-else>
-            <label>独立端口<input v-model="form.port" inputmode="numeric" type="text" maxlength="5" placeholder="例如 58444" :aria-invalid="!!conflict" aria-describedby="entry-help"></label>
-            <p class="mode-hint" id="entry-help">每个节点使用不同的 TCP 端口，请在防火墙放行。客户端路径留空。</p>
-          </template>
-          <p v-if="conflict" role="alert">{{conflict}}</p>
+          <label v-if="viaDomain">节点域名
+            <input v-model="nodeDomain" type="text" required maxlength="253" placeholder="de.tv.example.com" autocapitalize="off" spellcheck="false" :aria-invalid="!!conflict" :aria-describedby="conflict?'entry-error':undefined">
+          </label>
+          <label v-else>独立端口<input v-model="form.port" inputmode="numeric" type="text" maxlength="5" placeholder="例如 58444" :aria-invalid="!!conflict" :aria-describedby="conflict?'entry-error':undefined"></label>
+          <p v-if="conflict" id="entry-error" role="alert">{{conflict}}</p>
           <fieldset><legend>播放方式</legend>
             <div class="segments strategy">
-              <label v-for="([title],key) in playback" :key="key">
+              <label v-for="(title,key) in playback" :key="key">
                 <input type="radio" v-model="form.strategy" name="playback" :value="key">
                 <span><Icon v-if="form.strategy===key" name="check"/>{{title}}</span>
               </label>
             </div>
           </fieldset>
-          <p class="mode-hint">{{playback[form.strategy][1]}}</p>
           <div class="credentials">
             <div class="line"><h3>Emby 账号 <span>选填</span></h3>
               <template v-if="n?.hasCredentials">
@@ -231,7 +220,7 @@ async function submit() {
               <label>账号<input v-model="secret.username" autocomplete="off" placeholder="上游账号" autocapitalize="off"></label>
               <label>密码<input v-model="secret.password" type="password" autocomplete="new-password" placeholder="上游密码"></label>
             </div>
-            <p v-else>{{ remove ? '保存后将清除已存账号和密码' : '已加密保存，未替换时保留原凭据' }}</p>
+            <p v-else-if="remove" class="warning">保存后将清除已存账号和密码</p>
             <p class="warning" v-if="replace && insecure">面板使用 HTTP，请通过 HTTPS 或 SSH 隧道保存凭据。</p>
           </div>
         </fieldset>

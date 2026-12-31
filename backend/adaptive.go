@@ -199,6 +199,3 @@ func uplinkCapacity() float64 {
 	}
 	return n
 }
-func (rt *router) busy(target float64, t time.Time) bool {
-	return rt.capacity > 0 && rt.upload.mbps(t)+target >= rt.capacity*.85
-}

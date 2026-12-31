@@ -101,7 +101,7 @@ nav [aria-current] {color:var(--gold);background:#efd5a714;border-color:#efd5a72
 .row {
   display:grid;align-items:center;
   grid-template-columns:minmax(110px,.9fr) minmax(255px,2.6fr) minmax(90px,.66fr) 88px 252px;
-  gap:16px;padding:19px 22px;border-top:1px solid var(--line);
+  gap:16px;padding:13px 22px;border-top:1px solid var(--line);
 }
 .compact .row {grid-template-columns:minmax(120px,1fr) minmax(260px,2.5fr) minmax(100px,.7fr) 92px 152px}
 .row>*,.pair>*,.settings>*,fieldset,form {min-width:0}
@@ -116,9 +116,6 @@ article.row:hover {background:#ffffff03}
 .urls {display:grid;gap:1px;font-size:14px;min-width:0}
 .copy-line {gap:6px;min-width:0}
 .copy-line code {min-width:0;font-size:14px;color:var(--ink)}
-.urls>span,.identity>span,.state>span+span {color:var(--muted);font-size:13px}
-.urls>span {overflow-wrap:anywhere}
-.urls>span code {margin-left:3px}
 .usage {font-size:14px;overflow-wrap:anywhere}
 .usage span {display:none}
 .badge {font-size:13px;gap:7px}
@@ -129,11 +126,8 @@ article.row:hover {background:#ffffff03}
 .chart,.profile {padding:24px}
 .chart {display:grid;gap:22px}
 .media-usage .line {border-bottom:1px solid var(--line);padding-bottom:12px}
-.media-usage .line span,.mode-hint {overflow-wrap:anywhere}
+.media-usage .line span {overflow-wrap:anywhere}
 .media-usage b {white-space:nowrap}
-.media-usage p,.mode-hint {color:var(--muted);font-size:14px}
-.mode-hint {margin-top:-7px}
-.mode-hint code {font-size:13px;color:var(--ink)}
 .plot {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px}
 .plot>div {display:grid;gap:10px;text-align:center;color:var(--muted);font-size:13px;overflow-wrap:anywhere;grid-template-rows:auto 106px auto;align-items:end}
 .track {height:100%;width:min(54px,80%);background:var(--subtle);margin:auto;display:flex;align-items:end;border-radius:7px}
@@ -161,12 +155,15 @@ article.row:hover {background:#ffffff03}
 .login h1 {font-size:28px;margin:12px 0 3px}
 .login .primary {margin-top:6px}
 label,legend,.readonly {font-size:14px;color:#ced4dd;display:block}
-input:not([type=radio]) {
+input:not([type=radio]):not([type=checkbox]),:where(.diagnostics) select {
   display:block;width:100%;min-width:0;height:45px;margin-top:8px;color:var(--ink);background:var(--field);
   border:1px solid #414751;border-radius:11px;outline:none;padding:0 13px;font-size:15px;
 }
+.diagnostics select {font:inherit;max-width:100%;padding-right:24px}
+.diagnostics select:focus-visible {outline:2px solid var(--gold);outline-offset:2px}
+.diagnostics .filters select,.device-body .line select {width:auto;margin:0}
 input::placeholder {color:#909aa7}
-input:not([type=radio]):focus {border-color:var(--gold);box-shadow:0 0 0 3px #eed5a91c}
+input:not([type=radio]):not([type=checkbox]):focus {border-color:var(--gold);box-shadow:0 0 0 3px #eed5a91c}
 dialog {width:min(548px,calc(100% - 28px));max-height:calc(100dvh - 32px);padding:0;color:var(--ink);background:var(--surface);box-shadow:0 24px 80px #0009,var(--shine);overscroll-behavior:contain;scrollbar-width:thin}
 dialog::backdrop {background:#03060bc7;backdrop-filter:blur(5px)}
 .dialog-inner {padding:24px 28px;display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
@@ -218,14 +215,14 @@ dd code {white-space:pre-wrap}
   .usage span {display:inline;color:var(--muted);margin-right:6px}
   .ledger:not(.compact) article:first-of-type {border-top:0}
 }
-@media(max-width:980px) {
+@media(max-width:1120px) {
   .site-nav {display:grid;grid-template-columns:1fr auto;gap:6px;padding:7px;top:6px;margin-top:8px}
   .brand {justify-self:start;font-size:16px}
   nav {grid-row:2;grid-column:1/-1;justify-content:space-between;min-width:0;overflow-x:auto;scrollbar-width:thin}
   nav button {padding:6px;flex:1 0 auto;min-height:42px}
   .settings {grid-template-columns:1fr}
   .profile {width:100%}
-  input:not([type=radio]) {font-size:16px}
+  input:not([type=radio]):not([type=checkbox]),.diagnostics select {font-size:16px}
 }
 @media(max-width:640px) {
   .site-nav,.workspace {width:calc(100% - 24px)}
@@ -263,10 +260,9 @@ dd code {white-space:pre-wrap}
   .credentials .line {gap:2px;flex-wrap:wrap}
   .quota {font-size:13px;flex-wrap:wrap}
 }
-@media(max-width:445px) {
-  nav {display:grid;grid-template-columns:1fr 1fr 1fr 1.5fr;gap:2px;overflow:visible}
+@media(max-width:610px) {
+  nav {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;overflow:visible}
   nav button {font-size:13px;min-height:34px;padding:4px 2px}
-  nav button:nth-child(6) {grid-column:span 2}
   html {scroll-padding-top:158px}
 }
 @media(max-width:385px) {

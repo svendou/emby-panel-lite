@@ -120,6 +120,7 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 		return err
 	}
 	a.row = id
+	st.Group = playbackGroup{a.Client, a.Network, a.Source, a.Band, a.TargetMbps}
 	st.confirmEffects(t)
 	v.Effect = a.evaluate(v)
 	if err = st.isolate(tx, a, &v, t); err != nil {
