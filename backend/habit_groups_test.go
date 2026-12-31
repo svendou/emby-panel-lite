@@ -117,3 +117,19 @@ func TestHabitsCandidateCache(t *testing.T) {
 		t.Fatal("cache escaped profile")
 	}
 }
+
+func TestSameTitlePrioritizesConfirmedCompletions(t *testing.T) {
+	_, rt := routingTest(t)
+	now := time.Now()
+	done := func(item string) habit { return habit{Item: item, Score: 62, Complete: true, At: now.Add(-time.Hour)} }
+	cache := habitCache{{"src", "high"}: {{"a", []habit{done("1"), done("2"), done("3")}}, {"b", []habit{{Item: "2", Score: 80, At: now.Add(-8 * time.Minute)}}}}}
+	a := attempt{key: "new", summary: summary{Node: 1, Device: "d", Source: "src", Band: "high"}}
+	for _, v := range []habit{{Item: "1", Score: 72, At: now.Add(-5 * time.Minute)}, {Item: "1", Score: 88, Complete: true, At: now.Add(-time.Minute)}} {
+		st := policyState{Habits: []habit{v}}
+		mustOK(t, rt.borrowHabits(&a, &st, now, cache))
+		floor, _, h := st.personalThreshold(0, now)
+		if floor != 62 || h.Finished != 3 || h.Long != 0 || !h.Inherited {
+			t.Fatal(floor, h)
+		}
+	}
+}

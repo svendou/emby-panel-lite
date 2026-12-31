@@ -196,3 +196,25 @@ func TestSourceChangeOrdersSettlement(t *testing.T) {
 		t.Fatal(rows, old.retired, len(rt.active))
 	}
 }
+
+func TestRollbackKeepsOnlyIndependentReplay(t *testing.T) {
+	for _, gap := range []int{20, 92} {
+		s, rt := routingTest(t)
+		now := time.Now()
+		m := mediaContext{identity{Node: 1, Device: "d", Item: "i", Session: "a", Variant: "v"}, "low"}
+		a, _ := rt.pick(m, "src", now)
+		_, err := s.db.Exec("CREATE TRIGGER reject_state BEFORE INSERT ON route_state BEGIN SELECT RAISE(ABORT,'test'); END")
+		mustOK(t, err)
+		rt.report(m.identity, observation{kind: "stop", failed: true}, now.Add(time.Second))
+		var n int
+		mustOK(t, s.db.QueryRow("select count(*) from playback_attempts").Scan(&n))
+		if !rt.writeError.Load() || n != 0 || a.row != 0 || a.evidence.paired || len(rt.retry) != 0 || rt.replays[a.replayKey()].row != 0 {
+			t.Fatal("rollback leaked evidence")
+		}
+		m.Session = "b"
+		b, vps := rt.pick(m, "src", now.Add(time.Duration(gap)*time.Second))
+		if vps != (gap == 20) || b.previous.paired || b.Reason == "retry" {
+			t.Fatal(gap, b.Reason)
+		}
+	}
+}

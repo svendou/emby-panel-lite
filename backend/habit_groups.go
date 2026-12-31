@@ -86,13 +86,35 @@ func (rt *router) borrowHabits(a *attempt, st *policyState, t time.Time, cache h
 	if err != nil {
 		return err
 	}
-	local := map[string]bool{}
-	for _, h := range st.Habits {
-		if t.Sub(h.At) <= 30*24*time.Hour {
-			local[h.Item] = true
-		}
-	}
+	// Dedupe by strength first, then locality, then freshness.
 	byTitle := map[string]habit{}
+	local := map[string]bool{}
+	consider := func(h habit, here bool) {
+		age := t.Sub(h.At)
+		if h.Item == "" || age < retryWindow || age > 30*24*time.Hour || h.Score < 60 || h.Score > 100 {
+			return
+		}
+		if old, ok := byTitle[h.Item]; ok {
+			switch {
+			case old.Complete != h.Complete:
+				if old.Complete {
+					return
+				}
+			case local[h.Item] != here:
+				if !here {
+					return
+				}
+			default:
+				if !h.At.After(old.At) {
+					return
+				}
+			}
+		}
+		byTitle[h.Item], local[h.Item] = h, here
+	}
+	for _, h := range st.Habits {
+		consider(h, true)
+	}
 	used := 0
 	for _, g := range groups {
 		if g.key == a.key {
@@ -103,25 +125,10 @@ func (rt *router) borrowHabits(a *attempt, st *policyState, t time.Time, cache h
 		}
 		used++
 		for _, h := range g.items {
-			age := t.Sub(h.At)
-			if h.Item == "" || local[h.Item] || age < retryWindow || age > 30*24*time.Hour || h.Score < 60 || h.Score > 100 {
-				continue
-			}
-			old, ok := byTitle[h.Item]
-			if !ok || h.At.After(old.At) {
-				byTitle[h.Item] = h
-			}
+			consider(h, false)
 		}
-	}
-	if len(byTitle) == 0 {
-		return nil
 	}
 	merged := policyState{}
-	for _, h := range st.Habits {
-		if age := t.Sub(h.At); age >= retryWindow && age <= 30*24*time.Hour {
-			merged.Habits = append(merged.Habits, h)
-		}
-	}
 	for _, h := range byTitle {
 		merged.Habits = append(merged.Habits, h)
 	}
@@ -143,10 +150,12 @@ func (rt *router) borrowHabits(a *attempt, st *policyState, t time.Time, cache h
 	if home.Floor > 0 && h.Finished < 3 {
 		return nil
 	}
-	var remote policyState
+	var remote, selectedLocal policyState
 	for _, sample := range merged.Habits {
 		if !local[sample.Item] {
 			remote.Habits = append(remote.Habits, sample)
+		} else {
+			selectedLocal.Habits = append(selectedLocal.Habits, sample)
 		}
 	}
 	if len(remote.Habits) == 0 {
@@ -154,7 +163,7 @@ func (rt *router) borrowHabits(a *attempt, st *policyState, t time.Time, cache h
 	}
 	if h.Floor > 0 {
 		if prior := remote.tolerance(t); prior.Finished >= 3 {
-			h.Floor = transitionFloor(prior.Floor, st.Habits, t)
+			h.Floor = transitionFloor(prior.Floor, selectedLocal.Habits, t)
 		}
 		h.Inherited = true
 		st.borrowed = &h

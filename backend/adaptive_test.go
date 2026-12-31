@@ -57,7 +57,7 @@ func TestThreeDistinctEpisodesAtSixty(t *testing.T) {
 	if a.key == key || a.Threshold != 60 || a.CompletedCount != 4 || !a.Tolerance.Inherited || a.DirectStats.Count != 0 {
 		t.Fatal(a.summary)
 	}
-	st.recordQuality(&attempt{summary: summary{Route: "direct"}}, summary{estimate: estimate{Status: "failed"}}, start.Add(2*time.Hour))
+	st.recordQuality(&attempt{summary: summary{Route: "direct"}}, summary{estimate: estimate{Status: "failed"}}, start.Add(2*time.Hour), 0)
 	if len(st.Habits) != 4 {
 		t.Fatal("one failure erased established viewing habits")
 	}
@@ -72,7 +72,7 @@ func TestFalseCompletions(t *testing.T) {
 		v.Confidence = "high"
 		v.Score = 62
 		var st policyState
-		st.recordQuality(&a, summary{estimate: v}, now)
+		st.recordQuality(&a, summary{estimate: v}, now, 0)
 		if len(st.Habits) > 0 {
 			t.Fatal(v)
 		}

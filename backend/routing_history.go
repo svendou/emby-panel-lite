@@ -82,7 +82,7 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	if err != nil {
 		return err
 	}
-	a.row = id
+	var before *beforeFailure
 	st.Group = playbackGroup{a.Client, a.Network, a.Source, a.Band, a.TargetMbps}
 	st.confirmEffects(t)
 	v.Effect = a.evaluate(v)
@@ -92,7 +92,7 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	if a.Route == "direct" && !v.Isolated {
 		st.LastDirect = id
 		if bad {
-			a.evidence.before = &beforeFailure{Failures: st.Failures, Backoff: st.Backoff, Probe: st.ProbeAfter, LastBad: st.LastBad, Recovered: st.Recovered[a.Slot/2]}
+			before = &beforeFailure{Failures: st.Failures, Backoff: st.Backoff, Probe: st.ProbeAfter, LastBad: st.LastBad, Recovered: st.Recovered[a.Slot/2]}
 		}
 	}
 	day := localDay(time.Unix(a.At, 0))
@@ -114,7 +114,7 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	}
 	if !v.Isolated {
 		st.update(a, v, bad, t)
-		st.learn(a, v, t)
+		st.learn(a, v, t, id)
 		st.rememberEffect(a, v, id, t)
 	}
 	if st.Risk && st.ProbeAfter == 0 {
@@ -138,7 +138,10 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	if err = recordResult(tx, id, t, v, a.meter.written()); err != nil {
 		return err
 	}
-	state, _ := json.Marshal(st)
+	state, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
 	_, err = tx.Exec("INSERT OR REPLACE INTO route_state VALUES(?,?,?,?,?)", a.key, a.Node, a.Device, t.Unix(), string(state))
 	if err != nil {
 		return err
@@ -147,11 +150,11 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 		return err
 	}
 	rt.mu.Lock()
+	defer rt.mu.Unlock()
 	rt.lines.observe(a, v, t)
-	rt.mu.Unlock()
+	a.row = id
 	if a.Route == "direct" && !v.Isolated {
-		a.evidence.row = id
-		a.evidence.paired = true
+		a.evidence = retryEvidence{row: id, paired: true, before: before, until: t.Add(retryWindow), slot: a.Slot, score: v.Score, provisional: v.Provisional || v.Confidence != "high" && !bad, variant: a.id.Variant, bad: bad, history: a.historyKey(), day: day}
 	}
 	return nil
 }

@@ -32,6 +32,12 @@ func (st *policyState) observeHabit(a *attempt, v summary, t time.Time) {
 	if !complete && (v.Seconds < 1800 || v.Ratio < .8 || a.q.hadDegradation || v.Covered < .8*a.q.expected) {
 		return
 	}
+	// A partial rewatch must not replace a stronger confirmed completion.
+	if !complete && slices.ContainsFunc(st.Habits, func(h habit) bool {
+		return h.Item == a.id.Item && h.Complete && t.Sub(h.At) >= retryWindow && t.Sub(h.At) <= 30*24*time.Hour
+	}) {
+		return
+	}
 	st.Habits = slices.DeleteFunc(st.Habits, func(h habit) bool { return h.Item == a.id.Item })
 	st.Habits = append(st.Habits, habit{Item: a.id.Item, At: t.UTC(), Score: v.Score, Complete: complete, Startup: v.Startup, StallsPerHour: float64(v.Stalls) * 3600 / v.Seconds})
 	if len(st.Habits) > maxFeedback {

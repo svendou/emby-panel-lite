@@ -689,10 +689,11 @@ func (rt *router) finishLocked(a *attempt, t time.Time) {
 	if !canRetry {
 		v.Recommendation = a.Route
 	}
-	if a.Route == "direct" {
-		a.evidence = retryEvidence{until: t.Add(retryWindow), slot: a.Slot, score: v.Score, provisional: v.Provisional || v.Confidence != "high" && !bad, variant: a.id.Variant, bad: bad, history: a.historyKey(), day: localDay(time.Unix(a.At, 0))}
-	}
 	rt.outside(func() { rt.writeError.Store(rt.save(a, v, t, bad) != nil) })
+	// Quick replay is independent. Only committed direct observations may arm retries.
+	if !a.evidence.paired {
+		return
+	}
 	if canRetry && !v.Isolated && (a.wantsRetry(v) || a.superseded && a.Route == "direct" && v.Status == loadingStatus) && a.id.Item != "" {
 		k := a.override()
 		if _, exists := rt.retry[k]; exists || len(rt.retry) < 256 {

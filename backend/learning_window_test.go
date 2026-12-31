@@ -43,7 +43,7 @@ func TestFaultPressureWithoutAmnesia(t *testing.T) {
 	for _, status := range []string{"suspected_stall", loadingStatus, "failed", "degraded"} {
 		v := summary{estimate: estimate{Status: status}}
 		st.update(a, v, v.bad(), now)
-		st.learn(a, v, now)
+		st.learn(a, v, now, 0)
 		if status == "degraded" {
 			check(now, 65)
 		} else {

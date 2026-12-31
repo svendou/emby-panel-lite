@@ -121,9 +121,9 @@ func (st *policyState) threshold(slot int, now time.Time) (int, int) {
 	return max(minThreshold, min(maxThreshold, initialThreshold+delta)), n
 }
 
-func (st *policyState) learn(a *attempt, v summary, now time.Time) {
+func (st *policyState) learn(a *attempt, v summary, now time.Time, row int64) {
 	st.confirmWatches(now)
-	st.recordQuality(a, v, now)
+	st.recordQuality(a, v, now, row)
 	if a.acceptedWatch(v) {
 		// Never evict confirmed observations while a quick retry is possible.
 		st.Pending = append(st.Pending, pendingWatch{viewFeedback{now.UTC(), v.Score - initialThreshold}, a.Slot, a.id.Item})

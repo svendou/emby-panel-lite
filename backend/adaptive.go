@@ -101,14 +101,14 @@ func (st *policyState) revokeReplay(item string, t time.Time) bool {
 	})
 	return len(st.Habits) != before
 }
-func (st *policyState) recordQuality(a *attempt, v summary, t time.Time) {
+func (st *policyState) recordQuality(a *attempt, v summary, t time.Time, row int64) {
 	if a.Route == "direct" {
 		st.observeHabit(a, v, t)
 	}
 	if v.Provisional || v.Score < 0 || v.LogOnly {
 		return
 	}
-	st.Recent = append(st.Recent, routeSample{ID: a.row, Item: a.id.Item, Good: v.Status == "healthy", Route: a.Route, Score: v.Score, Bad: v.bad(), At: t.Unix()})
+	st.Recent = append(st.Recent, routeSample{ID: row, Item: a.id.Item, Good: v.Status == "healthy", Route: a.Route, Score: v.Score, Bad: v.bad(), At: t.Unix()})
 	if len(st.Recent) > 40 {
 		st.Recent = st.Recent[1:]
 	}

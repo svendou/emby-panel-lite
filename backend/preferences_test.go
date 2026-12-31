@@ -134,13 +134,13 @@ func TestFeedbackBoundsAndExpiry(t *testing.T) {
 	}
 	a := attempt{id: identity{Item: "x"}, summary: summary{Device: "d", Route: "direct", Slot: 12}}
 	v := summary{estimate: estimate{Status: "observe", Seconds: 600, Confidence: "high", Ratio: .85, Score: 77}}
-	st.learn(&a, v, now)
+	st.learn(&a, v, now, 0)
 	a.stopped = true
 	v.Seconds = 599
-	st.learn(&a, v, now)
+	st.learn(&a, v, now, 0)
 	v.Seconds = 600
 	v.Status = "degraded"
-	st.learn(&a, v, now)
+	st.learn(&a, v, now, 0)
 	if len(st.Preferences[12]) != 0 || len(st.Pending) != 0 {
 		t.Fatal("weak feedback")
 	}
@@ -185,13 +185,13 @@ func TestPendingWatchesPreserveConfirmedHistory(t *testing.T) {
 	a := attempt{id: identity{Item: "a"}, stopped: true, summary: summary{Device: "d", Route: "direct", Slot: 8}}
 	v := summary{estimate: estimate{Status: "observe", Seconds: 600, Confidence: "high", Ratio: .85, Score: 77}}
 	first := st.Preferences[8][0]
-	st.learn(&a, v, now)
+	st.learn(&a, v, now, 0)
 	st.confirmWatches(now.Add(retryWindow - time.Second))
 	if _, n := st.threshold(8, now); n != maxFeedback || !st.withdraw("a") || st.Preferences[8][0] != first {
 		t.Fatal(st)
 	}
 	a.id.Item = ""
-	st.learn(&a, v, now)
+	st.learn(&a, v, now, 0)
 	st.confirmWatches(now.Add(retryWindow))
 	if len(st.Pending) != 0 || len(st.Preferences[8]) != maxFeedback || st.Preferences[8][0] == first {
 		t.Fatal("watch without item ID failed")
