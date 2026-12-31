@@ -149,7 +149,7 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 						if resp.StatusCode == http.StatusPartialContent {
 							header = r.Header.Get("Range")
 						}
-						counted.session.meter.begin(time.Now(), header)
+						counted.flow = counted.session.meter.begin(time.Now(), header)
 					}
 				}
 			}
@@ -194,7 +194,7 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 	defer func() {
 		if counted.relay != nil {
 			if counted.session != nil {
-				counted.session.meter.end()
+				counted.session.meter.end(counted.flow)
 			}
 			counted.relay.concurrent.Add(-1)
 		}

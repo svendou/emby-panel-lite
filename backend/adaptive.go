@@ -140,9 +140,13 @@ type delivery struct {
 	buckets [10]struct{ at, bytes int64 }
 }
 
-func (d *delivery) add(t time.Time, n int) {
+func (d *delivery) add(t time.Time, n int) { d.writeFlow(nil, t, n) }
+func (d *delivery) writeFlow(flow *relayFlow, t time.Time, n int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if flow != nil && n > 0 && t.After(flow.lastWrite) {
+		flow.lastWrite = t
+	}
 	sec := t.Unix()
 	b := &d.buckets[sec%10]
 	if b.at != sec {

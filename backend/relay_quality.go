@@ -19,7 +19,11 @@ func (q *quality) recordSeek(seconds float64) {
 
 // Request offsets are transient. Store only counts and the resulting
 // diagnosis in the playback summary, never URLs or Range headers.
+type relayFlow struct{ lastWrite time.Time }
+
 type relayTracker struct {
+	flows map[*relayFlow]struct{}
+
 	active                          int
 	started, ignoreUntil, lastRange time.Time
 	prevStart, prevEnd              int64
@@ -43,18 +47,37 @@ func relaySpan(header string) (int64, int64, bool) {
 	end, err := strconv.ParseUint(last, 10, 63)
 	return int64(start), int64(end), err == nil && end >= start
 }
-func (d *delivery) begin(t time.Time, header string) {
+
+// A replacement can start while the previous proxy is still unwinding.
+// A live parallel reader always wins over this heuristic.
+func (r *relayTracker) quiet(t time.Time) bool {
+	for f := range r.flows {
+		if t.Sub(f.lastWrite) < 2*time.Second {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *delivery) begin(t time.Time, header string) *relayFlow {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	r := &d.tracker
 	if r.active == 0 {
 		r.started = t
 	}
-	r.active++
 	start, end, ok := relaySpan(header)
-	if !ok || r.active > 1 || t.Before(r.ignoreUntil) {
+	overlap := r.active > 0
+	replacement := overlap && ok && !r.lastRange.IsZero() && start <= r.prevStart && r.quiet(t)
+	if r.flows == nil {
+		r.flows = make(map[*relayFlow]struct{})
+	}
+	flow := &relayFlow{t}
+	r.flows[flow] = struct{}{}
+	r.active = len(r.flows)
+	if !ok || t.Before(r.ignoreUntil) || overlap && !replacement {
 		r.lastRange = time.Time{}
-		return
+		return flow
 	}
 	if dt := t.Sub(r.lastRange); !r.lastRange.IsZero() && dt >= 0 && dt <= 30*time.Second {
 		// Open ranges have no known endpoint. A forward offset can simply be
@@ -65,13 +88,13 @@ func (d *delivery) begin(t time.Time, header string) {
 		}
 	}
 	r.prevStart, r.prevEnd, r.lastRange = start, end, t
+	return flow
 }
-func (d *delivery) end() {
+func (d *delivery) end(flow *relayFlow) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.tracker.active > 0 {
-		d.tracker.active--
-	}
+	delete(d.tracker.flows, flow)
+	d.tracker.active = len(d.tracker.flows)
 }
 func (d *delivery) interrupt(t time.Time) {
 	d.mu.Lock()
@@ -111,7 +134,7 @@ func (a *attempt) relayEvidence(v *summary, t time.Time) {
 	}
 	var repeated bool
 	v.RangeRestarts, repeated, v.SlowRelay = a.meter.signals(t, a.TargetMbps)
-	if a.q.paused || !a.q.seekAt.IsZero() || v.bad() || v.Completed {
+	if a.q.paused || !a.q.seekAt.IsZero() || v.Status == "failed" || v.Completed {
 		return
 	}
 	// A network symptom must coincide with sustained lack of playback
@@ -129,7 +152,15 @@ func (a *attempt) relayEvidence(v *summary, t time.Time) {
 	default:
 		return
 	}
+	if v.bad() {
+		return
+	}
 	v.Status = "suspected_stall"
+	// The quality evaluator already caps scores after 15s of severe
+	// stagnation. Classify the confirmed relay fault consistently.
+	if !v.Provisional && v.Score >= 0 && v.Severe {
+		v.Status = "degraded"
+	}
 	// A warning describes the current transfer, not the maturity of the sample.
 	if v.Provisional || v.Score < 0 {
 		v.Provisional = true

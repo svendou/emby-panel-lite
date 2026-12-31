@@ -11,6 +11,7 @@ type countingResponseWriter struct {
 	bytes   int64
 	relay   *router
 	session *attempt
+	flow    *relayFlow
 }
 
 func (w *countingResponseWriter) Write(p []byte) (int, error) {
@@ -20,7 +21,7 @@ func (w *countingResponseWriter) Write(p []byte) (int, error) {
 		now := time.Now()
 		w.relay.upload.add(now, n)
 		if w.session != nil {
-			w.session.meter.add(now, n)
+			w.session.meter.writeFlow(w.flow, now, n)
 		}
 	}
 	return n, err

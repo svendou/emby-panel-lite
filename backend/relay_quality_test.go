@@ -23,7 +23,7 @@ func TestSeekPercentile(t *testing.T) {
 func TestRelayEvidence(t *testing.T) {
 	now := time.Now()
 	a := &attempt{summary: summary{Route: "vps", TargetMbps: 20}, rules: rulesFor("low")}
-	a.meter.begin(now.Add(-11*time.Second), "bytes=0-")
+	flow := a.meter.begin(now.Add(-11*time.Second), "bytes=0-")
 	for i := 0; i < 10; i++ {
 		a.meter.add(now.Add(time.Duration(-i)*time.Second), 125000)
 	}
@@ -39,7 +39,7 @@ func TestRelayEvidence(t *testing.T) {
 		t.Fatal(v)
 	}
 	a.q.paused = false
-	a.meter.end()
+	a.meter.end(flow)
 	if v := a.display(now, false); v.SlowRelay || v.RelaySignal != "" {
 		t.Fatal(v)
 	}
@@ -61,15 +61,13 @@ func TestRangeDiscontinuities(t *testing.T) {
 	now := time.Now()
 	var d delivery
 	for _, h := range []string{"bytes=0-4095", "bytes=4096-8191", "bytes=8192-", "bytes=16384-", "bytes=0-1", "bytes=0-9000,9001-"} {
-		d.begin(now, h)
-		d.end()
+		d.end(d.begin(now, h))
 	}
 	if n, _, _ := d.signals(now, 0); n != 0 {
 		t.Fatal(n)
 	}
 	for i := 0; i < 4; i++ {
-		d.begin(now, "bytes=32768-")
-		d.end()
+		d.end(d.begin(now, "bytes=32768-"))
 	}
 	if n, frequent, _ := d.signals(now, 0); n != 3 || !frequent {
 		t.Fatal(n, frequent)
@@ -115,5 +113,59 @@ func TestRelayWarningKeepsFormalScore(t *testing.T) {
 	st := rt.load(a.key)
 	if score != v.Score || grade == "insufficient" || grade == "" || st.stats("vps", end).Count != 1 || st.BothUntil <= end.Unix() {
 		t.Fatal(score, grade, st)
+	}
+}
+
+func TestOverlappingRangeReplacement(t *testing.T) {
+	for _, scenario := range []string{"idle", "live", "forward", "seek", "pause"} {
+		t.Run(scenario, func(t *testing.T) {
+			now := time.Now()
+			a := &attempt{summary: summary{Route: "vps"}, rules: rulesFor("low")}
+			d := &a.meter
+			prev := d.begin(now, "bytes=65536-")
+			for i := 1; i <= 3; i++ {
+				at := now.Add(time.Duration(i) * 3 * time.Second)
+				if scenario == "live" {
+					d.writeFlow(prev, at.Add(-time.Second), 1024)
+				}
+				if scenario == "seek" {
+					d.interrupt(at)
+				}
+				h := "bytes=65536-"
+				if scenario == "forward" {
+					h = "bytes=131072-"
+				}
+				next := d.begin(at, h)
+				d.end(prev)
+				prev = next
+			}
+			n, frequent, _ := d.signals(now.Add(10*time.Second), 0)
+			if (scenario == "idle" || scenario == "pause") != frequent || frequent && n != 3 {
+				t.Fatal(n, frequent)
+			}
+			if v := a.display(now.Add(10*time.Second), false); v.RelaySignal != "" {
+				t.Fatal("healthy progress flagged")
+			}
+			a.q = quality{samples: 24, seconds: 240, expected: 240, advance: 225, positive: true, earlyStall: true, severeSeconds: 15, paused: scenario == "pause"}
+			a.q.window[0] = interval{35, 50}
+			v := a.display(now.Add(10*time.Second), true)
+			if scenario == "idle" {
+				if v.Status != "degraded" || v.Score > 50 || v.Provisional || v.RelaySignal != "reconnect" {
+					t.Fatal(v)
+				}
+				a.stopped = true
+				a.previous = retryEvidence{paired: true, score: 60}
+				a.PreviousScore = &a.previous.score
+				if a.evaluate(v).Grade != "failed" {
+					t.Fatal("missing failure")
+				}
+			} else if v.RelaySignal != "" {
+				t.Fatal(v)
+			}
+			d.end(prev)
+			if len(d.tracker.flows) != 0 || d.tracker.active != 0 {
+				t.Fatal("leaked flow")
+			}
+		})
 	}
 }
