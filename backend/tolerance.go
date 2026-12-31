@@ -17,9 +17,13 @@ type habit struct {
 	Startup, StallsPerHour float64
 }
 
-func (h habit) confirmed(t time.Time) bool {
+func (h habit) inLearningWindow(t time.Time) bool {
 	age := t.Sub(h.At)
-	return age >= retryWindow && age <= 30*24*time.Hour && h.Item != "" && h.Score >= 60 && h.Score <= 100
+	return age >= learningDelay && age <= 30*24*time.Hour
+}
+
+func (h habit) confirmed(t time.Time) bool {
+	return h.inLearningWindow(t) && h.Item != "" && h.Score >= 60 && h.Score <= 100
 }
 
 type tolerance struct {
@@ -41,7 +45,7 @@ func (st *policyState) observeHabit(a *attempt, v summary, t time.Time) {
 	}
 	// A partial rewatch must not replace a stronger confirmed completion.
 	if !complete && slices.ContainsFunc(st.Habits, func(h habit) bool {
-		return h.Item == a.id.Item && h.Complete && t.Sub(h.At) >= retryWindow && t.Sub(h.At) <= 30*24*time.Hour
+		return h.Item == a.id.Item && h.Complete && h.inLearningWindow(t)
 	}) {
 		return
 	}
@@ -64,7 +68,7 @@ func (st *policyState) tolerance(t time.Time) tolerance {
 	var startups, stalls []float64
 	var newest time.Time
 	for _, h := range st.Habits {
-		if age := t.Sub(h.At); age < retryWindow || age > 30*24*time.Hour {
+		if !h.inLearningWindow(t) {
 			continue
 		}
 		if h.Complete {

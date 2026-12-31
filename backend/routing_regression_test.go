@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func TestRetryAndFailedRelay(t *testing.T) {
+func TestReplayAndFailedRelay(t *testing.T) {
 	for _, kind := range []string{"start", "progress"} {
 		t.Run(kind, func(t *testing.T) {
 			_, rt := routingTest(t)
@@ -18,10 +18,11 @@ func TestRetryAndFailedRelay(t *testing.T) {
 			m := mediaContext{identity{Node: 1, Device: "client", Item: "episode", Session: "one"}, "low"}
 			rt.pick(m, "cdn", at)
 			rt.report(m.identity, observation{kind: kind, failed: true}, at)
+			rt.report(m.identity, observation{kind: "stop"}, at)
 			m.Session = "two"
 			rt.report(m.identity, observation{kind: "start"}, at.Add(time.Second))
 			a, relay := rt.pick(m, "cdn", at.Add(2*time.Second))
-			if !relay || a.Reason != "retry" || len(rt.active) != 1 {
+			if !relay || a.Reason != "replay" || len(rt.active) != 1 {
 				t.Fatal("lost retry", a)
 			}
 			rt.report(m.identity, observation{kind: "stop", failed: true}, at.Add(3*time.Second))
@@ -51,7 +52,7 @@ func TestRangeRenewalAndSparseSamples(t *testing.T) {
 		rt.report(m.identity, observation{kind: kind, rate: 1, valid: true, position: float64(i)}, at.Add(time.Duration(34+i*10)*time.Second))
 	}
 	rt.finish(a, at.Add(time.Minute))
-	if len(rt.retry) != 0 || rt.load(a.key).Total != 0 {
+	if rt.load(a.key).Total != 0 {
 		t.Fatal("learned from short view")
 	}
 }
@@ -226,7 +227,7 @@ func TestRejectedReportIgnored(t *testing.T) {
 	}
 }
 
-func TestIdleRetryWindow(t *testing.T) {
+func TestIdleWithoutStopDoesNotTriggerReplay(t *testing.T) {
 	for _, gap := range []int{19, 31, 119, 179, 181} {
 		for _, startFirst := range []bool{true, false} {
 			_, rt := routingTest(t)
@@ -239,7 +240,7 @@ func TestIdleRetryWindow(t *testing.T) {
 				rt.report(m.identity, observation{kind: "start"}, later)
 			}
 			a, relay := rt.pick(m, "cdn", later)
-			if relay != (gap < 180) || len(rt.active) != 1 {
+			if relay || a.QuickReplay || len(rt.active) != 1 {
 				t.Fatal(gap, startFirst, a)
 			}
 		}
@@ -371,7 +372,7 @@ func TestSourceLockAndLateReport(t *testing.T) {
 		t.Fatal("lost first lock")
 	}
 	rt.report(m.identity, observation{kind: "progress"}, at.Add(22*time.Second))
-	if a := pick("A", 23); a.Route != "vps" {
+	if a := pick("A", 23); a == first || a.Route != "direct" || a.QuickReplay {
 		t.Fatal(a)
 	}
 }
@@ -413,5 +414,29 @@ func TestProbeRangesBeforeManifestRewrite(t *testing.T) {
 	getMedia(t, s, link, "bytes=-1048576", 302)
 	if len(s.smart.active) != 1 {
 		t.Fatal("lost suffix range")
+	}
+}
+
+func TestSlowStartupDoesNotExtendExplicitReplay(t *testing.T) {
+	for _, gap := range []time.Duration{time.Minute, time.Minute + 1, 61 * time.Second, 87 * time.Second, 179 * time.Second} {
+		_, rt := routingTest(t)
+		start := time.Date(2026, 12, 28, 15, 32, 58, 0, viewZone)
+		m := replayMedia()
+		a, _ := rt.pick(m, "cdn", start)
+		rt.report(m.identity, observation{kind: "start", valid: true, rate: 1}, start)
+		stop := start.Add(339 * time.Second)
+		for i := 0; i <= 20; i++ {
+			rt.report(m.identity, observation{kind: "progress", valid: true, rate: 1, position: float64(16*i + 1)}, start.Add(time.Duration(19+i*16)*time.Second))
+		}
+		rt.report(m.identity, observation{kind: "stop"}, stop)
+		if v := a.current(); v.Status != "observe" || v.Startup < 18 || v.Score >= a.Threshold || v.Recommendation != "direct" {
+			t.Fatal(v)
+		}
+		m.Session = "resume"
+		b, relay := rt.pick(m, "cdn", stop.Add(gap))
+		want := gap <= time.Minute
+		if relay != want || b.QuickReplay != want || (b.Reason == "replay") != want || b.previous.paired != want || !want && (b.Adjustment != nil || b.PreviousScore != nil) {
+			t.Fatal(gap, b.summary)
+		}
 	}
 }

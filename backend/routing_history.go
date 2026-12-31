@@ -170,7 +170,7 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	rt.lines.observe(a, v, t)
 	a.row = id
 	if a.Route == "direct" && !v.Isolated {
-		a.evidence = retryEvidence{row: id, paired: true, before: before, until: t.Add(retryWindow), slot: a.Slot, score: v.Score, fixed: a.fixedRoute(), provisional: v.Provisional || v.Confidence != "high" && !bad, variant: a.id.Variant, bad: bad, history: a.historyKey(), day: day}
+		a.evidence = replayEvidence{row: id, paired: true, before: before, at: t, slot: a.Slot, score: v.Score, fixed: a.fixedRoute(), provisional: v.Provisional || v.Confidence != "high" && !bad, variant: a.id.Variant, bad: bad, history: a.historyKey(), day: day}
 	}
 	return nil
 }

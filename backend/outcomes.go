@@ -67,7 +67,7 @@ func (st *policyState) rememberEffect(a *attempt, v summary, id int64, t time.Ti
 		return
 	}
 	e := verifiedSwitch{ID: id, At: t.Unix(), Grade: v.Effect.Grade, Slot: a.previous.slot}
-	if (e.Grade == "effective" || e.Grade == "strong") && a.improvedRetry(v) {
+	if (e.Grade == "effective" || e.Grade == "strong") && a.improvedReplay(v) {
 		e.Feedback = min(maxThreshold-initialThreshold, v.Score-a.previous.score)
 	}
 	st.Effects = append(st.Effects, e)
@@ -153,7 +153,7 @@ func (rt *router) reopenRelay(stop lastStop, k replayKey) error {
 	return nil
 }
 
-// Retain a small undo record only for the retry window. Never revert a
+// Retain a small undo record only for the replay window. Never revert a
 // newer observation when a long relay completes after another direct play.
 type beforeFailure struct {
 	Failures, Backoff int
@@ -216,6 +216,6 @@ func (st *policyState) isolate(tx *sql.Tx, a *attempt, v *summary, t time.Time) 
 	if _, err := tx.Exec("DELETE FROM route_days WHERE k=? AND day=? AND total=0", p.history, p.day); err != nil {
 		return err
 	}
-	_, err := tx.Exec("UPDATE playback_attempts SET summary=json_set(summary,'$.Isolated',json('true')) WHERE id=? AND node=? AND device=? AND at=? AND json_valid(summary)", p.row, a.Node, a.Device, p.until.Add(-retryWindow).Unix())
+	_, err := tx.Exec("UPDATE playback_attempts SET summary=json_set(summary,'$.Isolated',json('true')) WHERE id=? AND node=? AND device=? AND at=? AND json_valid(summary)", p.row, a.Node, a.Device, p.at.Unix())
 	return err
 }

@@ -194,7 +194,7 @@ func TestBoundedLearning(t *testing.T) {
 		t.Fatal(len(rt.active))
 	}
 	rt.expire(now.Add(3 * time.Minute))
-	if len(rt.active) != 0 || len(rt.retry) != 0 {
+	if len(rt.active) != 0 || len(rt.replays) != 0 {
 		t.Fatal("retained sessions")
 	}
 	var stats runtime.MemStats

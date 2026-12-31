@@ -33,11 +33,13 @@ func migrateRouting(db *sql.DB) error {
  INSERT OR REPLACE INTO traffic_size SELECT 1,count(*) FROM traffic_events;
  CREATE TABLE IF NOT EXISTS traffic_hourly(node_id INTEGER,day TEXT,hour INTEGER,bytes INTEGER,PRIMARY KEY(day,hour,node_id));
  CREATE TRIGGER IF NOT EXISTS cleanup_node_hours AFTER DELETE ON nodes BEGIN DELETE FROM traffic_hourly WHERE node_id=old.id; END;
+ CREATE TABLE IF NOT EXISTS traffic_intervals(node_id INTEGER,bucket INTEGER,bytes INTEGER,requests INTEGER,PRIMARY KEY(bucket,node_id));
+ CREATE TRIGGER IF NOT EXISTS cleanup_node_intervals AFTER DELETE ON nodes BEGIN DELETE FROM traffic_intervals WHERE node_id=old.id; END;
  DROP TRIGGER IF EXISTS traffic_limit;
  CREATE TRIGGER traffic_limit BEFORE INSERT ON traffic_events WHEN (SELECT n FROM traffic_size WHERE id=1)>=200000
  BEGIN
- INSERT INTO traffic_hourly VALUES(new.node_id,date(new.created_at),CAST(strftime('%H',new.created_at) AS INTEGER),new.bytes)
- ON CONFLICT(day,hour,node_id) DO UPDATE SET bytes=bytes+excluded.bytes;
+ INSERT INTO traffic_intervals VALUES(new.node_id,` + trafficBucketSQL("new.created_at") + `,new.bytes,1)
+ ON CONFLICT(bucket,node_id) DO UPDATE SET bytes=bytes+excluded.bytes,requests=requests+1;
  INSERT INTO traffic_daily VALUES(new.node_id,date(new.created_at),new.bytes,1)
  ON CONFLICT(node_id,day) DO UPDATE SET bytes=bytes+excluded.bytes,requests=requests+1;
  SELECT RAISE(IGNORE);
@@ -125,10 +127,10 @@ func compactTraffic(db *sql.DB, pressure bool) (int64, error) {
 	}
 	bound := time.Now().UTC().AddDate(0, 0, days).Format("2006-01-02 15:04:05")
 	batch := "SELECT id FROM traffic_events WHERE created_at < ? ORDER BY created_at,id LIMIT 1000"
-	// Keep today's hourly resolution when storage pressure compacts recent events.
-	_, err = tx.Exec(`INSERT INTO traffic_hourly SELECT node_id,date(created_at),CAST(strftime('%H',created_at) AS INTEGER),SUM(bytes)
- FROM traffic_events WHERE created_at>=date('now') AND id IN (`+batch+`) GROUP BY node_id,date(created_at),strftime('%H',created_at)
- ON CONFLICT(day,hour,node_id) DO UPDATE SET bytes=bytes+excluded.bytes`, bound)
+	// Keep five-minute totals for the full trend window, including its first partial UTC day.
+	_, err = tx.Exec(`INSERT INTO traffic_intervals SELECT node_id,`+trafficBucketSQL("created_at")+` AS bucket,SUM(bytes),COUNT(*)
+ FROM traffic_events WHERE created_at>=date('now','-7 days') AND id IN (`+batch+`) GROUP BY node_id,2
+ ON CONFLICT(bucket,node_id) DO UPDATE SET bytes=bytes+excluded.bytes,requests=requests+excluded.requests`, bound)
 	if err != nil {
 		return 0, err
 	}
@@ -202,7 +204,8 @@ func (rt *router) clean(ctx context.Context) error {
 	}
 	today := localDay(time.Now())
 	for _, q := range []string{
-		"DELETE FROM traffic_hourly WHERE day<date('now')",
+		"DELETE FROM traffic_hourly WHERE day<date('now','-7 days')",
+		"DELETE FROM traffic_intervals WHERE bucket<unixepoch(date('now','-7 days'))",
 		"DELETE FROM traffic_daily WHERE day<date('now','-179 days')",
 		"DELETE FROM playback_attempts WHERE at<=unixepoch('now','-1 day')",
 		"DELETE FROM route_results WHERE at<" + strconv.FormatInt(dayStart(today-6), 10),

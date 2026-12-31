@@ -15,7 +15,7 @@ func TestEarlyStallRetry(t *testing.T) {
 		name              string
 		elapsed, position float64
 		score             int
-		retry             bool
+		issue             bool
 	}{
 		{"slow-load", 56.6177, 1, 11, true}, {"reopen", 15.4273, 2, 16, true}, {"frozen", 16, 0, 4, true},
 		{"brief", 14, 1, 20, false}, {"normal", 15, 15, 100, false},
@@ -32,7 +32,7 @@ func TestEarlyStallRetry(t *testing.T) {
 			at := t0.Add(time.Duration(tc.elapsed * 1e9))
 			rt.report(m.identity, observation{kind: "progress", valid: true, position: tc.position, rate: 1}, at)
 			v := a.current()
-			if !v.Provisional || v.Score != tc.score || v.Confidence != "low" || a.wantsRetry(v) != tc.retry {
+			if !v.Provisional || v.Score != tc.score || v.Confidence != "low" || a.hasDirectIssue(v) != tc.issue {
 				t.Fatal(v)
 			}
 			if a2, vps := rt.pick(m, "cdn", at); a2 != a || vps {
@@ -52,7 +52,7 @@ func TestEarlyStallRetry(t *testing.T) {
 			}
 			m.Session = "two"
 			second, vps := rt.pick(m, "cdn", at.Add(5*time.Second))
-			if !vps || !second.QuickReplay || (second.Reason == "retry") != tc.retry {
+			if !vps || !second.QuickReplay || second.Reason != "replay" {
 				t.Fatal(second)
 			}
 			rt.report(m.identity, observation{kind: "stop"}, at.Add(6*time.Second))
@@ -107,11 +107,11 @@ func TestEarlyStallIsolation(t *testing.T) {
 			case "source":
 				source = "other"
 			case "expired":
-				at = at.Add(retryWindow)
+				at = at.Add(learningDelay)
 			}
-			// Exercise quality-based retry independently of explicit quick replay.
+			// A weak score cannot extend the explicit replay window.
 			_, relay := rt.pick(m, source, at.Add(replayWindow+time.Second))
-			if relay != (change == "missing-stop") {
+			if relay {
 				t.Fatal(change, relay)
 			}
 		})
@@ -232,7 +232,7 @@ func TestProvisionalRetryNeverTrainsThreshold(t *testing.T) {
 	rt.report(m.identity, observation{kind: "start", rate: 1, valid: true}, at)
 	rt.report(m.identity, observation{kind: "progress", rate: 1, valid: true, position: 45}, at.Add(45*time.Second))
 	rt.report(m.identity, observation{kind: "progress", rate: 1, valid: true, position: 48}, at.Add(time.Minute))
-	if v := a.current(); !v.Provisional || v.Score != 45 || !a.wantsRetry(v) {
+	if v := a.current(); !v.Provisional || v.Score != 45 || !a.hasDirectIssue(v) {
 		t.Fatal(v)
 	}
 	rt.report(m.identity, observation{kind: "stop"}, at.Add(61*time.Second))
@@ -254,7 +254,7 @@ func TestProgressWithoutExternalRoute(t *testing.T) {
 			rt.report(id, observation{kind: "stop"}, at.Add(time.Minute))
 		}
 		body := request(t, rt.api, "GET", "/api/routing", "", 200)
-		if !strings.Contains(body, `"Score":11`) || !strings.Contains(body, `"Provisional":true`) || !strings.Contains(body, `"Route":""`) || len(rt.retry) != 0 {
+		if !strings.Contains(body, `"Score":11`) || !strings.Contains(body, `"Provisional":true`) || !strings.Contains(body, `"Route":""`) || (len(rt.replays) == 1) != stopped {
 			t.Fatal(body)
 		}
 	}
@@ -333,7 +333,7 @@ func TestIncompleteSmartHistory(t *testing.T) {
 			t.Fatal(table, count)
 		}
 	}
-	if len(rt.retry) != 0 {
+	if len(rt.replays) != 0 {
 		t.Fatal("retry armed")
 	}
 }

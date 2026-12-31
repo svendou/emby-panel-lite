@@ -8,22 +8,23 @@ import (
 
 func TestTrafficHoursAndCompaction(t *testing.T) {
 	s, _ := routingTest(t)
-	now := time.Now().UTC()
-	date := now.Format("2006-01-02")
+	now := time.Now().In(trafficZone)
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, trafficZone)
 	hour := now.Hour()
-	_, err := s.db.Exec(`INSERT INTO traffic_events(node_id,bytes,created_at) VALUES(1,11,?1||' 00:00:00'),(1,17,?2),(1,32,datetime(?1,'-1 day'));
- `, date, now.Format("2006-01-02 15:04:05"))
+	_, err := s.db.Exec(`INSERT INTO traffic_events(node_id,bytes,created_at) VALUES(1,11,?1),(1,17,?2),(1,32,datetime(?1,'-1 day'))`, midnight.UTC().Format(time.DateTime), now.UTC().Format(time.DateTime))
 	mustOK(t, err)
-	check := func(extra int64) {
+	check := func(extra, requests int64) {
 		t.Helper()
-		var v struct {
-			Today, Unassigned float64
-			Hourly            []float64
-			Daily             []struct{ GB float64 }
+		tx, err := s.db.Begin()
+		mustOK(t, err)
+		defer tx.Rollback()
+		v, err := readTrend(tx, now)
+		mustOK(t, err)
+		if len(v.Hourly) != hour+1 || v.Daily[5].GB != bytesToGB(32) || v.Daily[6].GB != v.Today || v.Today != bytesToGB(28+extra) {
+			t.Fatalf("totals: %+v", v)
 		}
-		mustOK(t, json.Unmarshal([]byte(request(t, s.traffic, "GET", "/api/traffic", "", 200)), &v))
-		if len(v.Hourly) != hour+1 || len(v.Daily) != 7 || v.Daily[5].GB != bytesToGB(32) || v.Daily[6].GB != v.Today || v.Today != bytesToGB(28+extra) || v.Unassigned != 0 {
-			t.Fatalf("%+v", v)
+		if v.LegacyGB != 0 || v.PartialRequests || v.Requests != requests || len(v.Intervals) != now.Hour()*12+now.Minute()/5+1 || v.Intervals[0] < bytesToGB(11) {
+			t.Fatalf("intervals: %+v", v)
 		}
 		for i, x := range v.Hourly {
 			want := int64(0)
@@ -38,22 +39,55 @@ func TestTrafficHoursAndCompaction(t *testing.T) {
 			}
 		}
 	}
-	check(0)
+	check(0, 2)
 	_, err = compactTraffic(s.db, true)
 	mustOK(t, err)
-	check(0)
+	check(0, 2)
 	_, err = s.db.Exec("UPDATE traffic_size SET n=200000")
 	mustOK(t, err)
-	mustOK(t, s.writeTraffic(1, 83, false))
-	check(83)
-	mustOK(t, migrateRouting(s.db))
-	check(83)
-	_, err = s.db.Exec("DELETE FROM traffic_hourly WHERE day=?", date)
+	_, err = s.db.Exec("INSERT INTO traffic_events(node_id,bytes,created_at) VALUES(1,83,?)", now.UTC().Format(time.DateTime))
 	mustOK(t, err)
-	var legacy struct{ Unassigned float64 }
-	mustOK(t, json.Unmarshal([]byte(request(t, s.traffic, "GET", "/api/traffic", "", 200)), &legacy))
-	if legacy.Unassigned != bytesToGB(111) {
-		t.Fatal(legacy)
+	check(83, 3)
+	mustOK(t, migrateRouting(s.db))
+	check(83, 3)
+	_, err = s.db.Exec("DELETE FROM nodes WHERE id=1")
+	mustOK(t, err)
+	var n int
+	mustOK(t, s.db.QueryRow("SELECT count(*) FROM traffic_intervals").Scan(&n))
+	if n != 0 {
+		t.Fatal("orphaned intervals")
+	}
+}
+func TestTrafficBeijingBoundaries(t *testing.T) {
+	s, _ := routingTest(t)
+	_, err := s.db.Exec(`INSERT INTO traffic_events(node_id,bytes,created_at) VALUES
+ (1,128,'2026-12-25 15:59:59'),(1,64,'2026-12-25 16:00:00'),
+ (1,32,'2026-12-31 15:59:59'),(1,1,'2026-12-31 16:00:00'),(1,2,'2026-12-31 16:04:59'),
+ (1,4,'2026-12-31 16:05:00'),(1,8,'2027-01-01 07:05:00'),(1,16,'2027-01-01 07:05:01')`)
+	mustOK(t, err)
+	tx, err := s.db.Begin()
+	mustOK(t, err)
+	defer tx.Rollback()
+	now := time.Date(2027, 1, 1, 7, 5, 0, 0, time.UTC)
+	v, err := readTrend(tx, now)
+	mustOK(t, err)
+	if v.Daily[0].GB != bytesToGB(64) || v.Daily[5].GB != bytesToGB(32) || v.Daily[6].Date != "2027-01-01" || v.Today != bytesToGB(15) || v.Requests != 4 || len(v.Intervals) != 182 || v.Intervals[0] != bytesToGB(3) || v.Intervals[1] != bytesToGB(4) || v.Intervals[181] != bytesToGB(8) || len(v.Hourly) != 16 {
+		t.Fatal(v)
+	}
+	_, err = tx.Exec(`INSERT INTO traffic_hourly VALUES(1,'2026-12-31',16,20);
+ INSERT INTO traffic_daily VALUES(1,'2026-12-31',21,5)`)
+	mustOK(t, err)
+	v, err = readTrend(tx, now)
+	mustOK(t, err)
+	if v.Intervals != nil || !v.PartialRequests || !v.PartialToday || v.LegacyGB != bytesToGB(1) || v.Hourly[0] != bytesToGB(27) || v.Today != bytesToGB(35) {
+		t.Fatal(v)
+	}
+	_, err = tx.Exec("DELETE FROM traffic_hourly")
+	mustOK(t, err)
+	v, err = readTrend(tx, now)
+	mustOK(t, err)
+	if !v.PartialToday || !v.PartialRequests || v.LegacyGB != bytesToGB(21) || v.Today != bytesToGB(15) {
+		t.Fatal(v)
 	}
 }
 func TestOptionalTrafficBudget(t *testing.T) {

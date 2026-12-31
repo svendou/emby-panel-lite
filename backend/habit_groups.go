@@ -176,7 +176,7 @@ func (rt *router) borrowHabits(a *attempt, st *policyState, t time.Time, cache h
 func transitionFloor(base int, habits []habit, t time.Time) int {
 	var completed, partial []int
 	for _, v := range habits {
-		if age := t.Sub(v.At); age < retryWindow || age > 30*24*time.Hour {
+		if !v.inLearningWindow(t) {
 			continue
 		}
 		if v.Complete {

@@ -52,7 +52,7 @@ func watchFor(rt *router, m mediaContext, at time.Time, seconds int, speed float
 	rt.report(m.identity, observation{kind: "stop"}, at.Add(time.Duration(seconds)*time.Second))
 	return a
 }
-func TestPersonalThresholdAffectsRetries(t *testing.T) {
+func TestPersonalThresholdDoesNotExtendReplay(t *testing.T) {
 	for _, reopen := range []bool{false, true} {
 		s, rt := routingTest(t)
 		at := time.Date(2026, 12, 28, 8, 0, 0, 0, viewZone)
@@ -62,12 +62,12 @@ func TestPersonalThresholdAffectsRetries(t *testing.T) {
 			start := at.Add(time.Duration(i) * 15 * time.Minute)
 			m.Item = fmt.Sprint(i)
 			a := watchFor(rt, m, start, 600, .85)
-			if a.Threshold != 85 || a.Route != "direct" || !a.wantsRetry(a.current()) {
+			if a.Threshold != 85 || a.Route != "direct" || !a.hasDirectIssue(a.current()) {
 				t.Fatalf("insufficient evidence %+v", a.current())
 			}
 			if reopen {
 				b := watchFor(rt, m, start.Add(11*time.Minute), 180, 1)
-				if b.Route != "vps" || b.Reason != "retry" || b.FeedbackCount != i {
+				if b.Route != "vps" || b.Reason != "replay" || b.FeedbackCount != i {
 					t.Fatal(b)
 				}
 				st := rt.load(a.key)
@@ -81,7 +81,7 @@ func TestPersonalThresholdAffectsRetries(t *testing.T) {
 		now := at.Add(80 * time.Minute)
 		m.Item = "next"
 		a := watchFor(rt, m, now, 60, .85)
-		if a.FeedbackCount != 5 || !a.ThresholdAdjusted || a.Threshold != a.rules.threshold || a.wantsRetry(a.current()) != reopen {
+		if a.FeedbackCount != 5 || !a.ThresholdAdjusted || a.Threshold != a.rules.threshold || a.hasDirectIssue(a.current()) != reopen {
 			t.Fatal(reopen, a.current())
 		}
 		if reopen && a.Threshold != 92 || !reopen && a.Threshold != 74 {
@@ -89,8 +89,8 @@ func TestPersonalThresholdAffectsRetries(t *testing.T) {
 		}
 		// Outside the unconditional replay window only rating evidence applies.
 		_, vps := rt.pick(m, "cdn", now.Add(2*time.Minute+time.Second))
-		if vps != reopen {
-			t.Fatal("threshold had no effect on next route")
+		if vps {
+			t.Fatal("personal threshold extended the replay window")
 		}
 		for _, different := range []mediaContext{{m.identity, "high"}, {identity{Node: 1, Device: "other", Item: "item"}, "low"}} {
 			b, _ := rt.pick(different, "cdn", now.Add(4*time.Minute))
@@ -121,7 +121,7 @@ func TestFeedbackBoundsAndExpiry(t *testing.T) {
 	for _, tc := range []struct {
 		delay time.Duration
 		want  int
-	}{{time.Minute, 75}, {retryWindow, 75}, {7 * 24 * time.Hour, 80}, {31 * 24 * time.Hour, 85}} {
+	}{{time.Minute, 75}, {learningDelay, 75}, {7 * 24 * time.Hour, 80}, {31 * 24 * time.Hour, 85}} {
 		if got, _ := st.threshold(8, now.Add(tc.delay)); got != tc.want {
 			t.Fatal(tc, got)
 		}
@@ -145,8 +145,8 @@ func TestFeedbackBoundsAndExpiry(t *testing.T) {
 		t.Fatal("weak feedback")
 	}
 	a.Route = "vps"
-	a.Reason = "retry"
-	a.previous = retryEvidence{slot: 10, score: 77, paired: true}
+	a.Reason = "replay"
+	a.previous = replayEvidence{slot: 10, score: 77, paired: true}
 	a.stopped = true
 	a.PreviousScore = &a.previous.score
 	observe := func(id int64) {
@@ -186,13 +186,13 @@ func TestPendingWatchesPreserveConfirmedHistory(t *testing.T) {
 	v := summary{estimate: estimate{Status: "observe", Seconds: 600, Confidence: "high", Ratio: .85, Score: 77}}
 	first := st.Preferences[8][0]
 	st.learn(&a, v, now, 0)
-	st.confirmWatches(now.Add(retryWindow - time.Second))
+	st.confirmWatches(now.Add(learningDelay - time.Second))
 	if _, n := st.threshold(8, now); n != maxFeedback || !st.withdraw("a") || st.Preferences[8][0] != first {
 		t.Fatal(st)
 	}
 	a.id.Item = ""
 	st.learn(&a, v, now, 0)
-	st.confirmWatches(now.Add(retryWindow))
+	st.confirmWatches(now.Add(learningDelay))
 	if len(st.Pending) != 0 || len(st.Preferences[8]) != maxFeedback || st.Preferences[8][0] == first {
 		t.Fatal("watch without item ID failed")
 	}
@@ -216,7 +216,6 @@ func TestBlockedRelayRevokesWatch(t *testing.T) {
 	}
 	st.ProbeAfter = at.Add(15 * time.Minute).Unix()
 	mustOK(t, rt.updateRouteState(a.key, st))
-	delete(rt.retry, a.override())
 	b, relay := rt.pick(m, "cdn", at.Add(11*time.Minute+time.Second))
 	if !relay || b.Reason != "blocked" || len(rt.load(a.key).Pending) != 0 {
 		t.Fatal(b)

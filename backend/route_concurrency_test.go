@@ -31,7 +31,7 @@ func TestPressureEvictsOnlyIdle(t *testing.T) {
 	}
 	var n int
 	mustOK(t, rt.db.QueryRow("SELECT count(*) FROM playback_attempts WHERE summary->>'LogOnly'=1").Scan(&n))
-	if n != 1 || len(rt.retry) != 0 || len(rt.replays) != 0 {
+	if n != 1 || len(rt.replays) != 0 {
 		t.Fatal(n)
 	}
 }
@@ -91,16 +91,16 @@ func TestConcurrentRangeSelectionOnce(t *testing.T) {
 	}
 	wg.Wait()
 	for _, a := range attempts {
-		if a == nil || a != attempts[0] || a.Route != "vps" || a.Reason != "retry" {
+		if a == nil || a != attempts[0] || a.Route != "vps" || a.Reason != "replay" {
 			t.Fatal("duplicate decision")
 		}
 	}
-	if len(rt.active) != 1 || len(rt.retry) != 0 || len(rt.replays) != 0 {
+	if len(rt.active) != 1 || len(rt.replays) != 0 {
 		t.Fatal("consumed retry")
 	}
 }
 func TestRestartBriefState(t *testing.T) {
-	for _, gap := range []int{20, 90, 181, 1801} {
+	for _, gap := range []int{20, 60, 61, 90, 181, 1801} {
 		s, rt := routingTest(t)
 		now := time.Now()
 		m := mediaContext{identity{Node: 1, Device: "d", Item: "episode", Session: "one", network: "home", Variant: "main"}, "low"}
@@ -110,24 +110,29 @@ func TestRestartBriefState(t *testing.T) {
 		k := healthKey{1, "home", "cdn", "low"}
 		rt.lines.reserveProbe(k, now)
 		mustOK(t, rt.checkpoint(context.Background(), now))
+		// A pre-upgrade checkpoint may contain an unexpired fault hint.
+		_, err := s.db.Exec(`UPDATE route_checkpoint SET state=json_set(state,'$.Retries',json_array(json_object(
+ 'Device','d','Item','episode','Source','cdn','Band','low','Network','home',
+ 'Evidence',json_set(json_extract(state,'$.Stops[0].Evidence'),'$.Until',?))))`, now.Add(3*time.Minute).Format(time.RFC3339Nano))
+		mustOK(t, err)
 		at := now.Add(time.Duration(gap) * time.Second)
 		next, err := newRouter(s.db)
 		mustOK(t, err)
 		mustOK(t, next.restoreCheckpoint(at))
-		if (len(next.replays) > 0) != (gap <= 60) || (len(next.retry) > 0) != (gap < 180) || (next.lines.read(k, at) != nil) != (gap < 1800) || (next.lines.probes[k] > 0) != (gap < 120) {
+		if (len(next.replays) > 0) != (gap <= 60) || (next.lines.read(k, at) != nil) != (gap < 1800) || (next.lines.probes[k] > 0) != (gap < 120) {
 			t.Fatal(gap, "expiry")
 		}
 		if gap < 180 {
 			m.Session = "two"
 			a, vps := next.pick(m, "cdn", at)
-			if !vps || a.Reason != "retry" || !a.previous.paired || a.previous.before == nil || a.QuickReplay != (gap <= 60) {
+			if vps != (gap <= 60) || (a.Reason == "replay") != vps || a.previous.paired != vps || (a.previous.before != nil) != vps || a.QuickReplay != vps {
 				t.Fatal(gap, a.summary)
 			}
 		}
 		again, err := newRouter(s.db)
 		mustOK(t, err)
 		mustOK(t, again.restoreCheckpoint(at))
-		if len(again.replays)+len(again.retry)+len(again.lines.samples) != 0 {
+		if len(again.replays)+len(again.lines.samples) != 0 {
 			t.Fatal("used checkpoint twice")
 		}
 	}
@@ -208,7 +213,7 @@ func TestRollbackKeepsOnlyIndependentReplay(t *testing.T) {
 		rt.report(m.identity, observation{kind: "stop", failed: true}, now.Add(time.Second))
 		var n int
 		mustOK(t, s.db.QueryRow("select count(*) from playback_attempts").Scan(&n))
-		if !rt.writeError.Load() || n != 0 || a.row != 0 || a.evidence.paired || len(rt.retry) != 0 || rt.replays[a.replayKey()].row != 0 {
+		if !rt.writeError.Load() || n != 0 || a.row != 0 || a.evidence.paired || rt.replays[a.replayKey()].row != 0 {
 			t.Fatal("rollback leaked evidence")
 		}
 		m.Session = "b"

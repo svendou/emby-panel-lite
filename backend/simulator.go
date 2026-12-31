@@ -9,15 +9,15 @@ import (
 // An empty key denotes a synthetic scenario. A real key is scoped to one
 // enabled smart node. Never invoke pick, open a session or consume a retry.
 type scenario struct {
-	NetworkMode                                  string
-	Snapshot                                     *decisionFacts
-	Node                                         int64
-	Key                                          string
-	Hour                                         int
-	Target                                       float64
-	Replay, Retry, Risk, Blocked, Both, Isolated bool
-	Threshold                                    int
-	Direct, Relay                                routeStats
+	NetworkMode                           string
+	Snapshot                              *decisionFacts
+	Node                                  int64
+	Key                                   string
+	Hour                                  int
+	Target                                float64
+	Replay, Risk, Blocked, Both, Isolated bool
+	Threshold                             int
+	Direct, Relay                         routeStats
 }
 
 func validStats(v routeStats) bool {
@@ -111,7 +111,7 @@ func (rt *router) simulateAPI(w http.ResponseWriter, r *http.Request) {
 		rt.mu.Lock()
 		facts := rt.facts(&a, &st, now, rt.probing(v.Key))
 		facts.NetworkMode, facts.Override = policy.NetworkMode, override
-		facts.Replay, facts.Retry = v.Replay, v.Retry
+		facts.Replay = v.Replay
 		decision := rt.chooseForGroup(&a, &st, facts, now)
 		rt.mu.Unlock()
 		jsonOut(w, decision)
@@ -121,6 +121,6 @@ func (rt *router) simulateAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "模拟设置无效", 400)
 		return
 	}
-	f.Replay, f.Retry = v.Replay, v.Retry
+	f.Replay = v.Replay
 	jsonOut(w, chooseRoute(f))
 }

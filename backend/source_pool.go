@@ -114,7 +114,7 @@ func (pool sourcePool) study(hour int, t time.Time) *sourceStudy {
 			}
 		}
 		for _, r := range g.state.Recent {
-			if age := t.Unix() - r.At; age >= int64(retryWindow/time.Second) && age <= 86400 && r.Item != "" && r.Score >= 0 && r.Score <= 100 && (r.Route == "direct" || r.Route == "vps") {
+			if age := t.Unix() - r.At; age >= int64(learningDelay/time.Second) && age <= 86400 && r.Item != "" && r.Score >= 0 && r.Score <= 100 && (r.Route == "direct" || r.Route == "vps") {
 				plays = append(plays, sourcePlay{g.device, r.effectiveAt(t)})
 			}
 		}

@@ -104,13 +104,10 @@ func TestBenefitRateAndEmergencyPriority(t *testing.T) {
 	check("no_gain")
 	f.Replay = true
 	check("replay")
-	f.Retry = true
-	check("retry")
 	f.Override = "direct"
 	check("manual")
 	f.Override = ""
 	f.Replay = false
-	f.Retry = false
 	f.Helped = 9
 	f.Capacity = 100
 	f.Target = 90

@@ -87,7 +87,7 @@ func TestRelayWarningKeepsFormalScore(t *testing.T) {
 	now := time.Now()
 	a, _ := rt.pick(mediaContext{identity{Node: 1, Device: "d", Item: "item", Session: "s", target: 20}, "low"}, "src", now)
 	a.Route = "vps"
-	a.previous = retryEvidence{paired: true, score: 75}
+	a.previous = replayEvidence{paired: true, score: 75}
 	a.PreviousScore = &a.previous.score
 	for i := 0; i <= 24; i++ {
 		kind := "progress"
@@ -154,7 +154,7 @@ func TestOverlappingRangeReplacement(t *testing.T) {
 					t.Fatal(v)
 				}
 				a.stopped = true
-				a.previous = retryEvidence{paired: true, score: 60}
+				a.previous = replayEvidence{paired: true, score: 60}
 				a.PreviousScore = &a.previous.score
 				if a.evaluate(v).Grade != "failed" {
 					t.Fatal("missing failure")

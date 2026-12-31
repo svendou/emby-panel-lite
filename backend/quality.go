@@ -56,7 +56,7 @@ type quality struct {
 	stalls                                                    int
 	first, base, started, seekAt                              time.Time
 	position, rate, startup, seek, advance, expected, seconds float64
-	// Require consecutive, valid, very slow intervals for an early retry.
+	// Require consecutive, valid, very slow intervals for an early stall.
 	severeSeconds                             float64
 	earlyStall                                bool
 	window                                    [5]interval
@@ -147,7 +147,7 @@ func (q *quality) sample(step paceInterval) {
 		q.first, q.seekAt = time.Time{}, time.Time{}
 	}
 	// A valid pair of advancing progress reports can recover a missing start.
-	// A lone position, paused report or stationary clock cannot arm a retry.
+	// A lone position, paused report or stationary clock cannot establish a stall.
 	if q.started.IsZero() {
 		if delta <= 0 {
 			return
@@ -301,7 +301,7 @@ func (out estimate) playbackScore() int {
 }
 
 // Older summaries contain aggregate timings but no consecutive interval
-// history. Recalculate display scores only, without generating a retry.
+// history. Recalculate display scores only, without changing routing state.
 func (out *estimate) restoreReference() {
 	// Prior releases stored completed plays without progress as unknown.
 	if out.Status == "unknown" && out.Samples == 0 && out.Score < 0 {

@@ -16,12 +16,12 @@ function values(seed){
   const stats=(s,avg)=>({average:s?.Average??avg,count:s?.Count??5,bad:s?.Bad??0})
   return {networkMode:'auto',node:seed?.node||props.nodes[0]?.id,hour:seed?.hour??currentSlot(),threshold:f?.Threshold??seed?.group?.Threshold??85,
     target:f?.Target??seed?.group?.Target??35,direct:stats(f?.Direct??seed?.group?.Direct,75),relay:stats(f?.Relay??seed?.group?.Relay,92),
-    replay:!!f?.Replay,retry:!!f?.Retry,risk:!!f?.Risk,blocked:!!f?.Blocked,both:!!f?.Both,isolated:!!f?.Isolated}
+    replay:!!f?.Replay,risk:!!f?.Risk,blocked:!!f?.Blocked,both:!!f?.Both,isolated:!!f?.Isolated}
 }
 const model=ref(values(initial))
 const pending=ref(false),result=ref(null),error=ref('')
 const device=computed(()=>source.value==='device')
-const options={replay:'60 秒内同集重播',retry:'符合故障重试',risk:'高风险时段',blocked:'直连冷却',both:'双线路异常',isolated:'疑似片源异常'}
+const options={replay:'60 秒内同集重播',risk:'高风险时段',blocked:'直连冷却',both:'双线路异常',isolated:'疑似片源异常'}
 const band=computed(()=>!model.value.target?'码率未知':model.value.target<20?'低码率':model.value.target<=50?'中码率':model.value.target<=80?'高码率':'超高码率')
 watch([model,source],()=>{result.value=null;error.value=''}, {deep:true})
 function reset(){
@@ -34,10 +34,13 @@ async function run(){
  pending.value=true
  error.value=''
  try{
-  const body={node:v.node,hour:v.hour,target:v.target,replay:v.replay,retry:v.retry}
+  const body={node:v.node,hour:v.hour,target:v.target,replay:v.replay}
   if(device.value)body.key=initial.group.Key
   else {
-   if(source.value==='history')body.snapshot=initial.decision.Facts
+   if(source.value==='history'){
+    body.snapshot={...initial.decision.Facts}
+    delete body.snapshot.Retry
+   }
    else body.networkMode=v.networkMode
    for(const way of ['direct','relay']){
     const s=v[way]
@@ -90,7 +93,7 @@ async function run(){
           </template>
           <div class="flags">
             <template v-for="(label,key) in options" :key="key">
-              <label v-if="!device||key==='replay'||key==='retry'"><input type="checkbox" v-model="model[key]">{{label}}</label>
+              <label v-if="!device||key==='replay'"><input type="checkbox" v-model="model[key]">{{label}}</label>
             </template>
           </div>
           <template v-if="source==='manual'">

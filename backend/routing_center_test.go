@@ -25,6 +25,7 @@ func centerRequest(t *testing.T, handler http.HandlerFunc, method, action string
 }
 func TestSimulatorHasNoSideEffects(t *testing.T) {
 	s, rt := routingTest(t)
+	centerRequest(t, rt.simulateAPI, "POST", "simulate", map[string]any{"node": 1, "threshold": 85, "retry": true}, 400)
 	t0 := time.Now().Add(-190 * time.Second)
 	m := mediaContext{identity{Node: 1, Device: "phone", Item: "private", network: "home"}, "low"}
 	a := watchFor(rt, m, t0, 180, .85)
@@ -34,7 +35,7 @@ func TestSimulatorHasNoSideEffects(t *testing.T) {
 		return raw
 	}
 	original := state()
-	if len(rt.retry) != 1 || len(rt.replays) != 1 {
+	if len(rt.replays) != 1 {
 		t.Fatal("missing evidence")
 	}
 	for _, v := range []scenario{
@@ -49,15 +50,15 @@ func TestSimulatorHasNoSideEffects(t *testing.T) {
 	}
 	var n int
 	mustOK(t, s.db.QueryRow("SELECT count(*) FROM playback_attempts").Scan(&n))
-	if state() != original || n != 1 || len(rt.active) != 0 || len(rt.retry) != 1 || len(rt.replays) != 1 {
+	if state() != original || n != 1 || len(rt.active) != 0 || len(rt.replays) != 1 {
 		t.Fatal("simulator modified history or live routing")
 	}
 	b, vps := rt.pick(m, "cdn", time.Now())
-	if !vps || b.Reason != "retry" || b.Decision == nil || b.Decision.Route != b.Route || b.Decision.Reason != b.Reason {
+	if !vps || b.Reason != "replay" || b.Decision == nil || b.Decision.Route != b.Route || b.Decision.Reason != b.Reason {
 		t.Fatal(b.summary)
 	}
 	f := b.Decision.Facts
-	v := scenario{Node: 1, Threshold: f.Threshold, Replay: f.Replay, Retry: f.Retry, Direct: f.Direct, Relay: f.Relay, Snapshot: &f}
+	v := scenario{Node: 1, Threshold: f.Threshold, Replay: f.Replay, Direct: f.Direct, Relay: f.Relay, Snapshot: &f}
 	var d routeDecision
 	mustOK(t, json.Unmarshal([]byte(centerRequest(t, rt.simulateAPI, "POST", "simulate", v, 200)), &d))
 	if d.Route != b.Route || d.Reason != b.Reason {
@@ -173,7 +174,7 @@ func TestDeviceSimulationUsesExactColdMeans(t *testing.T) {
 		}
 		var d routeDecision
 		mustOK(t, json.Unmarshal([]byte(centerRequest(t, r.simulateAPI, "POST", "simulate", scenario{Node: 1, Key: a.key, Hour: slot(now)}, 200)), &d))
-		if len(r.active) != 0 || len(r.retry) != 0 || len(r.replays) != 0 {
+		if len(r.active) != 0 || len(r.replays) != 0 {
 			t.Fatal("simulation side effects")
 		}
 		b, _ := r.pick(mediaContext{identity{Node: 1, Device: "d", Item: "i", Session: "a", network: "home"}, "high"}, "src", now)

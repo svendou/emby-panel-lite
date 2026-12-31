@@ -14,7 +14,7 @@ func replayMedia() mediaContext {
 func TestReplayCapBoundaries(t *testing.T) {
 	for delay, want := range map[time.Duration]int{0: 40, 15 * time.Second: 40, 15*time.Second + 1: 45, 30 * time.Second: 45, 30*time.Second + 1: 50, time.Minute: 50, time.Minute + 1: 0, -1: 0} {
 		m := replayMedia()
-		a := attempt{summary: summary{Source: "cdn", Network: m.network, Band: m.Band, QuickReplay: true}, id: m.identity, previous: retryEvidence{paired: true, score: 90, row: 1, variant: m.Variant}}
+		a := attempt{summary: summary{Source: "cdn", Network: m.network, Band: m.Band, QuickReplay: true}, id: m.identity, previous: replayEvidence{paired: true, score: 90, row: 1, variant: m.Variant}}
 		got := a.replayCandidate(delay)
 		if want == 0 && got != nil || want != 0 && (got == nil || got.Effective != want || got.Original != 90) {
 			t.Fatal(delay, got)
@@ -279,7 +279,7 @@ func TestReplayFixedDirect(t *testing.T) {
 		m.Session = "relay"
 		a := watchFor(rt, m, start.Add(time.Duration(180+gap)*time.Second), 180, 1)
 		st := rt.load(d.key)
-		if a.Adjustment != nil || st.Recent[0].Adjustment != nil || len(st.Effects) != 1 {
+		if a.Adjustment != nil || st.Recent[0].Adjustment != nil || (len(st.Effects) == 1) != (gap == 10) || (a.Route == "vps") != (gap == 10) {
 			t.Fatal(gap, a.summary, st)
 		}
 	}

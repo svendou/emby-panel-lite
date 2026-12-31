@@ -99,7 +99,7 @@ func (st *policyState) revokeReplay(item string, t time.Time) bool {
 	// A verified completion is not a failed attempt, even if the in-memory
 	// replay marker has expired, been evicted, or vanished on restart.
 	st.Habits = slices.DeleteFunc(st.Habits, func(h habit) bool {
-		return !h.Complete && h.Item == item && !t.Before(h.At) && t.Sub(h.At) < retryWindow
+		return !h.Complete && h.Item == item && !t.Before(h.At) && t.Sub(h.At) < learningDelay
 	})
 	return len(st.Habits) != before
 }

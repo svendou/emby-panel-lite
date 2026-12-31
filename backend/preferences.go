@@ -7,12 +7,12 @@ import (
 )
 
 const (
-	replayWindow = time.Minute
-	retryWindow  = 3 * time.Minute
-	minFeedback  = 5
-	maxFeedback  = 12
-	minThreshold = 70
-	maxThreshold = 92
+	replayWindow  = time.Minute
+	learningDelay = 3 * time.Minute
+	minFeedback   = 5
+	maxFeedback   = 12
+	minThreshold  = 70
+	maxThreshold  = 92
 )
 
 // The stop timestamp comes from an accepted playback report, never from
@@ -22,7 +22,7 @@ type lastStop struct {
 	completed    bool
 	row          int64
 	key, route   string
-	evidence     retryEvidence
+	evidence     replayEvidence
 	at           time.Time
 	score        int
 }
@@ -41,13 +41,13 @@ func (rt *router) rememberStop(key replayKey, stop lastStop) {
 	rt.replays[key] = stop
 }
 
-type retryEvidence struct {
+type replayEvidence struct {
 	paired, bad, fixed bool
 	row, day           int64
 	variant, history   string
 	before             *beforeFailure
 	provisional        bool
-	until              time.Time
+	at                 time.Time
 	slot, score        int
 }
 
@@ -64,7 +64,7 @@ type pendingWatch struct {
 	Item string
 }
 
-func (a *attempt) wantsRetry(v summary) bool {
+func (a *attempt) hasDirectIssue(v summary) bool {
 	if a.Route != "direct" || a.Reason == "both_failed" || a.Isolated {
 		return false
 	}
@@ -82,7 +82,7 @@ func (a *attempt) wantsRetry(v summary) bool {
 
 func (a *attempt) needsSettlement() bool {
 	v := a.current()
-	return !a.q.paused && (v.bad() || a.wantsRetry(v))
+	return !a.q.paused && (v.bad() || a.hasDirectIssue(v))
 }
 
 func (a *attempt) acceptedWatch(v summary) bool {
@@ -90,7 +90,7 @@ func (a *attempt) acceptedWatch(v summary) bool {
 		v.Confidence == "high" && v.Seconds >= 600 && v.Ratio >= .80 && v.Score >= minThreshold && v.Score < initialThreshold
 }
 
-func (a *attempt) improvedRetry(v summary) bool {
+func (a *attempt) improvedReplay(v summary) bool {
 	return a.Device != "" && a.Route == "vps" && a.previous.paired &&
 		!a.previous.provisional && a.previous.score >= 70 && a.previous.score < maxThreshold && v.Status == "healthy" &&
 		v.Seconds >= 180 && v.Score >= a.previous.score+10
@@ -148,7 +148,7 @@ func (st *policyState) addFeedback(slot int, sample viewFeedback) {
 
 func (st *policyState) confirmWatches(now time.Time) {
 	st.Pending = slices.DeleteFunc(st.Pending, func(w pendingWatch) bool {
-		if now.Sub(w.At) < retryWindow {
+		if now.Sub(w.At) < learningDelay {
 			return false
 		}
 		st.addFeedback(w.Slot, w.viewFeedback)

@@ -10,7 +10,7 @@
 
 - Give each node a domain or port and choose direct, full proxy or smart routing.
 - Review all routes in Usage. Open Smart routing to compare routes, manage devices and replay a decision in the simulator.
-- View [traffic trends](./docs/images/traffic.png) by day for the past week or by hour for today (UTC).
+- View [traffic trends](./docs/images/traffic.png) in Beijing time (UTC+8). Today opens first with five-minute intervals. Switch to hourly totals or daily totals for the last seven days.
 - In **流量** (Traffic), select a monthly allowance, enter a custom amount in GB or choose unlimited (∞). The allowance only tracks usage and never changes a route.
 - Name anonymized networks, set route preferences per node and inspect the last 30 days of time-of-day learning in Device profiles.
 - See paused sessions separately. The router learns how often a client reports progress.
@@ -32,7 +32,7 @@ The gateway chooses a route when it sees an external media URL. After a direct r
 
 ## Usage example
 
-Suppose one device finishes three different episodes on the same node, network group, source and bitrate tier. Each direct play scores 60. After the three-minute replay window for each episode, the next session can qualify at 60 instead of 85. Recorded scores stay unchanged. A completion requires a known duration, at least 90% final position, at least 80% observed coverage and enough reliable samples.
+Suppose one device finishes three different episodes on the same node, network group, source and bitrate tier. Each direct play scores 60. After the three-minute learning confirmation period for each episode, the next session can qualify at 60 instead of 85. Recorded scores stay unchanged. A completion requires a known duration, at least 90% final position, at least 80% observed coverage and enough reliable samples.
 
 ## Quick install
 
@@ -67,21 +67,21 @@ All screenshots use simulated data.
 
 ## Operations
 
-- The monthly traffic card and allowance share one UTC ledger. Deleting a node keeps its monthly usage in the ledger. Daily and hourly charts cover retained node records. Refreshing totals preserves unsaved allowance edits.
+- The monthly traffic card and allowance share one UTC ledger. Deleting a node keeps its monthly usage in the ledger. Trends count completed requests on retained nodes. Legacy hourly totals are shown at hourly resolution. Older UTC day-only amounts are reported separately. Refreshing totals preserves unsaved allowance edits.
 - Device simulations use the same cold-start score comparisons as live routing. The decision view rounds the averages for display. A simulation leaves learning data unchanged.
 - The included Compose file allows 30 seconds for shutdown. The service gives requests up to 11 seconds to finish and sets a 5-second deadline for saving short-term routing state. A forced stop can lose that state.
 
-- Routing defaults to Beijing time. Set `VIEW_TIME_ZONE` to an IANA name such as `America/New_York` or to `UTC`. The installer reads `/etc/emby-panel-lite/emby-panel-lite.env`. Restart the service and check **设置 → 数据存储** (Settings → Storage). Invalid zones prevent startup. Changing zones keeps confirmed viewing habits and starts fresh time-of-day feedback. Site traffic and billing months stay on UTC.
+- Routing defaults to Beijing time. Set `VIEW_TIME_ZONE` to an IANA name such as `America/New_York` or to `UTC`. The installer reads `/etc/emby-panel-lite/emby-panel-lite.env`. Restart the service and check **设置 → 数据存储** (Settings → Storage). Invalid zones prevent startup. Changing zones keeps confirmed viewing habits and starts fresh time-of-day feedback. Traffic trends use Beijing time and the monthly quota uses UTC.
 - Within a smart node, devices on different networks share evidence for the same media source, bitrate tier and time of day. A new device can use verified completions immediately. Each Emby node stays independent, even when two upstreams share a CDN.
 - A suspected late stall preserves an established relay score. Repeated or backward range requests can count as retries when older streams stop writing. The panel also checks player progress before reporting a stall.
-- The decision view shows the threshold source and device coverage. The router expands a sparse two-hour window to include neighboring slots, then the full day. Device overrides, quick replays and retry timers stay local.
+- The decision view shows the threshold source and device coverage. The router expands a sparse two-hour window to include neighboring slots, then the full day. Device overrides and quick replays stay local.
 - Expand playback measurements under Decision details to inspect relay throughput and range restarts. Idle buffers alone do not trigger failures. Seek recovery uses the 75th percentile of up to 32 recent measurements.
-- From v0.21.5, clean shutdowns preserve unexpired replay, retry and route health evidence. Open streaming connections do not survive a restart.
+- Clean shutdowns preserve unexpired replay and route health evidence. Open streaming connections do not survive a restart.
 - Since v0.20.0, repeated failures across multiple devices and titles can favor a healthy relay. Recovery probes test direct playback on new sessions. Group history also adjusts the score advantage required to switch.
 - Seven-day results start accumulating with v0.21.0. The window covers today and six previous calendar days in the routing time zone, up to 100,000 anonymized results. Decision snapshots expire after 24 hours. The improvement rate excludes pending, uncertain and isolated outcomes. Relay bytes include only media sent through tracked sessions before archival.
 - For a custom HTTPS reverse proxy, preserve the original `Host` including any nonstandard port, set `X-Forwarded-Proto` to `https` and overwrite `X-Real-IP` with the client IP.
 - A fixed route in a device profile takes priority over automatic routing on that node for new sessions. Select **自动分流** to restore automatic routing.
-- Reopening an unfinished title within 60 seconds on the same node and device favors VPS relay. Changing source or bitrate tier triggers a fresh decision. A relay failure can temporarily suppress switching. Cached direct links may bypass the gateway.
+- Reopening an unfinished title within 60 seconds after an explicit stop on the same node and device favors VPS relay. After 60 seconds normal routing applies, even following a slow start or failure. Changing source or bitrate tier triggers a fresh decision. A relay failure can temporarily suppress switching. Cached direct links may bypass the gateway.
 - After a quick replay on the same network and rendition, a smooth, verified relay session followed by 60 seconds without another replay caps the direct score for routing. The cap is 40 through 15 seconds, 45 through 30 seconds and 50 through 60 seconds. Lower scores stay unchanged. Expand the play to compare measured and effective scores.
 - When SenPlayer, Filmly or another client omits playback speed or reports 1×, two consistent progress intervals can establish a faster rate. Routing details show the inferred speed. History distinguishes completion, switching episodes and stopping.
 - Set the optional service environment variable `VPS_UPLINK_MBPS` to your upload capacity in Mbps. Without it, the panel reports measured traffic only. See the [routing rules in Chinese](./docs/smart-routing-design.md).

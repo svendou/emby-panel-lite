@@ -8,18 +8,18 @@ import (
 // Capture facts at selection time. Playback summaries may later contain
 // updated risk and cooldown values, so keep this snapshot immutable.
 type decisionFacts struct {
-	Basis                                                     string       `json:",omitempty"`
-	Feedback                                                  int          `json:",omitempty"`
-	Shared                                                    *sourceFacts `json:",omitempty"`
-	Health                                                    *lineHealth
-	Reserved                                                  float64
-	NetworkMode                                               string
-	Period                                                    *periodStats
-	Retry, Replay, Isolated, Both, Probe, Blocked, Risk, Cold bool
-	Completed, Threshold, Verified, Helped                    int
-	Direct, Relay                                             routeStats
-	Upload, Capacity, Target                                  float64
-	Override                                                  string
+	Basis                                              string       `json:",omitempty"`
+	Feedback                                           int          `json:",omitempty"`
+	Shared                                             *sourceFacts `json:",omitempty"`
+	Health                                             *lineHealth
+	Reserved                                           float64
+	NetworkMode                                        string
+	Period                                             *periodStats
+	Replay, Isolated, Both, Probe, Blocked, Risk, Cold bool
+	Completed, Threshold, Verified, Helped             int
+	Direct, Relay                                      routeStats
+	Upload, Capacity, Target                           float64
+	Override                                           string
 }
 type routeDecision struct {
 	Reference     *coldHint `json:",omitempty"`
@@ -52,8 +52,6 @@ func chooseRoute(f decisionFacts) routeDecision {
 		d.Reason = "source_issue"
 	case f.Both:
 		d.Reason = "both_failed"
-	case f.Retry:
-		d.Route, d.Reason = "vps", "retry"
 	case f.Replay:
 		d.Route, d.Reason = "vps", "replay"
 	case f.Health != nil && f.Health.Alert && !poorRelay:
@@ -103,7 +101,7 @@ func chooseRoute(f decisionFacts) routeDecision {
 		d.Route, d.Reason = "direct", "no_gain"
 		d.Steps = append(d.Steps, d.Reason)
 	}
-	automatic := d.Route == "vps" && d.Reason != "manual" && d.Reason != "network" && !f.Replay && !f.Retry
+	automatic := d.Route == "vps" && d.Reason != "manual" && d.Reason != "network" && !f.Replay
 	if automatic && uplinkBusy(f.Upload+f.Reserved, f.Target, f.Capacity) {
 		d.Route, d.Reason = "direct", "busy"
 		d.Steps = append(d.Steps, d.Reason)

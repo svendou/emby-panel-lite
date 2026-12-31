@@ -33,7 +33,7 @@ func TestThreeDistinctEpisodesAtSixty(t *testing.T) {
 		end := at.Add(10 * time.Minute)
 		rt.report(m.identity, observation{kind: "stop"}, end)
 		v := a.display(end, true)
-		if !v.Completed || v.Score != 60 || v.Stalls != 2 || i == 4 && (v.Status != "healthy" || a.wantsRetry(v)) {
+		if !v.Completed || v.Score != 60 || v.Stalls != 2 || i == 4 && (v.Status != "healthy" || a.hasDirectIssue(v)) {
 			t.Fatal(i, v)
 		}
 		if i == 3 {
@@ -179,14 +179,14 @@ func TestSilentReplacementAndRelayProtection(t *testing.T) {
 	rt.report(m.identity, observation{kind: "start", client: "SenPlayer"}, at)
 	m.Session = "b"
 	a, vps := rt.pick(m, "cdn", at.Add(50*time.Second))
-	if !vps || a.Reason != "retry" || a.ReplaySeconds != 50 || a.PreviousScore == nil || *a.PreviousScore != 20 {
+	if vps || a.QuickReplay || a.PreviousScore != nil {
 		t.Fatal(a.summary)
 	}
 	rt.report(m.identity, observation{kind: "start"}, at.Add(51*time.Second))
 	rt.report(m.identity, observation{kind: "stop"}, at.Add(70*time.Second))
 	m.Session = "c"
 	b, vps := rt.pick(m, "cdn", at.Add(71*time.Second))
-	if vps || b.Reason != "both_failed" || !b.QuickReplay || b.ReplaySeconds != 1 {
+	if !vps || b.Reason != "replay" || !b.QuickReplay || b.ReplaySeconds != 1 {
 		t.Fatal(b.summary)
 	}
 }

@@ -12,7 +12,7 @@ const data=ref(null),pending=ref(false),error=ref(''),node=ref(0),page=ref(0)
 const search=ref(''),tier=ref(''),dateIndex=ref(6),expanded=ref(0),history=ref(null),detailError=ref('')
 const names=computed(()=>new Map(props.nodes.map(n=>[n.id,n.name])))
 const tiers=[{value:'',label:'全部码率'},...Object.entries(band).map(([value,label])=>({value,label}))]
-const causes={retry:'故障重试',replay:'快速重播',blocked:'异常保护',peak:'时段风险',better:'均分优势',network:'网络指定',manual:'设备指定',cold:'相似播放',regional:'区域异常',proven:'历史改善'}
+const causes={retry:'历史重试（已停用）',replay:'快速重播',blocked:'异常保护',peak:'时段风险',better:'均分优势',network:'网络指定',manual:'设备指定',cold:'相似播放',regional:'区域异常',proven:'历史改善'}
 const reasons=computed(()=>Object.entries(data.value.Reasons).sort((a,b)=>b[1]-a[1]))
 const relay=computed(()=>data.value.Relay)
 const unpaired=r=>Math.max(0,r.Plays-r.Verified-r.Insufficient-r.Pending-r.Isolated)

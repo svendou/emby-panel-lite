@@ -100,7 +100,7 @@ func TestNoStartPressureOrder(t *testing.T) {
 			t.Fatal("unsafe eviction")
 		}
 	}
-	if len(rt.retry) > 0 || len(rt.replays) > 0 {
+	if len(rt.replays) > 0 {
 		t.Fatal("eviction triggered retry")
 	}
 }

@@ -15,16 +15,11 @@ type savedLine struct {
 	Failed                                     bool
 }
 type savedEvidence struct {
-	Until                           time.Time
 	Slot, Score                     int
 	Row, Day                        int64
 	History, Variant                string
 	Bad, Provisional, Paired, Fixed bool
 	Undo                            *beforeFailure
-}
-type savedRetry struct {
-	Device, Item, Source, Band, Network string
-	Evidence                            savedEvidence
 }
 type savedStop struct {
 	Device, Item, Source, Band, Route, Key string
@@ -41,20 +36,19 @@ type savedProbe struct {
 type routeCheckpoint struct {
 	Zone          string
 	Lines         []savedLine
-	Retries       []savedRetry
 	Stops         []savedStop
 	Cancellations []savedStop
 	Probes        []savedProbe
 }
 
-func freezeEvidence(e retryEvidence) savedEvidence {
-	return savedEvidence{e.until, e.slot, e.score, e.row, e.day, e.history, e.variant, e.bad, e.provisional, e.paired, e.fixed, e.before}
+func freezeEvidence(e replayEvidence) savedEvidence {
+	return savedEvidence{e.slot, e.score, e.row, e.day, e.history, e.variant, e.bad, e.provisional, e.paired, e.fixed, e.before}
 }
-func (e savedEvidence) thaw(t time.Time) retryEvidence {
-	if !e.Until.After(t) || e.Until.Sub(t) > retryWindow || e.Slot < 0 || e.Slot > 23 {
-		return retryEvidence{}
+func (e savedEvidence) thaw(t time.Time) replayEvidence {
+	if e.Slot < 0 || e.Slot > 23 {
+		return replayEvidence{}
 	}
-	return retryEvidence{until: e.Until, slot: e.Slot, score: e.Score, row: e.Row, day: e.Day, history: e.History, variant: e.Variant, bad: e.Bad, provisional: e.Provisional, paired: e.Paired, fixed: e.Fixed, before: e.Undo}
+	return replayEvidence{at: t, slot: e.Slot, score: e.Score, row: e.Row, day: e.Day, history: e.History, variant: e.Variant, bad: e.Bad, provisional: e.Provisional, paired: e.Paired, fixed: e.Fixed, before: e.Undo}
 }
 
 // The drain deadline may already have expired. Never wait indefinitely
@@ -110,13 +104,6 @@ func (rt *router) checkpoint(ctx context.Context, t time.Time) error {
 		g := group(k.node)
 		g.Probes = append(g.Probes, savedProbe{k.network, k.source, k.band, until})
 	}
-	for k, v := range rt.retry {
-		if !v.until.After(t) {
-			continue
-		}
-		g := group(k.node)
-		g.Retries = append(g.Retries, savedRetry{k.device, k.item, k.source, k.band, k.network, freezeEvidence(v)})
-	}
 	rt.cancellations.Range(func(k, v any) bool {
 		u, stop := k.(replayUndo), v.(lastStop)
 		g := group(u.node)
@@ -156,7 +143,7 @@ func (rt *router) checkpoint(ctx context.Context, t time.Time) error {
 }
 
 // Called once, before opening listeners. Consume the snapshot transactionally
-// so another restart cannot replay a retry which has already been used.
+// so another restart cannot reuse a consumed stop.
 func (rt *router) restoreCheckpoint(t time.Time) error {
 	tx, err := rt.db.Begin()
 	if err != nil {
@@ -183,10 +170,7 @@ func (rt *router) restoreCheckpoint(t time.Time) error {
 				g = routeCheckpoint{Cancellations: g.Cancellations}
 			}
 			if g.Zone != zoneKey() {
-				// Preserve retry and replay windows but never train a different time slot.
-				for i := range g.Retries {
-					g.Retries[i].Evidence.Paired = false
-				}
+				// Keep recent stops but never train a different time slot.
 				for i := range g.Stops {
 					g.Stops[i].Evidence.Paired = false
 				}
@@ -220,12 +204,6 @@ func (rt *router) restoreCheckpoint(t time.Time) error {
 			}
 			rt.lines.probes[healthKey{node, v.Network, v.Source, v.Band}] = v.Until
 		}
-		for _, v := range g.Retries {
-			e := v.Evidence.thaw(t)
-			if !e.until.IsZero() && len(rt.retry) < 256 {
-				rt.retry[overrideKey{node, v.Device, v.Item, v.Source, v.Band, v.Network}] = e
-			}
-		}
 		for _, v := range g.Cancellations {
 			rt.cancellations.Store(replayUndo{replayKey{node, v.Device, v.Item}, v.Row}, lastStop{source: v.Source, band: v.Band, key: v.Key, route: "vps", at: v.At, row: v.Row})
 		}
@@ -233,7 +211,7 @@ func (rt *router) restoreCheckpoint(t time.Time) error {
 			if age := t.Sub(v.At); age < 0 || age > replayWindow {
 				continue
 			}
-			rt.rememberStop(replayKey{node, v.Device, v.Item}, lastStop{source: v.Source, band: v.Band, completed: v.Completed, row: v.Row, key: v.Key, route: v.Route, at: v.At, score: v.Score, evidence: v.Evidence.thaw(t)})
+			rt.rememberStop(replayKey{node, v.Device, v.Item}, lastStop{source: v.Source, band: v.Band, completed: v.Completed, row: v.Row, key: v.Key, route: v.Route, at: v.At, score: v.Score, evidence: v.Evidence.thaw(v.At)})
 		}
 	}
 	return nil

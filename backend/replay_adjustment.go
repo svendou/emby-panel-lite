@@ -65,7 +65,7 @@ func (st *policyState) confirmReplay(tx *sql.Tx, a *attempt, play *storedPlay, t
 		v.Status != "healthy" {
 		return nil
 	}
-	id, at := a.previous.row, a.previous.until.Add(-retryWindow).Unix()
+	id, at := a.previous.row, a.previous.at.Unix()
 	for i := range st.Recent {
 		r := &st.Recent[i]
 		if r.ID != id || r.At != at || r.Item != a.id.Item || r.Route != "direct" || r.Score != c.Original || r.Adjustment != nil {

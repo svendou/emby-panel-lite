@@ -20,8 +20,6 @@ func TestNetworkPriority(t *testing.T) {
 	check("vps", "peak")
 	f.Replay = true
 	check("vps", "replay")
-	f.Retry = true
-	check("vps", "retry")
 	f.NetworkMode = "direct"
 	check("direct", "network")
 	f.Override = "vps"

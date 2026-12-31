@@ -106,8 +106,8 @@ type attempt struct {
 	q                          quality
 	last, locked               time.Time
 	probe, stopped, superseded bool
-	previous                   retryEvidence
-	evidence                   retryEvidence
+	previous                   replayEvidence
+	evidence                   replayEvidence
 	row                        int64
 }
 
@@ -132,11 +132,11 @@ type router struct {
 	policyMu sync.RWMutex
 	epochs   sync.Map // node ID -> *routeEpoch, removed on reconfiguration
 
-	db         *sql.DB
-	secret     string
-	mu         sync.Mutex
-	active     []*attempt
-	retry      map[overrideKey]retryEvidence
+	db     *sql.DB
+	secret string
+	mu     sync.Mutex
+	active []*attempt
+
 	replays    map[replayKey]lastStop
 	cadences   map[cadenceKey]reportCadence
 	upload     delivery
@@ -155,7 +155,7 @@ type hint struct {
 }
 
 func newRouter(db *sql.DB) (*router, error) {
-	rt := &router{db: db, retry: make(map[overrideKey]retryEvidence), replays: make(map[replayKey]lastStop), cadences: make(map[cadenceKey]reportCadence), capacity: uplinkCapacity(), metadata: make(map[identity]hint)}
+	rt := &router{db: db, replays: make(map[replayKey]lastStop), cadences: make(map[cadenceKey]reportCadence), capacity: uplinkCapacity(), metadata: make(map[identity]hint)}
 	_, err := db.Exec("INSERT OR IGNORE INTO settings VALUES('panel_route_key',?)", rand.Text())
 	if err == nil {
 		err = db.QueryRow("SELECT value FROM settings WHERE key='panel_route_key'").Scan(&rt.secret)
@@ -200,9 +200,6 @@ func (a *attempt) current() summary {
 	v.estimate = a.q.assess(a.rules)
 	if a.Route == "vps" && v.bad() {
 		v.Recommendation = "both_failed"
-	}
-	if a.wantsRetry(v) {
-		v.Recommendation = "vps"
 	}
 	return v
 }
@@ -610,7 +607,6 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 	study.apply(a, &st, t)
 	a.Recommendation, a.Reason = "direct", "default"
 	if a.Device != "" {
-		key := a.override()
 		replay := a.replayKey()
 		if a.QuickReplay {
 			if stopped.route == "direct" && stopped.key == a.key {
@@ -620,17 +616,10 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 			a.ReplaySeconds = int(t.Sub(stopped.at).Seconds())
 		}
 		delete(rt.replays, replay)
-		retry := rt.retry[key]
 		f := rt.facts(a, &st, t, rt.probing(a.key))
 		f.NetworkMode, f.Override = policy.NetworkMode, policy.Override
-		f.Retry = !(recent && (changed || stopped.completed)) && t.Before(retry.until) && (!a.QuickReplay || stopped.route == "direct" && stopped.key == a.key && retry.row == stopped.row)
 		decision := rt.chooseForGroup(a, &st, f, t)
 		a.Cold = decision.Reference
-		if decision.Reason == "retry" {
-			a.previous = retry
-			a.PreviousScore = &a.previous.score
-			a.ReplaySeconds = int(t.Sub(a.previous.until.Add(-retryWindow)).Seconds())
-		}
 		if a.id.Variant == "" || a.previous.variant != a.id.Variant || decision.Reason == "manual" || decision.Reason == "network" {
 			a.previous.paired = false
 		}
@@ -640,7 +629,6 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 				a.ReplaySeconds = a.Adjustment.Seconds
 			}
 		}
-		delete(rt.retry, key)
 		a.probe = decision.Reason == "probe" || decision.Reason == "health_probe"
 		if decision.Reason == "health_probe" {
 			rt.lines.reserveProbe(a.scope(), t)
@@ -651,7 +639,7 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 	a.Route = a.Recommendation
 	a.reserve(t)
 	keepCompletion := slices.ContainsFunc(st.Habits, func(h habit) bool {
-		return h.Complete && h.Item == a.id.Item && !t.Before(h.At) && t.Sub(h.At) < retryWindow
+		return h.Complete && h.Item == a.id.Item && !t.Before(h.At) && t.Sub(h.At) < learningDelay
 	})
 	revoked := !keepCompletion && st.revokeReplay(a.id.Item, t)
 	if !keepCompletion && (st.withdraw(a.id.Item) || revoked) {
@@ -719,23 +707,7 @@ func (rt *router) finishLocked(a *attempt, t time.Time) {
 	}
 	v := a.display(observed, true)
 	bad := v.bad()
-	// Do not arm a provisional retry on a timer or an idle Range rollover.
-	// A stop or a distinct replacement session confirms the replay boundary.
-	canRetry := !v.Provisional || a.stopped || a.superseded
-	if !canRetry {
-		v.Recommendation = a.Route
-	}
 	rt.outside(func() { rt.writeError.Store(rt.save(a, v, t, bad) != nil) })
-	// Quick replay is independent. Only committed direct observations may arm retries.
-	if !a.evidence.paired {
-		return
-	}
-	if canRetry && !v.Isolated && (a.wantsRetry(v) || a.superseded && a.Route == "direct" && v.Status == loadingStatus) && a.id.Item != "" {
-		k := a.override()
-		if _, exists := rt.retry[k]; exists || len(rt.retry) < 256 {
-			rt.retry[k] = a.evidence
-		}
-	}
 }
 func (rt *router) expire(t time.Time) {
 	rt.retryCancellations(0)
@@ -745,11 +717,6 @@ func (rt *router) expire(t time.Time) {
 	for k, stopped := range rt.replays {
 		if t.Sub(stopped.at) > replayWindow {
 			delete(rt.replays, k)
-		}
-	}
-	for k, v := range rt.retry {
-		if !t.Before(v.until) {
-			delete(rt.retry, k)
 		}
 	}
 	for k, v := range rt.metadata {
@@ -825,11 +792,6 @@ func (rt *router) clearMemory(node int64, d string) {
 	for k := range rt.replays {
 		if k.node == node && (d == "" || k.device == d) {
 			delete(rt.replays, k)
-		}
-	}
-	for k := range rt.retry {
-		if k.node == node && (d == "" || k.device == d) {
-			delete(rt.retry, k)
 		}
 	}
 }

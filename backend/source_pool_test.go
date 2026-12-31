@@ -349,7 +349,7 @@ func TestSharedReviewPriority(t *testing.T) {
 	rt.report(m.identity, observation{kind: "stop", failed: true}, now.Add(121*time.Second))
 	m.Session = "resume"
 	retry, via := rt.pick(m, "cdn", now.Add(211*time.Second))
-	if !via || retry.Reason != "retry" || retry.QuickReplay {
+	if via || retry.Reason != "source_issue" || retry.QuickReplay {
 		t.Fatal(retry.summary)
 	}
 	f := retry.Decision.Facts
