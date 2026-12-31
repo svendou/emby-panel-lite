@@ -89,7 +89,7 @@ func (rt *router) coldStart(a *attempt, t time.Time) (*coldHint, bool) {
 		if json.Unmarshal(raw, &v) != nil || v.Node != a.Node || v.Device == "" || v.Title == "" || v.Source != a.Source || v.Isolated || v.LogOnly || v.Provisional || v.Score < 0 || v.Confidence != "high" || v.Route != "direct" && v.Route != "vps" || v.Network == "" || v.Band == "unknown" || v.Band == "" || v.Effect != nil && v.Effect.Grade == "reopened" {
 			continue
 		}
-		if v.Phase != "stopped" && v.Status != "failed" {
+		if v.Phase != "stopped" && v.Phase != "switched" && v.Status != "failed" {
 			continue
 		}
 		if v.Status != "failed" && !v.Completed && v.Seconds < 180 {

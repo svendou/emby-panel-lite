@@ -315,7 +315,8 @@ func TestIncompleteSmartHistory(t *testing.T) {
 	raw := request(t, rt.api, "GET", "/api/routing", "", 200)
 	var v struct{ Items, Recent []summary }
 	mustOK(t, json.Unmarshal([]byte(raw), &v))
-	if len(v.Items) != 0 || len(v.Recent) != 3 {
+	// Pure stream requests stay in usage and do not consume a history slot.
+	if len(v.Items) != 0 || len(v.Recent) != 2 {
 		t.Fatal(raw)
 	}
 	for _, row := range v.Recent {

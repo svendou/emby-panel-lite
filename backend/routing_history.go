@@ -83,6 +83,9 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	if err != nil {
 		return err
 	}
+	if err = a.markSwitch(tx); err != nil {
+		return err
+	}
 	var before *beforeFailure
 	st.Group = playbackGroup{a.Client, a.Network, a.Source, a.Band, a.TargetMbps}
 	st.confirmEffects(t)

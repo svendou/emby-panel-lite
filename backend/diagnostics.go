@@ -32,6 +32,8 @@ type playbackDiagnostics struct {
 }
 
 type playbackStats struct {
+	Speed     float64           `json:"speed,omitempty"`
+	Inferred  bool              `json:"inferred,omitempty"`
 	ID        int               `json:"id"`
 	Node      int64             `json:"node"`
 	Full      bool              `json:"fullProxy"`
@@ -70,6 +72,7 @@ func (s *observedSession) addEvent(at time.Time, kind string, percent *int) {
 }
 
 type observedSession struct {
+	pace playbackPace
 	playbackStats
 	session, device, item, source      uint64
 	recent                             [12]rangeSample
@@ -298,6 +301,7 @@ func (d *playbackDiagnostics) record(e observation, now time.Time) *observedSess
 		samples := s.Samples
 		if s.Linked {
 			s.progress(e, now)
+			s.Speed, s.Inferred = s.pace.reading(e.rate)
 		}
 		switch {
 		case e.paused:
@@ -320,6 +324,11 @@ func (d *playbackDiagnostics) record(e observation, now time.Time) *observedSess
 		}
 		if s.Linked {
 			s.Paused = false
+			s.pace.reset()
+			if e.kind == "start" {
+				s.Speed, s.Inferred = s.pace.reading(e.rate)
+				s.Paused = e.paused
+			}
 			s.baseline = time.Time{}
 			s.prevReport = time.Time{}
 			s.slow = 0
@@ -344,39 +353,53 @@ func (s *observedSession) progress(e observation, now time.Time) {
 	}
 	s.prevReport = now
 	s.Paused = e.paused
-	if e.paused || e.skip || !e.valid {
+	if e.paused || e.skip || e.seek || !e.valid {
+		s.pace.reset()
 		s.baseline = time.Time{}
 		s.slow = 0
 		s.recent = [12]rangeSample{}
 		return
 	}
-	elapsed, advance, expected, gap := e.movement(now, s.baseline, s.position, s.rate)
-	// Do not score discontinuities, explicit seeks, rate changes, long gaps
-	// or short bursts of updates as playback stalls.
-	if gap || advance < 0 || advance > expected+math.Max(2, expected*.2) {
-		s.slow = 0
-		s.recent = [12]rangeSample{}
-	} else if elapsed < 3 {
+	elapsed, advance, _, gap := e.movement(now, s.baseline, s.position, s.rate)
+	if !gap && elapsed < 3 && advance >= -2 {
 		return
-	} else {
-		ratio := math.Min(1, advance/expected)
-		s.Samples++
-		s.expected += expected
-		s.advanced += ratio * expected
-		s.Ratio = s.advanced / s.expected
-		if len(s.History) == 12 {
-			s.History = s.History[1:]
-		}
-		s.History = append(s.History, ratio)
-		if ratio < .7 {
-			s.slow++
-			if s.slow == 2 {
-				s.Stalls++
-				s.LastStall = now
-			}
-		} else {
-			s.slow = 0
-		}
 	}
 	s.position, s.rate, s.baseline = e.position, e.rate, now
+	if gap || advance < 0 {
+		s.pace.reset()
+		s.slow = 0
+		s.recent = [12]rangeSample{}
+		return
+	}
+	steps, n := s.pace.intervals(paceInterval{elapsed, advance, e.position, e.rate, now})
+	for _, step := range steps[:n] {
+		expected := step.elapsed * step.rate
+		if step.advance > expected+math.Max(2, expected*.2) {
+			s.pace.reset()
+			s.slow = 0
+			s.recent = [12]rangeSample{}
+			continue
+		}
+		s.addSample(step.advance, expected, step.at)
+	}
+}
+func (s *observedSession) addSample(advance, expected float64, now time.Time) {
+	ratio := math.Min(1, advance/expected)
+	s.Samples++
+	s.expected += expected
+	s.advanced += ratio * expected
+	s.Ratio = s.advanced / s.expected
+	if len(s.History) == 12 {
+		s.History = s.History[1:]
+	}
+	s.History = append(s.History, ratio)
+	if ratio < .7 {
+		s.slow++
+		if s.slow == 2 {
+			s.Stalls++
+			s.LastStall = now
+		}
+	} else {
+		s.slow = 0
+	}
 }

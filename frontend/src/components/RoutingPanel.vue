@@ -15,14 +15,20 @@ const {data,pending,error,filter,pages,load:refresh}=useHistory(props.api,'/api/
 const nodes=computed(()=>data.value?.smartNodes||[])
 const names=computed(()=>new Map(nodes.value.map(n=>[n.id,n.name])))
 const selected=computed(()=>nodes.value.length===1?nodes.value[0].id:filter.value)
-const groups=computed(()=>props.decisions?[{title:'决策记录',rows:data.value.recent,live:false}]:[
-  {title:'当前播放',rows:data.value.items,live:true},
+const plays=rows=>rows.filter(r=>r.Phase!=='request')
+const groups=computed(()=>props.decisions?[{title:'决策记录',rows:plays(data.value.recent),live:false}]:[
+  {title:'当前播放',rows:plays(data.value.items),live:true},
   ...(data.value.paused?.length?[{title:'已暂停',rows:data.value.paused,live:true}]:[]),
-  {title:'分流历史',rows:data.value.recent,live:false}
+  {title:'分流历史',rows:plays(data.value.recent),live:false}
 ])
 const dialog=ref(null),target=ref(null)
-const phase={loading:'加载中',playing:'播放中',paused:'已暂停',silent:'上报中断',stopped:'已停止',stall:'疑似卡顿',failed:'失败'}
-const status={loading_stall:'疑似加载卡顿',insufficient:'信息不足',unknown:'加载中',pending:'等待选路',unrouted:'线路未确认',suspected_stall:'疑似卡顿',observe:'观察中',healthy:'达标',degraded:'降级',failed:'请求失败',short_play_ignored:'历史短播'}
+const phase={completed:'已完播',switched:'已切集',replaced:'已替换',sampling:'采样中',incomplete:'未确认',loading:'加载中',playing:'播放中',paused:'已暂停',silent:'上报中断',stopped:'已停止',stall:'疑似卡顿',failed:'失败'}
+const status={loading_stall:'疑似加载卡顿',insufficient:'信息不足',unknown:'样本不足',pending:'等待选路',unrouted:'线路未确认',suspected_stall:'疑似卡顿',observe:'观察中',healthy:'达标',degraded:'降级',failed:'请求失败',short_play_ignored:'历史短播'}
+function qualityLabel(r,live){
+  if(adjusted(r))return '直连体验不佳'
+  if(r.Status==='unknown' && live && r.Phase==='loading')return '加载中'
+  return status[r.Status]||'状态未知'
+}
 function adjusted(r){
   return r.Route==='direct' && r.Adjustment?.Confirmed
 }
@@ -137,9 +143,10 @@ onUnmounted(()=>{
             <DecisionView v-if="r.Decision" :decision="r.Decision" :reference="r.Cold"/>
             <p v-else-if="r.Route">{{reason[r.Reason]}}</p>
             <div class="decision-status">
-              <b>{{adjusted(r)?'直连体验不佳':status[r.Status]||'状态未知'}}</b>
+              <b>{{qualityLabel(r,group.live)}}</b>
+              <span v-if="r.PlaybackRate && (r.RateInferred || r.PlaybackRate!==1)">{{r.RateInferred?'推断倍速':'播放倍速'}} {{r.PlaybackRate}}×</span>
               <span v-if="r.QuickReplay">{{r.ReplaySeconds}} 秒后重播</span>
-              <span v-if="verdict(r,group.live)!==status[r.Status]">{{verdict(r,group.live)}}</span>
+              <span v-if="verdict(r,group.live)!==qualityLabel(r,group.live)">{{verdict(r,group.live)}}</span>
             </div>
             <p v-if="r.Adjustment" class="outcome">
               <template v-if="r.Route==='direct'">{{r.Adjustment.Seconds}} 秒后重播 · </template>
@@ -245,10 +252,10 @@ details:last-of-type {border:0}
 .expanded {padding:4px 12px 10px}
 .reading-grid {margin-top:12px}
 .route-name,.device {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.phase.playing {color:var(--green)}
+.phase.playing,.phase.completed {color:var(--green)}
 .phase.paused,.phase.stall,.phase.silent {color:var(--gold)}
 .phase.failed {color:var(--red,#f39393)}
-.phase.stopped {color:var(--muted)}
+.phase.stopped,.phase.switched,.phase.incomplete,.phase.replaced {color:var(--muted)}
 summary::-webkit-details-marker {display:none}
 summary:hover b {color:var(--gold)}
 summary b {font-size:16px}

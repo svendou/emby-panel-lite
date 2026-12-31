@@ -84,7 +84,7 @@ onUnmounted(()=>{closed=true;clearTimeout(timeout);document.removeEventListener(
         <summary>如何判断卡顿和重复请求</summary>
         <p>面板只能看到经过 VPS 的请求。跳转后，手机直接向视频源发起的重试不可见。</p>
         <p>同一会话在 10 秒内再次请求同一资源的相同字节区间，会计为重复。预加载和拖动也可能产生重复请求。</p>
-        <p>进度比例按实际播放进度与对应倍速下应播放的时长计算。连续两个有效区间低于 70% 记一次疑似卡顿。已识别的暂停、跳转和倍速变化会跳过，短柱图展示最近 12 个有效区间。</p>
+        <p>进度比例按实际播放进度与对应倍速下应播放的时长计算。连续两个有效区间低于 70% 记一次疑似卡顿。当上报倍速为 1 或缺失时，可根据连续两段稳定推进推断倍速。暂停、单次跳转和明确的倍速切换不计入推进率，短柱图展示最近 12 个有效区间。</p>
         <p>只在内存中保留最近 32 条记录。停止后保留 30 分钟，重启服务后清空。源编号用于区分媒体源，不显示视频地址。</p>
       </details>
     </aside>
@@ -109,6 +109,7 @@ onUnmounted(()=>{closed=true;clearTimeout(timeout);document.removeEventListener(
       </div>
       <div class="line foot">
         <span class="event-totals"><span>开始 {{r.starts}} · 停止 {{r.stops}}</span><span>媒体请求 {{r.requests}} · 跨域跳转 {{r.redirects}}</span></span>
+        <span v-if="r.speed && (r.inferred||r.speed!==1)">{{r.inferred?'推断倍速':'播放倍速'}} {{r.speed}}×</span>
         <span>{{r.linked && r.stops?'已停止':r.paused?'已暂停':'最近活动'}} · {{clock(r.last)}}</span>
       </div>
       <p v-if="r.lastStall" class="reason">最近卡顿 {{clock(r.lastStall)}}</p>

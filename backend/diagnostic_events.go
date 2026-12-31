@@ -242,10 +242,12 @@ func (e *observation) readProgress(fields map[string]string) {
 	e.position = float64(ticks) / 1e7
 	e.rate = 1
 	if rate := fields["playbackrate"]; rate != "" {
-		e.rate, err = strconv.ParseFloat(rate, 64)
-		if err != nil || math.IsNaN(e.rate) || e.rate < .1 || e.rate > 8 {
+		parsed, err := strconv.ParseFloat(rate, 64)
+		if err != nil || math.IsNaN(parsed) || parsed < .1 || parsed > 8 {
+			e.rate = 0
 			return
 		}
+		e.rate = parsed
 	}
 	e.valid = true
 }

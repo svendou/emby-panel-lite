@@ -34,7 +34,7 @@ func (rt *router) trendRows(node int64, now time.Time) ([]trend, error) {
 		rows, err := rt.db.Query(`WITH events AS (
  SELECT node, (? - at)/21600 AS bucket,
  ? - at AS age, summary->>'Isolated' AS isolated, summary->>'Effect'->>'Grade' AS grade,
- summary->>'Route' AS route,summary->>'Score' AS score,
+ summary->>'Phase' AS phase, summary->>'Route' AS route,summary->>'Score' AS score,
  coalesce(summary->>'Provisional',0)=0 AND coalesce(summary->>'LogOnly',0)=0 AS eligible,
  summary->>'Status' AS status, summary->>'QuickReplay' AS replay,summary->>'Completed' AS completed
  FROM playback_attempts WHERE at>? AND at<=? AND json_valid(summary) AND node IN (SELECT n.id`+smartNodeSource+`))
@@ -46,7 +46,7 @@ func (rt *router) trendRows(node int64, now time.Time) ([]trend, error) {
  count(*) FILTER(WHERE age>60 AND grade IN ('strong','effective') AND coalesce(isolated,0)=0),
  count(*) FILTER(WHERE (grade='insufficient' OR age<=60 AND grade!='reopened') AND coalesce(isolated,0)=0),
  count(*) FILTER(WHERE isolated AND route='vps')
- FROM events WHERE route IN ('direct','vps') GROUP BY node,route,bucket ORDER BY node,route,bucket`, now.Unix(), now.Unix(), now.Unix()-86400, now.Unix())
+ FROM events WHERE route IN ('direct','vps') AND coalesce(phase,'')!='request' GROUP BY node,route,bucket ORDER BY node,route,bucket`, now.Unix(), now.Unix(), now.Unix()-86400, now.Unix())
 		if err != nil {
 			return nil, err
 		}

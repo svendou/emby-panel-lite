@@ -45,12 +45,14 @@ func (e observation) movement(now, base time.Time, position, rate float64) (elap
 
 type interval struct{ advance, expected float64 }
 type quality struct {
+	pace                                                      playbackPace
 	seeks                                                     [32]float64
 	seekCount                                                 int
 	paused                                                    bool
 	reported                                                  time.Time
 	grace                                                     time.Duration
-	duration, covered, furthest, stallSeconds                 float64
+	watched                                                   []watchedSpan
+	duration, covered, stallSeconds                           float64
 	stalls                                                    int
 	first, base, started, seekAt                              time.Time
 	position, rate, startup, seek, advance, expected, seconds float64
@@ -67,57 +69,91 @@ func (q *quality) update(e observation, t time.Time) {
 	q.reported = t
 	q.paused = e.paused
 	if e.kind == "start" {
-		if !q.started.IsZero() {
-			return
+		if q.started.IsZero() {
+			q.started = t
+			if q.first.IsZero() {
+				q.first = t
+			}
+		} else {
+			// A delayed start after progress recovery begins a fresh interval.
+			q.base = time.Time{}
+			q.seekAt = time.Time{}
+			q.pace.reset()
 		}
-		q.started = t
-		if q.first.IsZero() {
-			q.first = t
-		}
-	}
-	if q.started.IsZero() {
-		return
 	}
 	if e.paused || e.seek {
 		q.interrupted = true
 	}
 	if e.paused || !e.valid || e.skip && !e.seek {
+		q.pace.reset()
 		q.severeSeconds = 0
 		q.base = time.Time{}
 		q.seekAt = time.Time{}
 		q.slow = 0
-
 		q.first = time.Time{}
 		q.recovered = 0
 		return
 	}
-
-	dt, delta, expected, gap := e.movement(t, q.base, q.position, q.rate)
-	// A sparse report with matching progress is not a startup/seek delay.
-	if dt > 10 && !gap && delta >= expected*.9 {
-		q.first, q.seekAt = time.Time{}, time.Time{}
-	}
-	if gap && !q.base.IsZero() {
-		q.first, q.seekAt = time.Time{}, time.Time{}
-		q.recovered = 0
-	}
-	if !gap && dt < 3 && !e.seek {
+	dt, delta, _, gap := e.movement(t, q.base, q.position, q.rate)
+	if !gap && dt < 3 && !e.seek && delta >= -2 {
 		return
+	}
+	if gap {
+		q.pace.reset()
+		if !q.base.IsZero() {
+			q.first, q.seekAt = time.Time{}, time.Time{}
+			q.recovered = 0
+		}
 	}
 	q.position, q.rate, q.base = e.position, e.rate, t
-	if e.seek || !gap && (delta < -2 || delta > expected+math.Max(3, expected*.35)) {
-		q.severeSeconds = 0
-		q.earlyStall = false
-		q.interrupted = true
-		q.seekAt = t
-		q.first = time.Time{}
-		q.slow = 0
+	if e.seek || !gap && delta < -2 {
+		q.markSeek(t)
 		return
 	}
 	if gap || delta < 0 {
+		q.pace.reset()
 		q.severeSeconds = 0
 		q.slow = 0
 		return
+	}
+	steps, n := q.pace.intervals(paceInterval{dt, delta, e.position, e.rate, t})
+	if n == 0 {
+		q.interrupted = true
+		return
+	}
+	for _, step := range steps[:n] {
+		q.sample(step)
+	}
+}
+
+func (q *quality) markSeek(t time.Time) {
+	q.pace.reset()
+	q.severeSeconds = 0
+	q.earlyStall = false
+	q.interrupted = true
+	q.seekAt = t
+	q.first = time.Time{}
+	q.slow = 0
+}
+
+func (q *quality) sample(step paceInterval) {
+	dt, delta, t := step.elapsed, step.advance, step.at
+	expected := dt * step.rate
+	if delta > expected+math.Max(3, expected*.35) {
+		q.markSeek(t)
+		return
+	}
+	if dt > 10 && delta >= expected*.9 {
+		q.first, q.seekAt = time.Time{}, time.Time{}
+	}
+	// A valid pair of advancing progress reports can recover a missing start.
+	// A lone position, paused report or stationary clock cannot arm a retry.
+	if q.started.IsZero() {
+		if delta <= 0 {
+			return
+		}
+		q.started = t.Add(-time.Duration(dt * float64(time.Second)))
+		q.first = time.Time{}
 	}
 	if !q.seekAt.IsZero() {
 		if delta > 0 {
@@ -142,9 +178,7 @@ func (q *quality) update(e observation, t time.Time) {
 		q.earlyStall = false
 	}
 	q.window[q.samples%len(q.window)] = interval{delta, expected}
-	// Only credit newly watched positions. Skips and repeated segments do not count.
-	q.covered += max(0, min(delta, q.position-q.furthest))
-	q.furthest = max(q.furthest, q.position)
+	q.credit(step.end-delta, step.end)
 	q.advance += delta
 	q.expected += expected
 	q.samples++

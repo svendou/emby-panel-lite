@@ -55,6 +55,8 @@ type mediaContext struct {
 	Band string
 }
 type summary struct {
+	PlaybackRate                                    float64           `json:",omitempty"`
+	RateInferred                                    bool              `json:",omitempty"`
 	Adjustment                                      *replayAdjustment `json:",omitempty"`
 	FrameRate                                       float64           `json:",omitempty"`
 	RangeRestarts                                   int               `json:",omitempty"`
@@ -214,6 +216,7 @@ func (a *attempt) display(now time.Time, finished bool) summary {
 			v.Status = "insufficient"
 		}
 	}
+	v.PlaybackRate, v.RateInferred = a.q.pace.reading(a.q.rate)
 	v.ReportEvery = a.cadence.period(a.Client).Seconds()
 	if !a.q.reported.IsZero() {
 		v.Silence = max(0, now.Sub(a.q.reported).Seconds())
@@ -230,6 +233,14 @@ func (a *attempt) display(now time.Time, finished bool) summary {
 		v.Phase = "failed"
 	case a.stopped:
 		v.Phase = "stopped"
+	case a.requestOnly() && v.RelaySignal == "" && v.Samples == 0 && !a.q.stalled && !a.q.earlyStall:
+		v.Phase = "request"
+	case finished && a.superseded:
+		v.Phase = "replaced"
+	case finished && a.q.paused:
+		v.Phase = "paused"
+	case finished && !a.q.positive && v.Status == "insufficient":
+		v.Phase = "incomplete"
 	case finished:
 		v.Phase = "silent"
 	case a.q.paused:
@@ -238,6 +249,8 @@ func (a *attempt) display(now time.Time, finished bool) summary {
 		v.Phase = "stall"
 	case v.silent():
 		v.Phase = "silent"
+	case !a.q.positive && a.q.pace.pending.rate > 0:
+		v.Phase = "sampling"
 	case !a.q.positive:
 		v.Phase = "loading"
 	default:
@@ -415,7 +428,7 @@ func (rt *router) reportTo(a *attempt, id identity, e observation, t time.Time) 
 	}
 	if e.kind == "stop" {
 		a.stopped = true
-		if e.valid && !e.seek && e.position >= a.q.position && e.position-a.q.position <= max(3, t.Sub(a.q.base).Seconds()*a.q.rate+3) {
+		if e.valid && !e.seek && e.position >= a.q.position && e.position-a.q.position <= max(3, t.Sub(a.q.base).Seconds()*a.q.pace.speed(a.q.rate)+3) {
 			a.q.position = e.position
 		}
 		if e.paused || e.seek {

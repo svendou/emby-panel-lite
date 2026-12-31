@@ -164,11 +164,15 @@ func (rt *router) api(w http.ResponseWriter, r *http.Request) {
 			selected[n.ID] = true
 		}
 	}
+	var starts []episodeStart
 	items := []summary{}
 	paused := []summary{}
 	rt.mu.Lock()
 	for _, a := range rt.active {
 		if selected[a.Node] {
+			if start, ok := a.episodeStart(); ok {
+				starts = append(starts, start)
+			}
 			v := a.display(time.Now(), false)
 			if v.Phase == "paused" {
 				paused = append(paused, v)
@@ -179,7 +183,7 @@ func (rt *router) api(w http.ResponseWriter, r *http.Request) {
 	}
 	rt.mu.Unlock()
 	recent := []summary{}
-	query := "SELECT h.id,h.node,h.at,h.summary FROM playback_attempts h WHERE h." + recentHistory + " AND h.node IN (SELECT n.id" + smartNodeSource + ")"
+	query := "SELECT h.id,h.node,h.at,h.summary FROM playback_attempts h WHERE h." + recentHistory + " AND h.node IN (SELECT n.id" + smartNodeSource + ") AND CASE WHEN json_valid(h.summary) THEN coalesce(h.summary->>'Phase','')!='request' ELSE 0 END"
 	rows, err := rt.historyRows(query, node, before)
 	if err != nil {
 		http.Error(w, "无法读取分流记录", 500)
@@ -194,9 +198,11 @@ func (rt *router) api(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		var raw string
-		var v summary
+		var play storedPlay
 		var id, at int64
-		if rows.Scan(&last, &id, &at, &raw) == nil && selected[id] && json.Unmarshal([]byte(raw), &v) == nil && v.Node == id {
+		if rows.Scan(&last, &id, &at, &raw) == nil && selected[id] && json.Unmarshal([]byte(raw), &play) == nil && play.Node == id {
+			play.historyPhase(at, starts)
+			v := play.summary
 			v.RecordedAt = at
 			if v.Adjustment != nil {
 				v.Adjustment.Confirmed = v.Adjustment.active(asOf)
