@@ -93,7 +93,7 @@ type summary struct {
 type attempt struct {
 	shared                      *sourceFacts
 	relayRequests               int
-	planning, retired           bool
+	planning, retired, resumed  bool
 	reserveUntil, observedUntil time.Time
 	variantConflict             bool
 	summary
@@ -136,6 +136,7 @@ type router struct {
 	secret string
 	mu     sync.Mutex
 	active []*attempt
+	pauses []*savedPause
 
 	replays    map[replayKey]lastStop
 	cadences   map[cadenceKey]reportCadence
@@ -389,6 +390,12 @@ func (rt *router) report(id identity, e observation, t time.Time) {
 	} else {
 		a = rt.find(id, "", t)
 	}
+	if a != nil && (e.kind == "progress" || e.kind == "start") && t.Before(a.q.reported) {
+		return
+	}
+	if e.kind != "stream" {
+		a = rt.resumePause(a, mediaContext{identity: id}, "", t)
+	}
 	if a == nil {
 		if e.kind == "stop" || id.Session == "" && (id.Device == "" || id.Item == "") {
 			return
@@ -401,6 +408,9 @@ func (rt *router) report(id identity, e observation, t time.Time) {
 	rt.reportTo(a, id, e, t)
 }
 func (rt *router) reportTo(a *attempt, id identity, e observation, t time.Time) {
+	if (e.kind == "progress" || e.kind == "start") && t.Before(a.q.reported) {
+		return
+	}
 	// Media may identify the app even when its player reports do not.
 	if e.client != "" && a.Client == "" {
 		a.Client = e.client
@@ -501,6 +511,7 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 	}
 	rt.closeIdle(m.identity, t)
 	a := rt.find(m.identity, source, t)
+	a = rt.resumePause(a, m, source, t)
 	// A new play session supersedes the old attempt even when Stop was lost.
 	if (a == nil || a.Route == "") && m.Device != "" && m.Item != "" && m.Session != "" {
 		var previous []*attempt
@@ -694,7 +705,7 @@ func (rt *router) finishLocked(a *attempt, t time.Time) {
 	}
 	elapsed := observed.Sub(a.q.started)
 	brief := !a.q.failed && !a.q.started.IsZero() && (elapsed < 3*time.Second && a.q.seconds < 3 || a.q.samples == 0 && elapsed < max(loadingGrace, a.q.grace))
-	if brief || a.Route == "" || a.Device == "" || a.q.paused && !a.stopped && !a.q.failed || a.q.started.IsZero() && !a.q.failed && !a.probe {
+	if brief || a.resumed && !a.stopped || a.Route == "" || a.Device == "" || a.q.paused && !a.stopped && !a.q.failed || a.q.started.IsZero() && !a.q.failed && !a.probe {
 		// Keep incomplete observations visible without training or arming a retry.
 		v := a.display(observed, true)
 		if brief {
@@ -714,6 +725,7 @@ func (rt *router) expire(t time.Time) {
 	rt.expireSessions(t)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	rt.pauses = slices.DeleteFunc(rt.pauses, func(p *savedPause) bool { return !p.fresh(t) })
 	for k, stopped := range rt.replays {
 		if t.Sub(stopped.at) > replayWindow {
 			delete(rt.replays, k)
@@ -777,6 +789,7 @@ func (rt *router) clearMemory(node int64, d string) {
 			rt.active = append(rt.active[:i], rt.active[i+1:]...)
 		}
 	}
+	rt.pauses = slices.DeleteFunc(rt.pauses, func(p *savedPause) bool { return p.Play.Node == node && (d == "" || p.Play.Device == d) })
 	rt.lines.clear(node, d)
 	rt.trends.invalidate()
 	for k := range rt.cadences {

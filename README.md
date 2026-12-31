@@ -53,6 +53,19 @@ Choose **服务管理 → 安装** (Service management → Install). For managed
 5. In **设备画像** (Device profiles) or **决策详情** (Decision details), select **带入模拟器** to test a different scenario without changing playback or learning data.
 6. Open **智能分流 → 效果分析** (Routing analysis). Compare seven days of direct and relay scores, then expand a relay group to inspect recent decisions.
 
+## Pause, resume and replay
+
+| Player action | What to expect in Smart routing |
+| --- | --- |
+| Pause and resume | The same play keeps its route and bitrate tier. Paused time adds neither watched time nor stalls. |
+| Resume after a clean restart | From v0.21.20, the panel can recover a paused play for 30 minutes from the last pause report. The first valid progress report sets a new baseline. |
+| Stop and reopen an unfinished episode | Within 60 seconds, the same device and node favor VPS relay. After that, normal routing applies. |
+| Report progress without a confirmed route | **线路未确认** means the panel can estimate playback quality but cannot assign the score to either route. The record stays out of learning. |
+
+Recovery requires the same node, device, item and playback session (`PlaySessionId`). A known change of network, source, rendition or bitrate tier prevents reuse. The panel keeps an anonymous matching key and watched ranges, without storing the raw session ID or stream URL. When possible, **使用记录** (Usage) continues the original row.
+
+If the route remains unconfirmed, check whether the player sent a session ID and whether the service shut down cleanly. A cached direct link may bypass the gateway. The version running **before** shutdown must support recovery.
+
 ## Screenshots
 
 All screenshots use simulated data.
@@ -76,7 +89,7 @@ All screenshots use simulated data.
 - A suspected late stall preserves an established relay score. Repeated or backward range requests can count as retries when older streams stop writing. The panel also checks player progress before reporting a stall.
 - The decision view shows the threshold source and device coverage. The router expands a sparse two-hour window to include neighboring slots, then the full day. Device overrides and quick replays stay local.
 - Expand playback measurements under Decision details to inspect relay throughput and range restarts. Idle buffers alone do not trigger failures. Seek recovery uses the 75th percentile of up to 32 recent measurements.
-- Clean shutdowns preserve unexpired replay and route health evidence. Open streaming connections do not survive a restart.
+- Clean shutdowns preserve unexpired replay and route health evidence. A restart closes open streaming connections.
 - Since v0.20.0, repeated failures across multiple devices and titles can favor a healthy relay. Recovery probes test direct playback on new sessions. Group history also adjusts the score advantage required to switch.
 - Seven-day results start accumulating with v0.21.0. The window covers today and six previous calendar days in the routing time zone, up to 100,000 anonymized results. Decision snapshots expire after 24 hours. The improvement rate excludes pending, uncertain and isolated outcomes. Relay bytes include only media sent through tracked sessions before archival.
 - For a custom HTTPS reverse proxy, preserve the original `Host` including any nonstandard port, set `X-Forwarded-Proto` to `https` and overwrite `X-Real-IP` with the client IP.
@@ -85,12 +98,14 @@ All screenshots use simulated data.
 - After a quick replay on the same network and rendition, a smooth, verified relay session followed by 60 seconds without another replay caps the direct score for routing. The cap is 40 through 15 seconds, 45 through 30 seconds and 50 through 60 seconds. Lower scores stay unchanged. Expand the play to compare measured and effective scores.
 - When SenPlayer, Filmly or another client omits playback speed or reports 1×, two consistent progress intervals can establish a faster rate. Routing details show the inferred speed. History distinguishes completion, switching episodes and stopping.
 - Set the optional service environment variable `VPS_UPLINK_MBPS` to your upload capacity in Mbps. Without it, the panel reports measured traffic only. See the [routing rules in Chinese](./docs/smart-routing-design.md).
-- Back up data and configuration before updating. Releases from v0.14.0 onward do not support in-place migration from pre-v0.14.0 versions.
+- Back up data and configuration before updating. In-place upgrades from versions earlier than v0.14.0 are unsupported.
 
 ## Support
 
 Report the version, player and reproduction steps in [GitHub Issues](https://github.com/svendou/emby-panel-lite/issues). Remove tokens, private URLs and account details first.
 
 ## Star History
+
+The chart loads a third-party SVG from Star History for the public repository `svendou/emby-panel-lite`.
 
 [![Star History](https://api.star-history.com/svg?repos=svendou%2Femby-panel-lite&type=Date)](https://star-history.com/#svendou/emby-panel-lite&Date)

@@ -28,7 +28,7 @@ func (rt *router) fastProgress(id identity, e observation, t time.Time) bool {
 		return true
 	}
 	a := rt.findReport(id, t)
-	if a == nil || a.Route == "" || a.planning {
+	if a == nil || a.Route == "" || a.planning || a.resumed && rt.pauseMedia(id, a.id.Variant, t).conflicts(&a.summary, a.id.Variant, "") {
 		return false
 	}
 	rt.reportTo(a, id, e, t)

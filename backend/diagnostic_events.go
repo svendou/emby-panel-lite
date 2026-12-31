@@ -194,6 +194,7 @@ func (d *playbackDiagnostics) observe(node int64, full bool, rest string, p *pla
 		if rt != nil {
 			// Do not teach the router from a report rejected by the upstream.
 			id := rt.identify(node, fields, p.epoch)
+			id.network = p.reportNetwork
 			p.acceptedReport <- func() {
 				if p.mode == smart {
 					rt.report(id, e, now)

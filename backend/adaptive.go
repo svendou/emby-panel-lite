@@ -27,6 +27,9 @@ type cadenceKey struct {
 	node           int64
 	device, client string
 }
+
+const maxCadences = 512
+
 type reportCadence struct {
 	recent [9]time.Duration
 	n      int
@@ -43,6 +46,9 @@ func (c reportCadence) period(client string) time.Duration {
 	slices.Sort(d)
 	return d[len(d)/2]
 }
+func (c reportCadence) grace(client string) time.Duration {
+	return max(loadingGrace, 2*c.period(client)+5*time.Second)
+}
 func (rt *router) progress(a *attempt, e observation, t time.Time) {
 	key := cadenceKey{a.Node, a.Device, a.Client}
 	c, known := rt.cadences[key]
@@ -57,17 +63,17 @@ func (rt *router) progress(a *attempt, e observation, t time.Time) {
 	if q.samples > before && dt >= 3*time.Second && dt <= 60*time.Second && !e.skip && !e.seek && !q.stalled {
 		c.recent[c.n%len(c.recent)] = dt
 		c.n++
-		if a.Device != "" && (known || len(rt.cadences) < 512) {
+		if a.Device != "" && (known || len(rt.cadences) < maxCadences) {
 			rt.cadences[key] = c
 		}
 	}
 	a.cadence = c
-	q.grace = max(loadingGrace, 2*c.period(a.Client)+5*time.Second)
+	q.grace = c.grace(a.Client)
 	a.locked = t.Add(max(18*time.Second, q.grace))
 }
 func (a *attempt) timeout() time.Duration {
 	if a.q.paused {
-		return 30 * time.Minute
+		return pauseLifetime
 	}
 	return max(2*time.Minute, a.q.grace+30*time.Second)
 }

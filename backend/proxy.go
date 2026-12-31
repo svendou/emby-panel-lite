@@ -52,6 +52,8 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 	}
 	if play.routing != nil {
 		play.routing.network = s.smart.networkKey(s.clientIP(r))
+	} else if play.mode == smart && strings.HasPrefix(mediaPath(rest), "sessions/playing") {
+		play.reportNetwork = s.smart.networkKey(s.clientIP(r))
 	}
 	observed := s.diagnostics.observe(id, full, rest, play, r, s.smart)
 	requestPath := "/"

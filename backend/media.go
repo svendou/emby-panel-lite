@@ -122,6 +122,7 @@ func dialMedia(ctx context.Context, network, address string) (net.Conn, error) {
 
 type playback struct {
 	mode                  strategy
+	reportNetwork         string
 	epoch                 *routeEpoch
 	acceptedReport        chan func()
 	recordStream          func(string, bool)

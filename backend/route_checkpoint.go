@@ -35,6 +35,7 @@ type savedProbe struct {
 }
 type routeCheckpoint struct {
 	Zone          string
+	Pauses        []*savedPause `json:"Pauses,omitempty"`
 	Lines         []savedLine
 	Stops         []savedStop
 	Cancellations []savedStop
@@ -89,6 +90,7 @@ func (rt *router) checkpoint(ctx context.Context, t time.Time) error {
 		}
 		return groups[id]
 	}
+	rt.snapshotPauses(t, group)
 	for _, v := range rt.lines.samples {
 		if age := t.Unix() - v.at; age < 0 || age >= 1800 {
 			continue
@@ -170,6 +172,7 @@ func (rt *router) restoreCheckpoint(t time.Time) error {
 				g = routeCheckpoint{Cancellations: g.Cancellations}
 			}
 			if g.Zone != zoneKey() {
+				g.Pauses = nil
 				// Keep recent stops but never train a different time slot.
 				for i := range g.Stops {
 					g.Stops[i].Evidence.Paired = false
@@ -188,6 +191,11 @@ func (rt *router) restoreCheckpoint(t time.Time) error {
 		return err
 	}
 	for node, g := range groups {
+		for _, p := range g.Pauses {
+			if len(rt.pauses) < maxActive && p.valid(node, t) {
+				rt.pauses = append(rt.pauses, p)
+			}
+		}
 		for _, v := range g.Lines {
 			if age := t.Unix() - v.Time; age < 0 || age >= 1800 || len(rt.lines.samples) >= 2048 {
 				continue

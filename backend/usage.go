@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"net/http"
 	"sync"
 	"time"
@@ -26,9 +27,11 @@ type usageRow struct {
 	Mode                       strategy
 }
 type usageSession struct {
-	id    identity
-	row   usageRow
-	saved int64
+	pausedUntil int64
+	reported    time.Time
+	id          identity
+	row         usageRow
+	saved       int64
 }
 type usageTracker struct {
 	mu       sync.Mutex
@@ -40,7 +43,10 @@ func (u *usageTracker) match(id identity, mode strategy, now int64) *usageSessio
 	matches := 0
 	for i := range u.sessions {
 		s := &u.sessions[i]
-		if s.id.epoch != id.epoch || s.id.Node != id.Node || s.row.Mode != mode || now-s.row.Last > usageIdleSeconds || now-s.row.At >= usageWindowSeconds {
+		if s.id.epoch != id.epoch || s.id.Node != id.Node || s.row.Mode != mode || now-s.row.At >= usageWindowSeconds {
+			continue
+		}
+		if now-s.row.Last > usageIdleSeconds && (now >= s.pausedUntil || id.Session == "" || id.Session != s.id.Session || id.Item != s.id.Item || id.Device != s.id.Device) {
 			continue
 		}
 		if id.Device != "" && s.id.Device != "" && id.Device != s.id.Device || id.Item != "" && s.id.Item != "" && id.Item != s.id.Item {
@@ -149,6 +155,17 @@ func (rt *router) recordUsage(id identity, mode strategy, e observation, route s
 	if s == nil {
 		return
 	}
+	if e.kind != "stream" {
+		if (e.kind == "progress" || e.kind == "start") && at.Before(s.reported) {
+			return
+		}
+		s.reported = at
+		if e.paused && mode == smart && e.kind != "stop" {
+			s.pausedUntil = at.Add(pauseLifetime).Unix()
+		} else {
+			s.pausedUntil = 0
+		}
+	}
 	previous := s.row
 	if !s.update(e, route, now) {
 		return
@@ -223,4 +240,60 @@ func (rt *router) usageAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonOut(w, map[string]any{"serverTime": now, "items": items, "nextBefore": next, "failure": rt.health.usageError.Load()})
+}
+
+// Called during a bounded shutdown. A busy usage writer must not block
+// saving routing evidence.
+func (u *usageTracker) linkPause(a *attempt, p *savedPause) {
+	if !u.mu.TryLock() {
+		return
+	}
+	defer u.mu.Unlock()
+	for i := range u.sessions {
+		s := &u.sessions[i]
+		if s.row.Node == a.Node && s.row.Mode == smart && s.row.State == usagePaused && s.id.epoch == a.id.epoch &&
+			s.id.Device == a.Device && s.id.Item == p.Item && s.id.Session == a.id.Session &&
+			s.row.At >= p.Play.At-1 && s.row.At <= p.Last.Unix() && s.row.At >= p.UsageAt {
+			p.UsageID, p.UsageAt = s.row.ID, s.row.At
+		}
+	}
+}
+
+func (u *usageTracker) detach(id identity, t time.Time) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if s := u.match(id, smart, t.Unix()); s != nil {
+		s.id = identity{}
+	}
+}
+
+func (u *usageTracker) resume(db *sql.DB, id identity, p *savedPause, t time.Time, placeholderAt int64) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	var exists bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM playback_usage WHERE id=? AND node=? AND at=? AND mode='smart' AND state='paused')", p.UsageID, id.Node, p.UsageAt).Scan(&exists); err != nil || !exists {
+		return
+	}
+	s := u.session(id, smart, "progress", t.Unix())
+	if s == nil {
+		return
+	}
+	if s.row.ID != 0 {
+		// A successful same-origin stream is logged as VPS before any
+		// smart decision. Merge only the corresponding unrouted placeholder.
+		if placeholderAt == 0 || s.row.At != placeholderAt || s.row.At < p.Last.Unix() || s.id.Item != id.Item || s.id.Device != id.Device || s.id.Session != id.Session {
+			return
+		}
+		res, err := db.Exec(`DELETE FROM playback_usage WHERE id=? AND node=? AND at=? AND mode='smart'
+ AND ((route='' AND state IN ('request','playing','paused')) OR (route='vps' AND state='request'))`, s.row.ID, id.Node, s.row.At)
+		if err != nil {
+			return
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return
+		}
+	}
+	s.row = usageRow{ID: p.UsageID, Node: id.Node, Mode: smart, At: p.UsageAt, Last: t.Unix(), Client: p.Play.Client, State: usagePaused, Route: p.Play.Route}
+	s.saved = 0
+	s.pausedUntil = p.Last.Add(pauseLifetime).Unix()
 }
