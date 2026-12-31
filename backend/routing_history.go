@@ -50,7 +50,7 @@ func (st *policyState) refresh(db dayReader, key string, day int64) error {
 func (s *policyState) update(a *attempt, v summary, bad bool, t time.Time) {
 	now := t.Unix()
 	if a.Route == "vps" {
-		if bad {
+		if bad || v.Status == "suspected_stall" || v.Status == loadingStatus && (a.stopped || a.superseded) {
 			s.BothUntil = now + 180
 		}
 		if v.Status == "healthy" {

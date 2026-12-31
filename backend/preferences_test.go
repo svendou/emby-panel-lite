@@ -58,6 +58,7 @@ func TestPersonalThresholdAffectsRetries(t *testing.T) {
 		at := time.Date(2026, 12, 28, 8, 0, 0, 0, viewZone)
 		m := mediaContext{identity{Node: 1, Device: "player"}, "low"}
 		for i := 0; i < 5; i++ {
+			// Isolate threshold learning from the independent short-term route comparison.
 			start := at.Add(time.Duration(i) * 15 * time.Minute)
 			m.Item = fmt.Sprint(i)
 			a := watchFor(rt, m, start, 600, .85)
@@ -69,6 +70,9 @@ func TestPersonalThresholdAffectsRetries(t *testing.T) {
 				if b.Route != "vps" || b.Reason != "retry" || b.FeedbackCount != i {
 					t.Fatal(b)
 				}
+				st := rt.load(a.key)
+				st.Recent = nil
+				mustOK(t, rt.updateRouteState(a.key, st))
 			}
 		}
 		// Reload the same SQLite database without retry locks.
@@ -80,7 +84,7 @@ func TestPersonalThresholdAffectsRetries(t *testing.T) {
 		if a.FeedbackCount != 5 || !a.ThresholdAdjusted || a.Threshold != a.rules.threshold || a.wantsRetry(a.current()) != reopen {
 			t.Fatal(reopen, a.current())
 		}
-		if reopen && a.Threshold != 92 || !reopen && a.Threshold != 77 {
+		if reopen && a.Threshold != 92 || !reopen && a.Threshold != 74 {
 			t.Fatal(a.current())
 		}
 		// Outside the unconditional replay window only rating evidence applies.

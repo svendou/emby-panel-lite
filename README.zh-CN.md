@@ -1,0 +1,71 @@
+<h1 align="center">Emby Panel Lite</h1>
+
+<p align="center">在一个面板管理多个 Emby 入口，按播放表现选择直连或 VPS 中转。</p>
+
+<p align="center"><a href="./README.md">English</a> | <a href="./README.zh-CN.md">简体中文</a></p>
+
+<p align="center"><a href="https://github.com/svendou/emby-panel-lite/releases/latest"><img src="https://img.shields.io/github/v/release/svendou/emby-panel-lite" alt="最新版本"></a> <a href="https://github.com/svendou/emby-panel-lite/actions/workflows/docker-publish.yml"><img src="https://img.shields.io/github/actions/workflow/status/svendou/emby-panel-lite/docker-publish.yml?branch=main" alt="主分支镜像构建"></a></p>
+
+## 主要功能
+
+- 每个节点可独立配置完整域名或端口，选择普通代理、全程代理或智能分流。
+- 在「使用记录」查看所有线路。在「诊断」对比智能节点的直连与中转表现，展开会话可查看选择原因。
+- 分开显示播放和暂停，按客户端的上报周期识别迟报。
+
+## 架构
+
+```text
+┌────────┐           ┌─────────────────┐           ┌───────────────┐
+│ Player │ ── API ──▶│ Emby Panel Lite │ ── API ──▶│ Emby upstream │
+└───┬────┘           │     on VPS      │           └───────────────┘
+    │                └────────┬────────┘
+    │                         │                    ┌───────────────┐
+    ├◀──── VPS relay ─────────┴────────────────────┤ Media source  │
+    └◀──── Direct after redirect ──────────────────┤               │
+                                                   └───────────────┘
+```
+
+智能分流在网关收到外部媒体地址时选路。直连后，面板依据播放器上报估算播放质量，无法测量播放器从片源下载的实际速度。
+
+## 使用示例
+
+假设同一设备在相同节点、网络分组、片源和码率档连续看完三集不同的视频，直连评分均为 60。每集结束后留出 3 分钟确认没有重播。下一次选路时，达标线可从 85 降至 60，历史分数保持原值。片长已知、结束位置达到 90%、有效观看覆盖至少 80% 且样本充分，才可能计入完播。
+
+## 快速安装
+
+在使用 systemd 的 Linux amd64 或 arm64 主机上，以 root 身份运行[发行版安装脚本](https://github.com/svendou/emby-panel-lite/releases/latest)。
+
+```bash
+bash <(curl -fsSL https://github.com/svendou/emby-panel-lite/releases/latest/download/emby-panel-lite.sh)
+```
+
+选择「服务管理」→「安装」。托管域名模式先准备面板域名和 VPS 公网 IPv4。安装后使用脚本显示的地址和账号登录，立即修改初始密码。
+
+## 快速开始
+
+1. 选择「添加节点」，填写名称和上游 Emby 地址。
+2. 托管模式下，将节点域名的 A 记录指向 VPS，填写完整域名，如 `de.tv.example.com`。IP 模式下填写独立端口。
+3. 选择「智能分流」并保存。打开「客户端配置」，把节点地址填入播放器。
+4. 播放一集视频，在「诊断 → 智能分流」查看线路。暂停后，收到暂停上报的会话会移到「已暂停」。
+
+## 界面示例
+
+两张截图均使用模拟数据。
+
+![用完整域名添加智能节点](./docs/images/add.png)
+
+![直连和中转的 24 小时趋势、当前播放及已暂停会话](./docs/images/diagnostics.png)
+
+## 运行与排查
+
+- 同一设备通过同一节点停止后 60 秒内重播同一集，优先走 VPS。双线路异常保护可暂缓切换。客户端缓存直链时，重播可能绕过网关。
+- 可通过服务环境变量 `VPS_UPLINK_MBPS` 设置上行容量，单位为 Mbps。未设置时仅显示实测流量。详见[智能分流规则](./docs/smart-routing-design.md)。
+- 更新前请备份数据和配置。v0.14.0 起不支持从更早版本原地迁移。
+
+## 问题反馈
+
+在 [GitHub Issues](https://github.com/svendou/emby-panel-lite/issues) 提供版本、客户端和复现步骤。请先移除令牌、真实地址与账号信息。
+
+## Star History
+
+[![Star History](https://api.star-history.com/svg?repos=svendou%2Femby-panel-lite&type=Date)](https://star-history.com/#svendou/emby-panel-lite&Date)

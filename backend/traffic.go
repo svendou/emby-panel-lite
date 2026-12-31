@@ -3,16 +3,26 @@ package main
 import (
 	"log"
 	"net/http"
+	"time"
 )
 
 type countingResponseWriter struct {
 	http.ResponseWriter
-	bytes int64
+	bytes   int64
+	relay   *router
+	session *attempt
 }
 
 func (w *countingResponseWriter) Write(p []byte) (int, error) {
 	n, err := w.ResponseWriter.Write(p)
 	w.bytes += int64(n)
+	if w.relay != nil && n > 0 {
+		now := time.Now()
+		w.relay.upload.add(now, n)
+		if w.session != nil {
+			w.session.meter.add(now, n)
+		}
+	}
 	return n, err
 }
 

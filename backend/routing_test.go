@@ -32,7 +32,7 @@ func TestRoutingExternal(t *testing.T) {
 			return
 		}
 		if strings.Contains(r.URL.Path, "PlaybackInfo") {
-			fmt.Fprint(w, `{"PlaySessionId":"a","MediaSources":[{"Id":"cut","Bitrate":80000000,"DirectStreamUrl":"https://bj-01.example.org/file?token=private"}]}`)
+			fmt.Fprint(w, `{"PlaySessionId":"a","MediaSources":[{"Id":"cut","Bitrate":80000000,"RunTimeTicks":20000000000,"DirectStreamUrl":"https://bj-01.example.org/file?token=private"}]}`)
 			return
 		}
 		http.Redirect(w, r, "https://bj-02.example.org/movie?key=private", 302)
@@ -54,7 +54,7 @@ func TestRoutingExternal(t *testing.T) {
 			t.Fatal("cache")
 		}
 	}
-	if len(s.smart.active) != 1 || s.smart.active[0].Band != "high" {
+	if len(s.smart.active) != 1 || s.smart.active[0].Band != "high" || s.smart.active[0].q.duration != 2000 || s.smart.active[0].TargetMbps != 80 {
 		t.Fatal("Range aggregation", s.smart.active)
 	}
 	for _, action := range []string{"", "/Stopped"} {

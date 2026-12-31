@@ -1,225 +1,71 @@
 <h1 align="center">Emby Panel Lite</h1>
 
-<p align="center">在一台 VPS 上管理多个 Emby 入口，一键复制手机和电视的连接地址。</p>
+<p align="center">Manage multiple Emby endpoints and choose direct streaming or VPS relay based on playback quality.</p>
 
-<p align="center"><a href="#快速安装">快速安装</a> · <a href="#手机和电视怎么填">客户端配置</a> · <a href="https://github.com/svendou/emby-panel-lite/releases/latest">下载最新版</a></p>
+<p align="center"><a href="./README.md">English</a> | <a href="./README.zh-CN.md">简体中文</a></p>
 
-## 一眼看清哪条线路能用
+<p align="center"><a href="https://github.com/svendou/emby-panel-lite/releases/latest"><img src="https://img.shields.io/github/v/release/svendou/emby-panel-lite" alt="Latest release"></a> <a href="https://github.com/svendou/emby-panel-lite/actions/workflows/docker-publish.yml"><img src="https://img.shields.io/github/actions/workflow/status/svendou/emby-panel-lite/docker-publish.yml?branch=main" alt="Docker build on main"></a></p>
 
-上游地址变了，逐台修改手机和电视很麻烦。把上游保存为节点，给播放器填入面板生成的地址。以后只改上游地址时，客户端可以继续使用原来的入口。
+## Highlights
 
-**v0.14.0 安装说明**　本版使用新的服务名、程序名和配置目录，不提供旧版就地迁移。旧版用户请先备份数据库和配置，并使用原版本脚本移除旧服务与托管站点，避免端口冲突。不要同时运行两个版本。
+- Give each node a domain or port and choose direct, full proxy or smart routing.
+- Review all routes in Usage. In Diagnostics, compare smart routes and expand a session to see why the router chose it.
+- See paused sessions separately. The router learns how often a client reports progress.
 
-- **每条线路有独立入口。** 相同域名也能分开管理。编辑节点会保留启停状态和流量记录。
-- **添加后自动检测。** 点「刷新状态」可以立即复查已启用的节点，区分离线和手动暂停。
-- **复制到播放器。** 一键复制完整地址，也能单独复制主机和端口。地址中不包含账号密码。
-- **按节点选择播放方式。** 视频源和海报地址不同时，开启全程代理，让 VPS 跟随播放跳转并转发 HLS 分片。在「流量」中查看每个节点的播放用量。
-- **没有域名也能使用 HTTPS。** 复用本机 Certbot 的公网 IPv4 证书，或由面板申请和续期。启用后，复制的地址自动使用 HTTPS。
-- **有域名时只开放 Web 入口。** 安装时直接选择域名托管，管理和影视共用 HTTPS 443。已有本机反代也可以沿用。
-- **一台 VPS 即可运行。** 网页面板打包在 Go 二进制里，节点、账号配置和流量记录存入本机 SQLite。
+## Architecture
 
-## 快速安装
+```text
+┌────────┐           ┌─────────────────┐           ┌───────────────┐
+│ Player │ ── API ──▶│ Emby Panel Lite │ ── API ──▶│ Emby upstream │
+└───┬────┘           │     on VPS      │           └───────────────┘
+    │                └────────┬────────┘
+    │                         │                    ┌───────────────┐
+    ├◀──── VPS relay ─────────┴────────────────────┤ Media source  │
+    └◀──── Direct after redirect ──────────────────┤               │
+                                                   └───────────────┘
+```
 
-准备一台能访问上游 Emby 的 Linux VPS，支持 x86_64 和 ARM64。使用带有 systemd、Bash 和 curl 的系统，以 root 运行以下命令。
+The gateway chooses a route when it sees an external media URL. After a direct redirect, the panel estimates quality from player reports. It cannot measure the player’s download speed from the source.
+
+## Usage example
+
+Suppose one device finishes three different episodes on the same node, network group, source and bitrate tier. Each direct play scores 60. After the three-minute replay window for each episode, the next session can qualify at 60 instead of 85. Recorded scores stay unchanged. A completion requires a known duration, at least 90% final position, at least 80% observed coverage and enough reliable samples.
+
+## Quick install
+
+On a Linux amd64 or arm64 host with systemd, run the [release installer](https://github.com/svendou/emby-panel-lite/releases/latest) as root.
 
 ```bash
 bash <(curl -fsSL https://github.com/svendou/emby-panel-lite/releases/latest/download/emby-panel-lite.sh)
 ```
 
-用方向键或数字选择 **服务管理 → 安装**，再选择入口。脚本下载对应架构的二进制，校验 SHA256 并启动服务。已经安装过的服务器会保留原账号和密码。
+Choose **服务管理 → 安装** (Service management → Install). For managed domains, prepare the panel domain and public VPS IPv4 address. Sign in using the address and credentials printed by the installer and change the initial password immediately.
 
-> **脚本全新安装的默认账号为 `admin`，密码为 `12345`。** 这是公开密码，任何能访问面板的人都可能抢先登录，查看保存的凭据或修改配置。建议先将面板限制在可信网络内，登录后立即设置新密码。
+## Quick start
 
-使用默认密码登录时会弹出账号设置。选择「稍后再说」可以继续使用，下一次登录还会提醒。保存新密码后需要重新登录，其他会话也会退出。
+1. Open **添加节点** (Add node) and enter a name and upstream Emby URL.
+2. For managed domains, point the node’s A record to the VPS and enter the full hostname, such as `de.tv.example.com`. In IP mode, use a dedicated port.
+3. Select **智能分流** (Smart routing) and save. Open **客户端配置** (Client settings) and enter the node address in your player.
+4. Play an episode and check **诊断 → 智能分流** (Diagnostics → Smart routing). A pause report moves the session to **已暂停** (Paused).
 
-再次打开脚本时，主菜单会显示管理面板地址和最多 4 个节点的名称、客户端地址，优先显示已启用的节点。进入 **入口管理 → 查看当前入口** 可查看全部节点。修改节点后，重新进入主菜单即可看到新地址。
+## Screenshots
 
-### 更新 v0.14.0 及以后的服务
+Both screenshots use simulated data.
 
-选择 **服务管理 → 更新**，或直接运行下面的命令。更新会重启服务，正在播放的视频可能中断。无需重新输入域名、IP、端口和账号，节点、证书和入口配置都会保留。
+![Adding a smart node with a full hostname](./docs/images/add.png)
 
-```bash
-bash <(curl -fsSL https://github.com/svendou/emby-panel-lite/releases/latest/download/emby-panel-lite.sh) update
-```
+![24-hour route trends, active playback and paused sessions](./docs/images/diagnostics.png)
 
-如需更换域名，请单独使用「入口管理」。
+## Operations
 
-### 选择部署入口
+- Reopening the same title on the same node and device within 60 seconds of stopping favors VPS relay. A relay failure can temporarily suppress switching. Cached direct links may bypass the gateway.
+- Set the optional service environment variable `VPS_UPLINK_MBPS` to your upload capacity in Mbps. Without it, the panel reports measured traffic only. See the [routing rules in Chinese](./docs/smart-routing-design.md).
+- Back up data and configuration before updating. Releases from v0.14.0 onward do not support in-place migration from pre-v0.14.0 versions.
 
-| 部署入口 | 适合谁 | 公网端口 |
-| --- | --- | --- |
-| IP 直连 | 没有域名，使用服务器 IP | 各节点独立端口，管理端口可走 SSH |
-| 域名托管 | 有一个指向本机的面板域名，希望自动配置 Nginx 和证书 | TCP 443，HTTP-01 签发与续期还需要 TCP 80 |
-| 自定义反代 | 已经在同一台机器上运行 Nginx、Caddy 等 | 按现有反代的 HTTPS 端口放行 |
+## Support
 
-### 使用域名部署
+Report the version, player and reproduction steps in [GitHub Issues](https://github.com/svendou/emby-panel-lite/issues). Remove tokens, private URLs and account details first.
 
-1. 为面板域名（例如 `panel.example.com`）添加 A 记录，指向 VPS 公网 IPv4，使用仅 DNS 模式。
-2. 选择 **域名托管**，输入面板域名和 VPS 公网 IPv4。确认由本机管理站点和证书。缺少 Nginx 或 Certbot 时，可允许用 apt-get 或 dnf 安装。脚本不会修改云安全组或主机防火墙。
-3. 等待 HTTPS 验证成功后直接用面板域名登录。后台从启动起仅监听本机，无需先开放 58442 和 58443。此时只创建面板站点。添加节点时再填写各自的完整域名，自定义反代还需逐个为节点配置 HTTPS 443 和到本机网关的转发。
-4. 已安装的用户也可以运行脚本，选择 **入口管理 → 配置域名入口**。通过网页切换时，进入 **设置 → 访问配置**，在新域名登录后确认切换，20 分钟内未确认会取消。脚本部署直接校验本机面板 HTTPS 站点，无需网页确认。
+## Star History
 
-托管助手只维护自己的 `zz-emby-panel-lite.conf`，使用系统 Nginx 的 `sites-enabled` 或 `conf.d` 目录。遇到同名站点、配置冲突或他人修改了托管文件时，请检查现有反代。自定义模式要求本机代理将面板域名转发至面板端口，添加节点前再将各节点域名转发至本机网关端口，保留 Host（含非标准端口），设置 `X-Forwarded-Proto: https`，并以实际来源地址覆盖 `X-Real-IP`。本机必须能经 127.0.0.1 访问反代的 HTTPS 入口。
-
-**证书续期**。托管模式优先复用匹配的系统 Certbot 证书，原先的续期任务需要保留。没有匹配证书时，通过 HTTP-01 为面板签发证书。保存节点时逐个为节点签发证书，单独保存在 `/var/lib/emby-panel-lite-gateway/`。定时器每天检查两次，失败一小时后重试。证书变化后先检查证书链、私钥和 Nginx 配置，验证通过才平滑加载。自定义反代自行管理证书。面板每五分钟检查面板 HTTPS 入口，在剩余时间不足 72 小时时提醒。可从 **入口管理 → 检查域名证书续期** 手动检查。
-
-**恢复访问**。脚本部署验证失败时保留本机监听，可用下方 SSH 隧道登录后排查，或在「入口管理」重试。恢复 IP 直连会重新启用原监听端口，操作前先核对防火墙和直连证书。切换回直连或卸载时会移除本项目托管站点，保留系统 Nginx、Certbot 及其他站点。跨机重装需重新检查域名和证书。
-
-### 使用 IP 直连
-
-| 默认 TCP 端口 | 用途 | 建议访问范围 |
-| --- | --- | --- |
-| `58442` | 网页管理面板 | 限制管理来源，或只用 SSH 隧道访问 |
-| `58443` | 本机网关保留端口 | 无需公网放行 |
-| 自选端口 | 独立端口模式 | 按节点放行 |
-| `80` | 面板内置的证书签发和续期验证 | 使用内置申请时需公网可达，复用 Certbot 时保留原验证配置 |
-
-## 快速开始
-
-1. 打开管理面板。IP 直连默认地址为 `http://服务器IP:58442`，域名模式使用安装脚本输出的 HTTPS 地址。公网环境请先配置 HTTPS 或使用下方的 SSH 隧道。
-2. 用初始管理账号登录。在「设置」里确认公网 IP 或域名，尤其要检查云服务器是否自动填入了内网 IP。没有域名时，按下方步骤开启公网 IPv4 的 HTTPS。
-3. 进入 **节点 → 添加节点**，填写名称和上游 HTTPS 地址，填写独立端口或完整节点域名，选择播放方式。Emby 账号和密码可以留空。
-4. 保存后等待状态更新。点击地址旁的复制图标，或进入「客户端配置」查看分栏信息。
-5. 在播放器中添加 Emby 服务器，使用上游 Emby 账号登录。面板管理账号仅用于管理面板。
-
-<details>
-<summary>没有域名，如何通过 SSH 隧道安全访问管理面板？</summary>
-
-在自己的电脑上将下方的「服务器IP」换成实际地址，执行后保持连接。SSH 端口或用户名有调整时请同步修改。
-
-```bash
-ssh -N -L 127.0.0.1:58442:127.0.0.1:58442 root@服务器IP
-```
-
-浏览器打开 `http://127.0.0.1:58442`。这条隧道只保护电脑到管理面板的连接，手机的影视代理仍需单独配置 HTTPS。
-
-</details>
-
-## 没有域名，如何开启 HTTPS
-
-进入 **设置 → 代理入口**，保存这台 VPS 的公网 IPv4 地址，不填协议和端口。再看 **HTTPS 证书** 卡片。
-
-| 当前环境 | 操作 | 谁负责续期 |
-| --- | --- | --- |
-| 本机 Certbot 已有匹配证书 | 点「复用现有证书并启用 HTTPS」 | 原 Certbot 任务继续续期。面板每 5 分钟检查一次，加载新证书无需重启 |
-| 没有证书，公网 TCP 80 可达且空闲 | 阅读并同意条款，点「申请并启用 HTTPS」 | 面板在到期前 72 小时开始续期，失败后保留原证书，每小时重试 |
-| 已通过环境变量配置证书 | 使用 `TLS_CERT_FILE` 和 `TLS_KEY_FILE` 指定的证书 | 自行续期并重启服务加载新证书 |
-
-复用时面板从 `/etc/letsencrypt/live/` 读取匹配的证书和私钥，不复制私钥，也不修改 Nginx 或 Certbot。已有 Nginx 使用 80 端口时，请保留原来的验证入口。若未检测到证书，请检查 IP 是否匹配、证书是否有效以及服务的读取权限，再点「重新检测」。
-
-**启用后重新登录**，公网面板地址为 `https://服务器IP:58442`。回到「节点」重新复制播放器地址，独立端口也会使用 HTTPS。通过 SSH 隧道管理时仍可在本机访问 `http://127.0.0.1:58442`。
-
-[Let's Encrypt 短期证书](https://letsencrypt.org/docs/profiles/)有效期约 160 小时。总览会提示证书加载失败或剩余时间不足 24 小时。原证书过期后，客户端会拒绝连接。此时可通过上方 SSH 隧道进入设置，修复 Certbot 后点「重新加载」。停用 HTTPS 会让面板和影视入口恢复 HTTP，原 Certbot 任务不受影响。
-
-## 管理线路
-
-点击节点名称或「编辑」可修改名称、上游、入口地址格式和播放方式。更换地址格式、端口或公网地址后，请重新复制客户端地址。暂时不用的节点可以暂停，删除会同时清除该节点的凭据和流量记录。
-
-| 入口地址格式 | 客户端路径 | 何时使用 |
-| --- | --- | --- |
-| 节点域名 | 留空 | 域名托管，多个节点共用 HTTPS 443 |
-| 独立端口 | 留空 | IP 直连，每个节点分配并放行一个端口 |
-
-### 播放器没有路径输入框怎么办？
-
-**有域名时**，安装时只填写管理面板域名，托管模式还需确认 VPS 公网 IPv4。节点域名可以使用其他主域名或多级子域名。
-
-1. 为 `de.moyun.example.com` 添加指向 VPS 的 A 记录。
-2. 在「添加节点」或「编辑节点」的「节点域名」中填写完整的 `de.moyun.example.com`。不要填写协议、端口、通配符或路径。不能与面板或其他节点共用域名。
-3. 托管模式下，保存时会检查 DNS、配置 Nginx、申请证书并验证 HTTPS 转发。自定义反代模式需自行配置各节点的 HTTPS 站点和证书。
-4. 在播放器中填写主机 `de.moyun.example.com`，开启 HTTPS，端口为 `443`，路径留空。修改或删除绑定后，旧节点域名停止转发和续期，DNS 记录由你管理。
-
-**没有域名时**，在「IP 直连」下选择「独立端口」。例如两个节点分别使用 `58444` 和 `58445`。在安全组和防火墙放行对应 TCP 端口。播放器填写同一公网 IP、各自的端口，路径留空。启用 IP 证书后打开 HTTPS。
-
-暂停的节点仍会保留端口，改用其他端口、切换为子域名或删除节点后才释放。面板会拒绝重复分配、占用管理或网关端口，以及系统无法监听的端口。端口检测无法确认云安全组是否已经放行。
-
-### 播放方式
-
-在 **节点 → 编辑 → 播放方式** 选择并保存。已有节点保留当前播放方式，新节点默认「全程代理」。只切换播放方式时，播放器地址不变，退出当前视频后重新播放即可。
-
-| 方式 | 视频怎么传输 | 适用场景 |
-| --- | --- | --- |
-| 全程代理 | VPS 跟随常见 Emby 播放请求的多级跳转，改写 PlaybackInfo 中的媒体链接和 M3U8 中的子列表、音轨、字幕、密钥及分片地址 | 手机能看海报，直接访问视频源却不稳定 |
-| 普通代理 | 仍转发 Emby 接口和直接返回的视频，播放器可以直连第三方地址 | 手机能直连视频源，希望减少 VPS 用量 |
-
-全程代理保留分段请求，拖动进度需要上游支持 Range。动态媒体链接只在对应节点生效，最长有效 12 小时，服务重启后需要重新播放。上游原地址可能更早过期。请只添加可信的 Emby 服务。
-
-仅处理经过面板的受支持请求。第三方客户端自己发现的地址、非标准协议和 DRM 授权不在代理范围内。遇到内网跳转、循环跳转、超过 8 次跳转或无法安全处理的播放列表时，代理会报错，不自动改为直连。
-
-### 智能分流
-
-在「节点 → 编辑 → 播放方式」选择 **智能分流** 即可。系统优先直连，按设备、节点、播放源、码率和北京时间两小时时段分别学习。早晚高峰的记录分开计算。原先选择「仅建议」的节点升级后使用普通代理，原先的手动分数不再生效。
-
-- **自动判断**　初始达标线为 85 分。持续观看与同集重试后的改善都会提供反馈，至少 5 次同方向反馈才调整。旧反馈逐渐减弱。
-- **一分钟内重播**　面板收到退出播放上报后，同一设备在同一智能节点 60 秒内重开同一部电影或同一集，按网络波动优先使用 VPS。即使上次播放得分很高、没有进度，或更换了码率和片源，也适用。需要能匹配设备和影片，并收到可分流的媒体请求。暂停、拖动和预加载不代表退出。
-- **疑似加载卡顿**　播放开始后 15 秒仍无有效进度时，暂记 20 分。后续收到有效进度会重新计算。退出时仍没有有效进度的播放也记 20 分，直连统计按四分之一权重计算，不单独触发连续失败熔断。单纯的媒体预加载、已识别的暂停和拖动不因此扣分。旧版记录仅补算显示分，不回写学习数据。
-- **其他重试**　连续至少 15 秒的有效区间内，每段推进率都不超过 25%，会标记「疑似卡顿」。有卡顿、失败或降级证据时，原有的 3 分钟重试规则仍适用，要求同一设备、节点、影片、来源和码率档。网络恢复后会再次试播直连。
-- **筛选节点**　「诊断 → 智能分流」只列出已启用且选择智能分流的节点。只有一个时直接显示名称，多个时可分别筛选。暂停或切换播放方式后，记录会在刷新时隐藏，重新启用后可查看仍在保留期内的记录。
-- **客户端与播放记录**　当前播放和分流历史显示 SenPlayer、网易爆米花、Infuse 等已识别的客户端。无法识别名称时显示「客户端未知」，仍按播放会话或设备和影片关联。缺少选路信息、设备标识或有效上报的播放可能只保留记录，不参与线路学习。固定线路的播放请查看「使用记录」。
-- **查看结果**　展开「诊断 → 智能分流」中的播放记录，可查看本次评分、选路时的达标线及反馈数。可以清除学习记录，分数由系统计算。
-
-![智能分流与参考分示例，使用模拟播放数据](docs/images/diagnostics.png)
-
-只有经过面板的播放请求可以选择线路。已跳转到外部的连接无法中途切换，客户端未上报进度时无法确认卡顿。没有外部跳转的视频仍由 VPS 转发。详见[评分与路由设计](docs/smart-routing-design.md)。
-
-「设置 → 数据存储」显示 SQLite 使用情况。流量明细最多 20 万条，通常保留 90 天，超限直接汇总。分流历史和使用记录显示最近 24 小时，每页 20 条，启动时及每天北京时间 00:00 分批清理过期记录，按日统计最多保留 180 天。删除后 SQLite 会复用空闲页，库文件不一定立即变小。
-
-### 查看使用记录
-
-顶部「使用记录」汇总普通代理、全程代理和智能分流的播放情况。可以按节点筛选，对照播放方式、媒体线路和最近活动。升级后开始记录，点击刷新查看最新状态。
-
-![使用记录示例，使用模拟播放数据](docs/images/usage.png)
-
-- 「媒体请求」表示面板看到了关联到会话的请求，预加载也可能发起请求。「已上报播放」表示收到了播放状态。线路显示「直连」表示面板已把外部媒体地址返回给播放器，无法确认客户端是否成功下载。
-- 需要播放会话标识或设备和影片标识才能关联。客户端直接使用缓存地址、请求缺少标识时，记录可能不完整。两分钟没有新活动可能被拆成不同记录。
-- 每类明细最多 5 万条。使用记录只保存节点编号、时间、客户端类别、播放方式、线路和状态。不会保存账号、设备标识、片名、Token 或播放链接。清除智能学习记录不删除独立的使用记录。
-
-### 排查播放卡顿
-
-「诊断」中可切换「智能分流」和「实时观察」。打开 **诊断 → 实时观察 → 开始观察**，再到播放器打开视频。先正常播放约 60 秒，拖动一次，继续播放 20～30 秒后退出，回到面板点「停止观察」。展开播放记录可以对照拖动前后的事件时间。
-
-![实时观察示例，使用模拟播放数据](docs/images/observation.png)
-
-- **实时观察不改变节点的播放方式。** 默认关闭，开启后观察所有节点，5 分钟后自动停止。关闭网页不影响观察。停止后保留 30 分钟，重新开始、手动清空或重启服务都会清除上次记录。
-- **观察范围**。面板记录经过 VPS 的媒体请求、跨域跳转和 Emby 播放状态。播放器拿到跳转地址后，直接向视频源发起的请求不再经过面板。未收到进度上报时无法判定是否流畅。
-- **判断依据**。同一会话在 10 秒内再次请求相同字节区间可能是重试，也可能是预加载。连续两个有效上报区间的播放进度均不足对应倍速预期值的 70% 时，计一次疑似卡顿。已识别的暂停、跳转和倍速变化不参与判断。
-- **隐私**。五分钟诊断只在内存保留最近 32 条记录，每条最多 24 个事件。诊断不记录账号密码、Token、完整设备 ID、影片名或视频链接。无法可靠关联的请求会单独汇总。
-
-使用默认安装路径时，也可以在服务器上通过 SSH 操作。将 `start` 换成 `status`、`stop` 或 `clear`，分别查看结果、停止观察或清空记录。命令通过本机 Unix 套接字与服务通信，无需额外开放端口。
-
-```bash
-DATA_DIR=/opt/emby-panel-lite/data /opt/emby-panel-lite/emby-panel-lite --diagnostics start
-```
-
-## 手机和电视怎么填
-
-支持完整地址的播放器直接粘贴即可。需要分栏填写时，主机不带协议，路径留空，端口使用独立端口或 443。**HTTPS 开关取决于客户端连接的入口协议**，上游使用 HTTPS 并不代表 VPS 已配置证书。
-
-> HTTP 会明文传输登录信息。在公网登录、保存或查看凭据前，请使用受信任的加密连接。服务可通过 `TLS_CERT_FILE` 和 `TLS_KEY_FILE` 加载证书。若由前置代理处理 HTTPS，以实际对外协议、域名和端口为准。
-
-## 账号和备份
-
-- **面板管理密码**只保存加盐哈希。在网页「账号管理」里修改用户名后，旧用户名失效。忘记密码时，以 root 身份打开脚本，选择「服务管理 → 恢复管理登录 → 重置管理员账号并生成随机密码」。输入 `RESET` 后，唯一的管理账号改回 `admin`，终端显示新随机密码，服务重启。原密码失效，IP 白名单和两步验证保持不变。
-- **登录保护**默认限制每个来源 IP 在 10 分钟内连续尝试 5 次。可在 HTTPS 或 SSH 隧道中进入「账号管理」设置 IP 白名单及验证器两步验证。验证器密钥与节点凭据共用本机加密密钥。丢失验证器可用服务器脚本的「服务管理 → 恢复管理登录」清除白名单和两步验证。
-- **上游 Emby 凭据**按节点选填，以 AES-256-GCM 加密保存在 SQLite。登录面板后，在「客户端配置」里手动查看或复制，30 秒后自动隐藏。面板不会代替你登录上游。编辑时可以保留、替换或清除凭据。
-- **导出配置**得到的 JSON 不含已保存的上游凭据。脚本的「数据管理」可以备份和恢复 SQLite，备份会生成经校验的 SQLite 快照。恢复前会备份原库，若新库启动失败则尝试回滚。请先更新到 v0.10.0 或更高版本，默认数据库为 `/opt/emby-panel-lite/data/emby-panel.db`。
-- **跨机迁移**时请单独安全保管 `/opt/emby-panel-lite/data/node-credentials.key`。首次保存凭据时生成密钥，脚本备份不包含它。恢复原凭据需要数据库和对应密钥，切勿一同公开。
-- **证书迁移**需要单独处理。脚本备份排除 `data/managed-tls`，也不包含系统 Certbot 证书。迁移后先核对新服务器的公网 IP，再复用或申请证书。
-
-## 常见问题
-
-**为什么节点在线，手机却提示无法建立安全连接？**
-
-在线表示 VPS 能收到上游响应。用手机打开面板的 **客户端配置 → 检测入口**，可从当前浏览器检查 Emby 公共接口。面板会将 Emby 服务信息中的本地和远程地址替换为节点入口，避免客户端自动切换到原站。浏览器检测通过后，若播放器仍然报错，请重新复制地址并检查播放器的路径和证书兼容性。检测不覆盖账号登录或实际播放。
-
-**为什么能看到海报，播放却返回 403？**
-
-请确认上游账号有播放权限。如果当前使用「普通代理」，可以试试「全程代理」并重新打开视频。若上游仍返回 403，请检查账号、签名是否过期，以及服务商是否允许从 VPS 播放。
-
-**观看一集会消耗多少 VPS 流量？**
-
-面板统计经 VPS 转发的响应字节数，按 UTC 汇总。「流量 → 节点播放流量」从升级后开始累计，已包含在总流量里。长视频请求结束后才会更新，客户端直连部分无法统计。拖动进度、重复播放和多设备观看都会影响用量。服务商可能分别计算入站和出站流量，请以其账单为准。
-
-**如何启动、停止、更新或卸载？**
-
-再次运行顶部命令。「服务管理」提供更新、启停、重启、状态、日志和登录恢复。「卸载管理」可以选择保留数据或彻底删除。systemd 服务名为 `emby-panel-lite.service`。
+[![Star History](https://api.star-history.com/svg?repos=svendou%2Femby-panel-lite&type=Date)](https://star-history.com/#svendou/emby-panel-lite&Date)

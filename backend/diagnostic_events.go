@@ -214,7 +214,7 @@ func (d *playbackDiagnostics) observe(node int64, full bool, rest string, p *pla
 func reportField(fields map[string]string, key, value string) {
 	key = strings.ToLower(key)
 	switch key {
-	case "playsessionid", "deviceid", "itemid", "mediasourceid", "positionticks", "ispaused", "playbackrate", "eventname", "failed", "errorcode":
+	case "playsessionid", "deviceid", "itemid", "mediasourceid", "positionticks", "runtimeticks", "ispaused", "playbackrate", "eventname", "failed", "errorcode":
 		if len(value) <= 512 {
 			fields[key] = value
 		}
@@ -232,6 +232,9 @@ func (e *observation) readProgress(fields map[string]string) {
 	e.paused = strings.EqualFold(fields["ispaused"], "true") || fields["ispaused"] == "1" || event == "pause"
 	e.skip = event != "" && event != "timeupdate"
 	e.seek = strings.Contains(event, "seek")
+	if runtime, err := strconv.ParseInt(fields["runtimeticks"], 10, 64); err == nil && runtime > 0 {
+		e.duration = float64(runtime) / 1e7
+	}
 	ticks, err := strconv.ParseInt(fields["positionticks"], 10, 64)
 	if err != nil || ticks < 0 {
 		return

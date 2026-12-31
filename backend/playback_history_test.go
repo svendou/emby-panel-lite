@@ -17,8 +17,8 @@ func TestEarlyStallRetry(t *testing.T) {
 		score             int
 		retry             bool
 	}{
-		{"slow-load", 56.6177, 1, 44, true}, {"reopen", 15.4273, 2, 49, true}, {"frozen", 16, 0, 14, true},
-		{"brief", 14, 1, 53, false}, {"normal", 15, 15, 100, false},
+		{"slow-load", 56.6177, 1, 11, true}, {"reopen", 15.4273, 2, 16, true}, {"frozen", 16, 0, 4, true},
+		{"brief", 14, 1, 20, false}, {"normal", 15, 15, 100, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, rt := routingTest(t)
@@ -150,7 +150,7 @@ func TestPlaybackHistoryPages(t *testing.T) {
 				t.Fatal(page, body)
 			}
 			for i, v := range data.Recent {
-				if v.At != int64(41-20*page-i) || !v.Provisional || v.Score != 44 {
+				if v.At != int64(41-20*page-i) || !v.Provisional || v.Score != 15 {
 					t.Fatal(v)
 				}
 			}
@@ -232,7 +232,7 @@ func TestProvisionalRetryNeverTrainsThreshold(t *testing.T) {
 	rt.report(m.identity, observation{kind: "start", rate: 1, valid: true}, at)
 	rt.report(m.identity, observation{kind: "progress", rate: 1, valid: true, position: 45}, at.Add(45*time.Second))
 	rt.report(m.identity, observation{kind: "progress", rate: 1, valid: true, position: 48}, at.Add(time.Minute))
-	if v := a.current(); !v.Provisional || v.Score < 70 || !a.wantsRetry(v) {
+	if v := a.current(); !v.Provisional || v.Score != 45 || !a.wantsRetry(v) {
 		t.Fatal(v)
 	}
 	rt.report(m.identity, observation{kind: "stop"}, at.Add(61*time.Second))
@@ -254,13 +254,13 @@ func TestProgressWithoutExternalRoute(t *testing.T) {
 			rt.report(id, observation{kind: "stop"}, at.Add(time.Minute))
 		}
 		body := request(t, rt.api, "GET", "/api/routing", "", 200)
-		if !strings.Contains(body, `"Score":44`) || !strings.Contains(body, `"Provisional":true`) || !strings.Contains(body, `"Route":""`) || len(rt.retry) != 0 {
+		if !strings.Contains(body, `"Score":11`) || !strings.Contains(body, `"Provisional":true`) || !strings.Contains(body, `"Route":""`) || len(rt.retry) != 0 {
 			t.Fatal(body)
 		}
 	}
 	legacy := estimate{Status: "unknown", Score: -1, Samples: 2}
 	legacy.restoreReference()
-	if !legacy.Provisional || legacy.Score != 14 {
+	if !legacy.Provisional || legacy.Score != 6 {
 		t.Fatal(legacy)
 	}
 }

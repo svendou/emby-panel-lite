@@ -49,6 +49,9 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 		http.Error(w, "invalid or expired media link", http.StatusForbidden)
 		return
 	}
+	if play.routing != nil {
+		play.routing.network = s.smart.networkKey(s.clientIP(r))
+	}
 	observed := s.diagnostics.observe(id, full, rest, play, r, s.smart)
 	requestPath := "/"
 	if rest != "" {
@@ -100,6 +103,7 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 			}
 		}
 	}
+	counted := &countingResponseWriter{ResponseWriter: w}
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		if play.acceptedReport != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			select {
@@ -134,6 +138,13 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 		if full && play.active() {
 			err := play.modify(resp)
 			play.success = play.success && err == nil
+			if play.stream && play.success && s.smart != nil && !play.probeOnly {
+				counted.relay = s.smart
+				s.smart.concurrent.Add(1)
+				if play.routing != nil {
+					counted.session = play.routing.chosen
+				}
+			}
 			if play.success && play.recordStream != nil {
 				play.recordStream("vps", false)
 			}
@@ -172,8 +183,10 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 		http.Error(rw, "upstream unavailable", http.StatusBadGateway)
 	}
 
-	counted := &countingResponseWriter{ResponseWriter: w}
 	defer func() {
+		if counted.relay != nil {
+			counted.relay.concurrent.Add(-1)
+		}
 		if counted.bytes > 0 {
 			s.recordTraffic(id, counted.bytes, play.stream && play.success)
 		}

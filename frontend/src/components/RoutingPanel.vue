@@ -3,6 +3,7 @@ import {ref,watch,computed,onMounted,onUnmounted} from 'vue'
 import Icon from './Icon.vue'
 import {mediaRoute,useHistory} from '../history'
 import HistoryPager from './HistoryPager.vue'
+import RouteTrends from './RouteTrends.vue'
 import RoutingToolbar from './RoutingToolbar.vue'
 defineEmits(['manage'])
 
@@ -13,13 +14,17 @@ const names=computed(()=>new Map(nodes.value.map(n=>[n.id,n.name])))
 const selected=computed(()=>nodes.value.length===1?nodes.value[0].id:filter.value)
 const groups=computed(()=>[
   {title:'当前播放',rows:data.value.items,live:true},
+  ...(data.value.paused?.length?[{title:'已暂停',rows:data.value.paused,live:true}]:[]),
   {title:'分流历史',rows:data.value.recent,live:false}
 ])
 const dialog=ref(null),target=ref(null)
-const band={unknown:'码率未知',low:'低码率',medium:'中码率',high:'高码率'}
+const phase={loading:'加载中',playing:'播放中',paused:'已暂停',silent:'上报中断',stopped:'已停止',stall:'疑似卡顿',failed:'失败'}
+const band={ultra:'超高码率',unknown:'码率未知',low:'低码率',medium:'中码率',high:'高码率'}
 const status={loading_stall:'疑似加载卡顿',insufficient:'信息不足',unknown:'加载中',pending:'等待选路',unrouted:'线路未确认',suspected_stall:'疑似卡顿',observe:'观察中',healthy:'达标',degraded:'降级',failed:'请求失败',short_play_ignored:'历史短播'}
-const reason={replay:'一分钟内重播，按网络波动处理',both_failed:'双线路异常，暂缓切换',retry:'同集快速重试',blocked:'临时熔断',peak:'时段风险',probe:'恢复试播',default:'优先直连'}
+const reason={busy:'VPS 上行接近容量，优先直连',better:'近期 VPS 均分明显更高',relay_poor:'近期 VPS 表现不佳，优先直连',completed:'多集直连完播，已达到学习门槛',replay:'一分钟内重播，按网络波动处理',both_failed:'双线路异常，暂缓切换',retry:'同集快速重试',blocked:'临时熔断',peak:'时段风险',probe:'恢复试播',default:'优先直连'}
 function verdict(r,live){
+  if(r.Phase==='paused')return '暂停期间不评分，继续播放沿用原线路。'
+  if(r.Phase==='silent' && live)return '客户端上报中断，暂时保留会话。'
   if(r.Status==='loading_stall'){
     const note=r.LogOnly||r.Route!=='direct'?'不计入直连统计。':'直连统计按 25% 权重计算。'
     return live?'播放已开始，尚无有效进度。收到进度后会重新评分。':'没有收到有效播放进度，按疑似加载卡顿记低分。'+note
@@ -106,6 +111,7 @@ onUnmounted(()=>{
         <button v-if="!nodes.length" class="link" @click="$emit('manage')">管理节点<Icon name="arrow"/></button>
       </div>
       <template v-else>
+        <RouteTrends :trends="data.trends" :load="data.load"/>
         <section v-for="group in groups" :key="group.title" class="route-group" :aria-label="group.title">
           <div class="line group-title">
             <h3>{{group.title}}<span v-if="group.live" class="live-count">{{group.rows.length}}</span></h3>
@@ -115,7 +121,7 @@ onUnmounted(()=>{
           <div v-else class="route-line route-labels"><span v-for="label in ['节点 / 客户端','开始时间','码率','线路','推进率','评分与状态']" :key="label">{{label}}</span></div>
           <details v-for="(r,i) in group.rows" :key="[r.Node,r.Device,r.At,r.Source,i].join('-')">
             <summary class="route-line">
-              <b class="route-name">{{names.get(r.Node)}}<small>{{r.Client||'客户端未知'}}</small></b>
+              <b class="route-name">{{names.get(r.Node)}}<small>{{r.Client||'客户端未知'}}{{r.Phase?' · '+phase[r.Phase]:''}}</small></b>
               <span class="route-time">{{time(r.At)}}</span>
               <span class="rate">{{band[r.Band]||'码率未知'}}</span>
               <span class="route-type" :class="mediaRoute(r.Route).tone">{{mediaRoute(r.Route).label}}<small v-if="r.QuickReplay">快速重播</small></span>
@@ -127,18 +133,23 @@ onUnmounted(()=>{
               <Icon name="down"/>
             </summary>
             <div class="expanded">
-            <p v-if="r.QuickReplay">退出后 60 秒内重播同一影片，按网络波动切换到 VPS。</p>
+            <p v-if="r.QuickReplay">退出 {{r.ReplaySeconds}} 秒后重播同一影片，按网络波动处理。</p>
+            <p v-if="r.PreviousScore!=null">上次评分 {{r.PreviousScore>=0?r.PreviousScore+' 分':'暂无'}}<template v-if="!r.QuickReplay"> · 距上次 {{r.ReplaySeconds}} 秒</template></p>
             <p :class="{warning:r.Status==='suspected_stall'}">{{verdict(r,group.live)}}</p>
             <div v-if="r.Route||r.Samples" class="reading-grid">
           <span>首段推进<b>{{fmt(r.Startup)}}</b></span>
           <span>推进率<b>{{r.Samples?Math.round(r.Ratio*100)+'%':'—'}}</b></span>
           <span>拖动恢复<b>{{fmt(r.Seek)}}</b></span>
         </div>
+        <p v-if="r.ReportEvery">上报周期约 {{fmt(r.ReportEvery)}}<template v-if="group.live"> · 距上报 {{Math.round(r.Silence)}} 秒</template> · 卡顿 {{r.Stalls}} 次，估计 {{r.StallSeconds.toFixed(1)}} 秒</p>
+        <p v-if="r.Duration">进度 {{Math.min(100,Math.round(100*r.Position/r.Duration))}}% · 有效观看 {{Math.min(100,Math.round(100*r.Covered/r.Duration))}}%{{r.Completed?' · 已完播':''}}</p>
         <template v-if="r.Route && !r.LogOnly">
-        <p>{{r.QuickReplay?'快速重播':reason[r.Reason]}} · 有效区间 {{r.Samples||0}} 次 · 置信度 {{({low:'低',medium:'中',high:'高'})[r.Confidence]}}</p>
-        <p>{{r.AutomaticThreshold?'自动达标线':'历史达标线'}} {{r.Threshold}} 分<template v-if="r.AutomaticThreshold"> · {{r.FeedbackCount}} 次有效反馈 · {{r.ThresholdAdjusted?'已调整':'初始值'}}</template></p>
+        <p v-if="r.TargetMbps || r.Route==='vps'">目标 {{r.TargetMbps?r.TargetMbps.toFixed(1)+' Mbps':'未知'}}<template v-if="r.Route==='vps'"> · 近 10 秒中转 {{(r.DeliveredMbps||0).toFixed(1)}} Mbps</template></p>
+        <p v-if="r.DirectStats">选路时近 24 小时均分 · 直连 {{r.DirectStats.Count?r.DirectStats.Average:'—'}}（{{r.DirectStats.Count}} 次） · VPS {{r.RelayStats.Count?r.RelayStats.Average:'—'}}（{{r.RelayStats.Count}} 次）</p>
+        <p>{{reason[r.Reason]}} · 有效区间 {{r.Samples||0}} 次 · 置信度 {{({low:'低',medium:'中',high:'高'})[r.Confidence]}}</p>
+        <p>{{r.AutomaticThreshold?'自动达标线':'历史达标线'}} {{r.Threshold}} 分<template v-if="r.AutomaticThreshold"> · 已确认 {{r.CompletedCount||0}} 集直连完播 · {{r.FeedbackCount}} 次时段反馈 · {{r.ThresholdAdjusted?'已调整':'初始值'}}</template></p>
         <p>{{slot(r.Slot)}} · 样本 {{r.Total}} 次 / {{r.Days}} 天{{r.Risk?' · 高风险时段':''}}<template v-if="r.ProbeAfter"> · 允许试播 {{time(r.ProbeAfter)}}</template></p>
-        <p>设备 {{shortId(r.Device)}} · 源 {{shortId(r.Source)}}</p>
+        <p>设备 {{shortId(r.Device)}} · 网络 {{shortId(r.Network)}} · 源 {{shortId(r.Source)}}</p>
         <p v-if="r.Upstream">上游 HTTP {{r.Upstream}} · 响应头 {{r.FirstByteMS}} ms</p>
         </template>
         <div class="record-actions">

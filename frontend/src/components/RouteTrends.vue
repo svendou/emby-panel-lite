@@ -1,0 +1,49 @@
+<script setup>
+import {computed} from 'vue'
+import {mediaRoute} from '../history'
+const props=defineProps({trends:Array,load:Object})
+const periods=['24–18','18–12','12–6','6–0']
+const rows=computed(()=>['direct','vps'].map(route=>{
+  const values=(props.trends||[]).filter(v=>v.Route===route)
+  const sum=k=>values.reduce((n,v)=>n+v[k],0)
+  const mean=items=>{
+    const n=items.reduce((s,v)=>s+v.Scored,0)
+    return n?Math.round(items.reduce((s,v)=>s+v.Scored*v.Average,0)/n):null
+  }
+  return {route,score:mean(values),plays:sum('Plays'),bad:sum('Bad'),completed:sum('Completed'),replays:sum('Replays'),
+    buckets:periods.map((_,i)=>mean(values.filter(v=>v.Bucket===3-i)))}
+}))
+</script>
+<template>
+  <section class="trends" aria-label="近 24 小时线路质量">
+    <div class="trend" v-for="r in rows" :key="r.route">
+      <div class="heading"><b :class="mediaRoute(r.route).tone">{{mediaRoute(r.route).label}}</b>近 24 小时 · {{r.plays}} 次</div>
+      <div class="metric">
+        <strong>{{r.score??'—'}}<small> 平均分</small></strong>
+        <div class="bars" aria-label="每六小时均分，左侧最早">
+          <span v-for="(v,i) in r.buckets" :key="i" :title="periods[i]+' 小时前 · '+(v??'无样本')" :style="{'--value':(v??0)+'%'}">{{v??'–'}}</span>
+        </div>
+      </div>
+      <small>完播 {{r.completed}} · 异常 {{r.bad}} · 快速重播 {{r.replays}}</small>
+    </div>
+    <div class="trend" v-if="load">
+      <div class="heading"><b>VPS 上行</b>全站 · {{load.streams}} 个媒体请求</div>
+      <div class="metric"><strong>{{load.mbps.toFixed(1)}} <small>Mbps</small></strong></div>
+      <small>近 10 秒均值 · {{load.capacity?'容量 '+load.capacity+' Mbps':'未设置容量'}}</small>
+    </div>
+  </section>
+  <p class="hint">趋势从左至右每 6 小时一组，均分排除参考分。异常含失败、降级和疑似卡顿。</p>
+</template>
+<style scoped>
+.trends {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:18px 0 8px}
+.trend {background:var(--subtle);border:1px solid var(--line);border-radius:14px;padding:14px 16px;font-variant-numeric:tabular-nums}
+.heading,.metric {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.heading,small,.hint {font-size:12px;color:var(--muted);font-weight:400}
+.heading b {font-size:15px}
+.metric {margin:9px 0}
+strong {font-size:24px;color:var(--ink)}
+.bars {display:flex;gap:4px}
+.bars span {width:27px;text-align:center;line-height:27px;font-size:12px;border-radius:5px;background:linear-gradient(to top,#8ed8bf28 var(--value),var(--field) var(--value))}
+@media(max-width:1050px){.trends{grid-template-columns:1fr 1fr}.trend:last-child{grid-column:1/-1;display:flex;align-items:center;gap:12px;flex-wrap:wrap}}
+@media(max-width:620px){.trends{grid-template-columns:1fr;gap:8px}.trend{padding:10px 12px}.metric{margin:3px 0}.trend:last-child{gap:6px 14px}.heading{flex:1;white-space:nowrap}}
+</style>

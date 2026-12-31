@@ -188,7 +188,7 @@ type observation struct {
 	hasRange                          bool
 	span                              uint64
 	failed, paused, skip, seek, valid bool
-	position, rate                    float64
+	position, rate, duration          float64
 }
 
 // Do not guess from an IP address, user agent or title. An exact play session

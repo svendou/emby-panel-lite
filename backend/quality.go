@@ -24,6 +24,8 @@ type bandRules struct {
 
 func rulesFor(band string) bandRules {
 	switch band {
+	case "ultra":
+		return bandRules{initialThreshold, 8, 80, .97}
 	case "high":
 		return bandRules{initialThreshold, 6, 60, .95}
 	case "medium":
@@ -43,6 +45,11 @@ func (e observation) movement(now, base time.Time, position, rate float64) (elap
 
 type interval struct{ advance, expected float64 }
 type quality struct {
+	paused                                                    bool
+	reported                                                  time.Time
+	grace                                                     time.Duration
+	duration, covered, furthest, stallSeconds                 float64
+	stalls                                                    int
 	first, base, started, seekAt                              time.Time
 	position, rate, startup, seek, advance, expected, seconds float64
 	// Require consecutive, valid, very slow intervals for an early retry.
@@ -55,6 +62,8 @@ type quality struct {
 }
 
 func (q *quality) update(e observation, t time.Time) {
+	q.reported = t
+	q.paused = e.paused
 	if e.kind == "start" {
 		if !q.started.IsZero() {
 			return
@@ -131,11 +140,18 @@ func (q *quality) update(e observation, t time.Time) {
 		q.earlyStall = false
 	}
 	q.window[q.samples%len(q.window)] = interval{delta, expected}
+	// Only credit newly watched positions. Skips and repeated segments do not count.
+	q.covered += max(0, min(delta, q.position-q.furthest))
+	q.furthest = max(q.furthest, q.position)
 	q.advance += delta
 	q.expected += expected
 	q.samples++
 	q.seconds += dt
 	if delta < expected*.7 {
+		if q.slow == 0 {
+			q.stalls++
+		}
+		q.stallSeconds += dt * (1 - delta/expected)
 		q.slow++
 		q.recovered = 0
 		if q.slow >= 2 {
@@ -167,10 +183,13 @@ func (q quality) smooth() float64 {
 }
 
 type estimate struct {
-	Provisional                   bool `json:",omitempty"`
-	Status, Confidence            string
-	Score, Samples                int
-	Ratio, Startup, Seek, Seconds float64
+	Stalls                                    int
+	StallSeconds, Duration, Position, Covered float64
+	Severe                                    bool
+	Provisional                               bool `json:",omitempty"`
+	Status, Confidence                        string
+	Score, Samples                            int
+	Ratio, Startup, Seek, Seconds             float64
 }
 
 func (e estimate) bad() bool { return e.Status == "failed" || e.Status == "degraded" }
@@ -184,7 +203,7 @@ func grade(value float64, levels ...float64) float64 {
 	return 0
 }
 func (q quality) assess(rules bandRules) estimate {
-	out := estimate{Status: "unknown", Confidence: "low", Score: -1, Ratio: q.smooth(), Samples: q.samples, Startup: q.startup, Seek: q.seek, Seconds: q.seconds}
+	out := estimate{Stalls: q.stalls, StallSeconds: q.stallSeconds, Severe: q.earlyStall || q.stalled, Duration: q.duration, Position: q.position, Covered: q.covered, Status: "unknown", Confidence: "low", Score: -1, Ratio: q.smooth(), Samples: q.samples, Startup: q.startup, Seek: q.seek, Seconds: q.seconds}
 
 	if q.failed {
 		out.Status = "failed"
@@ -208,7 +227,7 @@ func (q quality) assess(rules bandRules) estimate {
 		out.Confidence = "high"
 	}
 	out.Status = "healthy"
-	if out.Score < rules.threshold || q.seek > 10 || q.startup > 10 || out.Ratio < rules.minRatio {
+	if out.Score < rules.threshold || rules.threshold >= initialThreshold && (q.seek > 10 || q.startup > 10 || out.Ratio < rules.minRatio) {
 		out.Status = "observe"
 	}
 	if q.stalled || out.Ratio < .7 || q.startup > 30 {
@@ -217,14 +236,19 @@ func (q quality) assess(rules bandRules) estimate {
 	return out
 }
 
-// With zero advance only the start (25% of availability) is confirmed.
+// A missing startup or seek measurement contributes neither points nor weight.
 func (out estimate) playbackScore() int {
-	availability := 40.0
+	availability := 100.0
 	if out.Ratio == 0 {
-		availability = 10
+		availability = 25
 	}
-	total := availability + .3*grade(out.Ratio, .98, 100, .95, 90, .9, 75, .8, 50, .6, 25)
-	weight := .7
+	stalls := max(0, 100-400*out.StallSeconds/max(1, out.Seconds)-float64(out.Stalls)*5)
+	total := .1*availability + .35*grade(out.Ratio, .98, 100, .95, 90, .9, 75, .8, 50, .6, 25)
+	weight := .45
+	if out.Seconds > 0 {
+		total += .25 * stalls
+		weight += .25
+	}
 	if out.Startup > 0 {
 		total += .2 * grade(-out.Startup, -3, 100, -5, 90, -10, 70, -15, 40, -30, 20)
 		weight += .2
@@ -233,7 +257,11 @@ func (out estimate) playbackScore() int {
 		total += .1 * grade(-out.Seek, -3, 100, -5, 90, -10, 70, -20, 40, -math.MaxFloat64, 10)
 		weight += .1
 	}
-	return int(math.Round(total / weight))
+	score := int(math.Round(total / weight))
+	if out.Severe {
+		return min(50, score)
+	}
+	return score
 }
 
 // Older summaries contain aggregate timings but no consecutive interval

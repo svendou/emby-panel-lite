@@ -16,7 +16,7 @@ type routeMedia struct {
 }
 
 func (rt *router) identify(node int64, f map[string]string, epoch *routeEpoch) identity {
-	return identity{epoch, node, rt.hash(f["deviceid"]), rt.hash(strings.ToLower(f["itemid"])), rt.hash(f["playsessionid"]), rt.hash(f["mediasourceid"])}
+	return identity{epoch: epoch, Node: node, Device: rt.hash(f["deviceid"]), Item: rt.hash(strings.ToLower(f["itemid"])), Session: rt.hash(f["playsessionid"]), Variant: rt.hash(f["mediasourceid"])}
 }
 func (rt *router) attach(node int64, rest string, p *playback, r *http.Request) {
 	route := mediaPath(rest)
@@ -42,13 +42,26 @@ func parseReport(fields map[string]string, b []byte) {
 		reportField(fields, k, val)
 	}
 }
-func bandFor(src map[string]any) string {
+func mediaStats(src map[string]any) (float64, float64) {
 	number := func(k string) float64 { n, _ := src[k].(json.Number); v, _ := n.Float64(); return v }
 	rate := number("Bitrate")
 	if rate <= 0 && number("RunTimeTicks") > 0 {
 		rate = number("Size") * 8e7 / number("RunTimeTicks")
 	}
+	if !(rate > 0 && rate < 1e12) {
+		rate = 0
+	}
+	duration := number("RunTimeTicks") / 1e7
+	if !(duration > 0 && duration < 1e9) {
+		duration = 0
+	}
+	return rate, duration
+}
+func bandFor(src map[string]any) string {
+	rate, _ := mediaStats(src)
 	switch {
+	case rate > 80e6:
+		return "ultra"
 	case rate <= 0:
 		return "unknown"
 	case rate < 20e6:
@@ -77,13 +90,15 @@ func (m *routeMedia) remember(data map[string]any) {
 		id := m.identity
 		name, _ := src["Id"].(string)
 		id.Variant = m.rt.hash(name)
-		m.rt.metadata[id] = hint{bandFor(src), time.Now().Add(10 * time.Minute)}
+		rate, duration := mediaStats(src)
+		m.rt.metadata[id] = hint{bandFor(src), time.Now().Add(10 * time.Minute), duration, rate / 1e6}
 	}
 }
 func (m *routeMedia) resolve() {
 	rt := m.rt
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	resolved := false
 	for id, h := range rt.metadata {
 		if id.Node != m.Node || time.Now().After(h.until) {
 			continue
@@ -102,11 +117,13 @@ func (m *routeMedia) resolve() {
 		if m.Variant != "" && m.Variant != id.Variant {
 			continue
 		}
-		if m.Band != "" && m.Band != h.band {
+		if m.Band != "" && (m.Band != h.band || resolved && (m.duration != h.duration || m.target != h.target)) {
+			m.duration, m.target = 0, 0
 			m.Band = "unknown"
 			return
 		}
-		m.Band = h.band
+		resolved = true
+		m.Band, m.duration, m.target = h.band, h.duration, h.target
 		if m.Device == "" {
 			m.Device = id.Device
 		}

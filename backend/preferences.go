@@ -11,24 +11,29 @@ const (
 	retryWindow  = 3 * time.Minute
 	minFeedback  = 5
 	maxFeedback  = 12
-	minThreshold = 75
+	minThreshold = 70
 	maxThreshold = 92
 )
 
 // The stop timestamp comes from an accepted playback report, never from
 // a Range request, pause, idle timeout or the start of a previous play.
-func (rt *router) rememberStop(key replayKey, at time.Time) {
+type lastStop struct {
+	at    time.Time
+	score int
+}
+
+func (rt *router) rememberStop(key replayKey, at time.Time, score int) {
 	if _, exists := rt.replays[key]; !exists && len(rt.replays) >= 256 {
 		var oldest replayKey
 		var first time.Time
 		for k, t := range rt.replays {
-			if first.IsZero() || t.Before(first) {
-				oldest, first = k, t
+			if first.IsZero() || t.at.Before(first) {
+				oldest, first = k, t.at
 			}
 		}
 		delete(rt.replays, oldest)
 	}
-	rt.replays[key] = at
+	rt.replays[key] = lastStop{at, score}
 }
 
 type retryEvidence struct {
@@ -63,12 +68,12 @@ func (a *attempt) wantsRetry(v summary) bool {
 	if v.Status != "observe" {
 		return false
 	}
-	return v.Ratio < .80 || v.Score < a.Threshold && (v.Ratio < a.rules.minRatio || v.Startup > 10)
+	return v.Ratio < .80 && a.Threshold >= initialThreshold || v.Score < a.Threshold && (v.Ratio < a.rules.minRatio || v.Startup > 10)
 }
 
 func (a *attempt) needsSettlement() bool {
 	v := a.current()
-	return v.bad() || a.wantsRetry(v)
+	return !a.q.paused && (v.bad() || a.wantsRetry(v))
 }
 
 func (a *attempt) acceptedWatch(v summary) bool {
@@ -109,6 +114,7 @@ func (st *policyState) threshold(slot int, now time.Time) (int, int) {
 
 func (st *policyState) learn(a *attempt, v summary, now time.Time) {
 	st.confirmWatches(now)
+	st.recordQuality(a, v, now)
 	switch {
 	case a.acceptedWatch(v):
 		// Never evict confirmed observations while a quick retry is possible.

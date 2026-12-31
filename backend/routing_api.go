@@ -143,10 +143,16 @@ func (rt *router) api(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	items := []summary{}
+	paused := []summary{}
 	rt.mu.Lock()
 	for _, a := range rt.active {
 		if selected[a.Node] {
-			items = append(items, a.display(time.Now(), false))
+			v := a.display(time.Now(), false)
+			if v.Phase == "paused" {
+				paused = append(paused, v)
+			} else {
+				items = append(items, v)
+			}
 		}
 	}
 	rt.mu.Unlock()
@@ -184,5 +190,16 @@ func (rt *router) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	jsonOut(w, map[string]any{"serverTime": now.Unix(), "nextBefore": next, "smartNodes": nodes, "slot": slot(now), "items": items, "recent": recent, "size": size, "used": used, "events": n, "last": rt.health.Last.Load(), "next": rt.health.Next.Load(), "pressure": used >= 256<<20, "failure": rt.health.Failed.Load() || rt.health.trafficError.Load() || rt.health.usageError.Load() || rt.writeError.Load()})
+	trends, err := rt.trendRows(node, now)
+	if err != nil {
+		http.Error(w, "无法读取分流趋势", 500)
+		return
+	}
+	visible := trends[:0]
+	for _, row := range trends {
+		if selected[row.Node] {
+			visible = append(visible, row)
+		}
+	}
+	jsonOut(w, map[string]any{"paused": paused, "trends": visible, "load": map[string]any{"mbps": rt.upload.mbps(now), "streams": rt.concurrent.Load(), "capacity": rt.capacity}, "serverTime": now.Unix(), "nextBefore": next, "smartNodes": nodes, "slot": slot(now), "items": items, "recent": recent, "size": size, "used": used, "events": n, "last": rt.health.Last.Load(), "next": rt.health.Next.Load(), "pressure": used >= 256<<20, "failure": rt.health.Failed.Load() || rt.health.trafficError.Load() || rt.health.usageError.Load() || rt.writeError.Load()})
 }
