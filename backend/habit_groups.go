@@ -90,8 +90,7 @@ func (rt *router) borrowHabits(a *attempt, st *policyState, t time.Time, cache h
 	byTitle := map[string]habit{}
 	local := map[string]bool{}
 	consider := func(h habit, here bool) {
-		age := t.Sub(h.At)
-		if h.Item == "" || age < retryWindow || age > 30*24*time.Hour || h.Score < 60 || h.Score > 100 {
+		if !h.confirmed(t) {
 			return
 		}
 		if old, ok := byTitle[h.Item]; ok {

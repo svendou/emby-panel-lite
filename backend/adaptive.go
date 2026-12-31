@@ -73,13 +73,14 @@ func (a *attempt) timeout() time.Duration {
 }
 
 type routeSample struct {
-	ID    int64
-	Item  string
-	Good  bool
-	Route string
-	Score int
-	Bad   bool
-	At    int64
+	Started int64 `json:",omitempty"`
+	ID      int64
+	Item    string
+	Good    bool
+	Route   string
+	Score   int
+	Bad     bool
+	At      int64
 }
 type routeStats struct {
 	Count, Bad int
@@ -108,7 +109,7 @@ func (st *policyState) recordQuality(a *attempt, v summary, t time.Time, row int
 	if v.Provisional || v.Score < 0 || v.LogOnly {
 		return
 	}
-	st.Recent = append(st.Recent, routeSample{ID: row, Item: a.id.Item, Good: v.Status == "healthy", Route: a.Route, Score: v.Score, Bad: v.bad(), At: t.Unix()})
+	st.Recent = append(st.Recent, routeSample{Started: a.At, ID: row, Item: a.id.Item, Good: v.Status == "healthy", Route: a.Route, Score: v.Score, Bad: v.bad(), At: t.Unix()})
 	if len(st.Recent) > 40 {
 		st.Recent = st.Recent[1:]
 	}

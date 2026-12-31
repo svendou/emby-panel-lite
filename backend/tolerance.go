@@ -9,12 +9,19 @@ import (
 // A long watch is weaker evidence than a verified completion. Keep one
 // sample per title so loops and repeated restarts cannot learn a preference.
 type habit struct {
+	Started                int64 `json:",omitempty"`
 	Item                   string
 	At                     time.Time
 	Score                  int
 	Complete               bool
 	Startup, StallsPerHour float64
 }
+
+func (h habit) confirmed(t time.Time) bool {
+	age := t.Sub(h.At)
+	return age >= retryWindow && age <= 30*24*time.Hour && h.Item != "" && h.Score >= 60 && h.Score <= 100
+}
+
 type tolerance struct {
 	Inherited              bool
 	Long, Finished, Floor  int
@@ -39,7 +46,7 @@ func (st *policyState) observeHabit(a *attempt, v summary, t time.Time) {
 		return
 	}
 	st.Habits = slices.DeleteFunc(st.Habits, func(h habit) bool { return h.Item == a.id.Item })
-	st.Habits = append(st.Habits, habit{Item: a.id.Item, At: t.UTC(), Score: v.Score, Complete: complete, Startup: v.Startup, StallsPerHour: float64(v.Stalls) * 3600 / v.Seconds})
+	st.Habits = append(st.Habits, habit{Started: a.At, Item: a.id.Item, At: t.UTC(), Score: v.Score, Complete: complete, Startup: v.Startup, StallsPerHour: float64(v.Stalls) * 3600 / v.Seconds})
 	if len(st.Habits) > maxFeedback {
 		st.Habits = st.Habits[1:]
 	}
@@ -105,8 +112,11 @@ func (st *policyState) personalThreshold(slot int, t time.Time) (int, int, toler
 	if h.Floor > 0 {
 		base = min(base, h.Floor)
 	}
+	return st.protectThreshold(base, t), count, h
+}
+func (st *policyState) protectThreshold(base int, t time.Time) int {
 	if age := t.Unix() - st.LastBad; st.Failures >= 2 && age >= 0 && age < 7200 && base < initialThreshold {
 		base += min(initialThreshold-base, 5*min(5, st.Failures-1))
 	}
-	return base, count, h
+	return base
 }

@@ -1,13 +1,14 @@
 <script setup>
 import {computed} from 'vue'
-import {reason,modes} from '../decisions'
+import {reason,modes,thresholdLabel,scopeLabel} from '../decisions'
 import {mediaRoute} from '../history'
 const props=defineProps({decision:{type:Object,required:true},reference:Object})
-const scopes={device:'同设备同网络的其他码率',network:'同网络',slot:'同节点同时段',node:'同节点'}
+const scopes={device:'同设备同网络的其他码率',network:'同网络',slot:'同节点同时段',node:'同源同码率',source:'同源跨码率'}
 const cold=computed(()=>props.decision.Reference||props.reference)
 const mean=n=>Number(n.toFixed(2))
+const shared=computed(()=>props.decision.Facts.Shared)
 const facts=computed(()=>props.decision.Facts)
-const average=v=>v.Count?v.Average+' 分 · '+v.Count+' 次':'暂无样本'
+const average=v=>v.Count?mean(v.Average)+' 分 · '+v.Count+' 次':'暂无样本'
 </script>
 
 <template>
@@ -17,15 +18,23 @@ const average=v=>v.Count?v.Average+' 分 · '+v.Count+' 次':'暂无样本'
       <li v-for="(step,i) in decision.Steps" :key="i">{{reason[step]||step}}</li>
     </ol>
     <dl>
-      <div><dt>达标线</dt><dd>{{facts.Threshold}} 分</dd></div>
+      <div><dt>达标线 · {{thresholdLabel(facts)}}</dt><dd>{{facts.Threshold}} 分</dd></div>
       <div><dt>直连均分</dt><dd>{{average(facts.Direct)}}</dd></div>
       <div><dt>VPS 均分</dt><dd>{{average(facts.Relay)}}</dd></div>
       <div><dt>上行负载</dt><dd>{{facts.Upload}}<template v-if="facts.Capacity"> / {{facts.Capacity}}</template> Mbps</dd></div>
+      <template v-if="shared?.ThresholdScope">
+        <div><dt>基准 · {{scopeLabel[shared.ThresholdScope]}}</dt><dd>{{shared.Base}} 分<template v-if="facts.Threshold>shared.Base"> · 故障保护 +{{facts.Threshold-shared.Base}}</template></dd></div>
+        <div><dt>学习依据</dt><dd>{{shared.Devices}} 台设备 · {{shared.Titles?shared.Titles+' 部影片':facts.Feedback+' 次反馈'}}</dd></div>
+      </template>
+      <template v-if="shared?.RouteScope">
+        <div><dt>同源均分 · 近 24 小时</dt><dd>{{scopeLabel[shared.RouteScope]}}</dd></div>
+        <div><dt>覆盖设备</dt><dd>直连 {{shared.DirectDevices}} 台 · VPS {{shared.RelayDevices}} 台</dd></div>
+      </template>
       <div v-if="facts.Health"><dt>近 30 分钟直连异常</dt><dd>{{facts.Health.Failed}} / {{facts.Health.Direct}} 台</dd></div>
       <div v-if="facts.Health"><dt>近 30 分钟 VPS 达标</dt><dd>{{facts.Health.Healthy}} / {{facts.Health.Relay}} 台</dd></div>
       <div v-if="facts.Verified"><dt>同组中转改善率</dt><dd>{{Math.round(facts.Helped/facts.Verified*100)}}% · {{facts.Helped}} / {{facts.Verified}}</dd></div>
       <div v-if="facts.Reserved"><dt>起播预留</dt><dd>{{Number(facts.Reserved.toFixed(2))}} Mbps</dd></div>
-      <div v-if="facts.Period"><dt>时段学习</dt><dd>{{facts.Period.Span}} 小时 · {{facts.Period.Days?facts.Period.Rate+'% 异常':'暂无样本'}}</dd></div>
+      <div v-if="facts.Period"><dt>{{facts.Period.Shared?'同源时段学习':'时段学习'}}</dt><dd>{{facts.Period.Span}} 小时 · {{facts.Period.Days?facts.Period.Rate+'% 异常':'暂无样本'}}</dd></div>
       <div v-if="facts.NetworkMode && facts.NetworkMode!=='auto'"><dt>网络策略</dt><dd>{{modes[facts.NetworkMode]}}</dd></div>
       <template v-if="cold">
         <div><dt>冷启动参考</dt><dd>{{scopes[cold.Scope]}}</dd></div>

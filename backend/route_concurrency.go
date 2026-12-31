@@ -51,10 +51,13 @@ func (a *attempt) liveRelay(now time.Time) bool {
 	if a.relayRequests > 0 && now.Sub(a.last) < a.timeout() {
 		return true
 	}
-	a.meter.mu.Lock()
-	defer a.meter.mu.Unlock()
-	for flow := range a.meter.tracker.flows {
-		if now.Sub(flow.lastWrite) < a.timeout() {
+	return a.meter.recentWrite(now, a.timeout())
+}
+func (m *delivery) recentWrite(now time.Time, within time.Duration) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for flow := range m.tracker.flows {
+		if now.Sub(flow.lastWrite) < within {
 			return true
 		}
 	}

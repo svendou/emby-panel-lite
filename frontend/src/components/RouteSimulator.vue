@@ -74,7 +74,7 @@ async function run(){
             <div v-if="device" class="field-title">{{zoneLabel}}
               <PanelSelect :label="zoneLabel" v-model="model.hour" :options="times"/>
             </div>
-            <label v-else>个人达标线<input type="number" required min="60" max="92" v-model.number="model.threshold"></label>
+            <label v-else>模拟达标线<input type="number" required min="60" max="92" v-model.number="model.threshold"></label>
           </div>
           <label>视频码率 · Mbps · {{band}}<input type="number" required min="0" max="100000" step="any" v-model.number="model.target" :readonly="device"></label>
           <template v-if="!device">

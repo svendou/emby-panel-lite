@@ -19,7 +19,7 @@ watch([open,()=>props.group.Key],async ([visible,key],_,cleanup)=>{
  }catch(e){if(valid)error.value=e.message}
 })
 const stamp=h=>String(h).padStart(2,'0')
-const status=p=>p.Risk?'高风险':p.Recovered?'已恢复':!p.Days?'暂无样本':p.Count<5||p.Days<2?'学习中':'正常'
+const status=p=>p.Risk?'高风险':p.Recovered?'已恢复':!p.Days?'暂无样本':p.Count<5||p.Days<2||p.Shared&&!p.Diverse&&p.Rate>15?'学习中':'正常'
 </script>
 <template>
   <section class="periods">
@@ -30,7 +30,7 @@ const status=p=>p.Risk?'高风险':p.Recovered?'已恢复':!p.Days?'暂无样本
       <p v-if="error" role="alert">{{error}}</p>
       <div v-else-if="!current" class="diag-loading"></div>
       <template v-else>
-        <div class="line"><b>近 30 天 · {{zoneLabel}}</b><span>直连异常率</span></div>
+        <div class="line"><b>近 30 天 · {{zoneLabel}}</b><span>{{current.Shared?'同源直连异常率':'直连异常率'}}</span></div>
         <div class="hours">
           <button v-for="(p,i) in slots" :key="i" :aria-pressed="chosen===i" :class="{risk:p.Risk}" :aria-label="p.Hour+' 至 '+(p.Hour+2)+' 时 '+status(p)" @click="chosen=i">
             <b>{{p.Days?p.Rate+'%':'—'}}</b><span>{{stamp(p.Hour)}} 时</span>

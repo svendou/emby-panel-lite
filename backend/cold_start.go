@@ -59,7 +59,25 @@ func (rt *router) coldStart(a *attempt, t time.Time) (*coldHint, bool) {
 		return nil, false
 	}
 	defer rows.Close()
-	var groups [4]cohort
+	const (
+		deviceGroup = iota
+		networkGroup
+		slotGroup
+		nodeGroup
+		sourceGroupIndex
+	)
+	rules := [...]struct {
+		scope                        string
+		plays, devices, titles, lead int
+	}{
+		deviceGroup:      {"device", 3, 1, 3, 20},
+		networkGroup:     {"network", 4, 2, 4, 25},
+		slotGroup:        {"slot", 5, 3, 5, 30},
+		nodeGroup:        {"node", 6, 4, 6, 35},
+		sourceGroupIndex: {"source", 7, 5, 7, 40},
+	}
+	var groups [len(rules)]cohort
+	seen := map[[3]string]bool{}
 	for rows.Next() {
 		var raw []byte
 		if rows.Scan(&raw) != nil {
@@ -75,37 +93,42 @@ func (rt *router) coldStart(a *attempt, t time.Time) (*coldHint, bool) {
 		if v.Status != "failed" && !v.Completed && v.Seconds < 180 {
 			continue
 		}
+		k := [3]string{v.Device, v.Title, v.Route}
+		if !seen[k] {
+			groups[sourceGroupIndex].add(v)
+			seen[k] = true
+		}
 		if v.Network == a.Network && v.Device == a.Device {
-			groups[0].add(v)
+			groups[deviceGroup].add(v)
 		}
 		if v.Band != a.Band {
 			continue
 		}
 		if v.Network == a.Network {
-			groups[1].add(v)
+			groups[networkGroup].add(v)
 		}
 		if v.At > 0 {
 			v.Slot = slot(time.Unix(v.At, 0))
 		}
 		if v.Slot == a.Slot {
-			groups[2].add(v)
+			groups[slotGroup].add(v)
 		}
-		groups[3].add(v)
+		groups[nodeGroup].add(v)
 	}
 	if rows.Err() != nil {
 		return nil, false
 	}
-	for i, name := range []string{"device", "network", "slot", "node"} {
+	for i, rule := range rules {
 		g := &groups[i]
-		if g.Direct < 3+i || g.Relay < 3+i || len(g.devices) < i+1 || len(g.titles) < 3+i {
+		if g.Direct < rule.plays || g.Relay < rule.plays || len(g.devices) < rule.devices || len(g.titles) < rule.titles {
 			continue
 		}
-		g.Scope = name
+		g.Scope = rule.scope
 		g.DirectMean = float64(g.directSum) / float64(g.Direct)
 		g.RelayMean = float64(g.relaySum) / float64(g.Relay)
 		// Compare exact rational means. Rounding is strictly for display.
 		lead := g.relaySum*g.Direct - g.directSum*g.Relay
-		return &g.coldHint, g.directSum < 70*g.Direct && g.relaySum >= initialThreshold*g.Relay && lead >= (20+i*5)*g.Direct*g.Relay
+		return &g.coldHint, g.directSum < 70*g.Direct && g.relaySum >= initialThreshold*g.Relay && lead >= rule.lead*g.Direct*g.Relay
 	}
 	return nil, false
 }

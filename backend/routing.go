@@ -42,7 +42,7 @@ type routeEpoch struct{ retired bool }
 
 type identity struct {
 	network                        string
-	duration, target               float64
+	duration, target, fps          float64
 	epoch                          *routeEpoch
 	Node                           int64
 	Device, Item, Session, Variant string
@@ -55,6 +55,7 @@ type mediaContext struct {
 	Band string
 }
 type summary struct {
+	FrameRate                                       float64        `json:",omitempty"`
 	RangeRestarts                                   int            `json:",omitempty"`
 	SlowRelay                                       bool           `json:",omitempty"`
 	RelaySignal                                     string         `json:",omitempty"`
@@ -87,6 +88,7 @@ type summary struct {
 	Upstream, FirstByteMS                               int
 }
 type attempt struct {
+	shared                      *sourceFacts
 	relayRequests               int
 	planning, retired           bool
 	reserveUntil, observedUntil time.Time
@@ -143,9 +145,9 @@ type router struct {
 	writeError atomic.Bool
 }
 type hint struct {
-	band             string
-	until            time.Time
-	duration, target float64
+	band                  string
+	until                 time.Time
+	duration, target, fps float64
 }
 
 func newRouter(db *sql.DB) (*router, error) {
@@ -521,6 +523,7 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 	a.Source = source
 	a.Network = m.network
 	a.TargetMbps = m.target
+	a.FrameRate = m.fps
 	if m.duration > 0 {
 		a.q.duration = m.duration
 	}
@@ -531,15 +534,24 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 	}
 	a.key = rt.stateKey(a)
 	var policy decisionFacts
+	var study *sourceStudy
 	rt.outside(func() {
 		rt.networkPolicy(&policy, a.Node, a.Network)
+		var err error
+		study, err = rt.loadStudy(a, t, nil)
+		if err != nil {
+			rt.writeError.Store(true)
+		}
 		if a.Device != "" {
 			policy.Override = rt.deviceMode(a.Node, a.Device)
 		}
 	})
 	if a.Device == "" {
 		// Anonymous sessions obey the network policy but never train a personal profile.
-		f := decisionFacts{Threshold: initialThreshold, Target: a.TargetMbps, Capacity: rt.capacity, Upload: rt.upload.mbps(t), Reserved: rt.reserved(t)}
+		var anon policyState
+		a.describe(&anon, t)
+		study.apply(a, &anon, t)
+		f := rt.facts(a, &anon, t, false)
 		f.NetworkMode = policy.NetworkMode
 		d := chooseRoute(f)
 		a.Decision = &d
@@ -571,6 +583,7 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 		})
 	}
 	a.describe(&st, t)
+	study.apply(a, &st, t)
 	a.Recommendation, a.Reason = "direct", "default"
 	if a.Device != "" {
 		key := a.override()

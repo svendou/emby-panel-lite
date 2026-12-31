@@ -117,10 +117,16 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 		st.learn(a, v, t, id)
 		st.rememberEffect(a, v, id, t)
 	}
-	if st.Risk && st.ProbeAfter == 0 {
+	// A relay chosen solely from shared time-of-day risk still needs a
+	// local recovery probe. Never schedule it for manual or network overrides.
+	sharedPeak := a.Reason == "peak" && a.Decision != nil && a.Decision.Facts.Period != nil && a.Decision.Facts.Period.Shared
+	if (st.Risk || sharedPeak) && st.ProbeAfter == 0 {
 		st.ProbeAfter = t.Add(15 * time.Minute).Unix()
 	}
-	v.ProbeAfter, v.Total, v.Days, v.Risk = st.ProbeAfter, st.Total, st.Days, st.Risk
+	v.ProbeAfter = st.ProbeAfter
+	if v.Decision == nil || v.Decision.Facts.Period == nil || !v.Decision.Facts.Period.Shared {
+		v.Total, v.Days, v.Risk = st.Total, st.Days, st.Risk
+	}
 	if v.Isolated {
 		v.Recommendation = "source_issue"
 	} else if st.BothUntil > t.Unix() {

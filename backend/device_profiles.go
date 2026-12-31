@@ -14,6 +14,7 @@ type playbackGroup struct {
 	Target                        float64
 }
 type profileGroup struct {
+	Shared       *sourceFacts `json:",omitempty"`
 	NetworkAlias string
 	playbackGroup
 	Key                                    string
@@ -103,8 +104,9 @@ func (rt *router) deviceAPI(w http.ResponseWriter, r *http.Request) {
 	if more {
 		items = items[:20]
 	}
+	studies := make(studyCache)
 	for i := range items {
-		if err = rt.profileGroups(&items[i], now); err != nil {
+		if err = rt.profileGroupsCached(&items[i], now, studies); err != nil {
 			http.Error(w, "读取学习记录失败", 500)
 			return
 		}
@@ -113,6 +115,9 @@ func (rt *router) deviceAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (rt *router) profileGroups(p *deviceProfile, now time.Time) error {
+	return rt.profileGroupsCached(p, now, make(studyCache))
+}
+func (rt *router) profileGroupsCached(p *deviceProfile, now time.Time, studies studyCache) error {
 	rows, err := rt.db.Query("SELECT s.k,s.updated,s.state,coalesce(n.alias,'') FROM route_state s LEFT JOIN route_networks n ON n.node=s.node AND n.network=CASE WHEN json_valid(s.state) THEN json_extract(s.state,'$.Group.Network') END WHERE s.node=? AND s.device=? ORDER BY s.updated DESC,s.k LIMIT 32", p.Node, p.Device)
 	if err != nil {
 		return err
@@ -147,6 +152,12 @@ func (rt *router) profileGroups(p *deviceProfile, now time.Time) error {
 			return err
 		}
 		a.describe(&st, now)
+		study, err := rt.loadStudy(&a, now, studies)
+		if err != nil {
+			return err
+		}
+		study.apply(&a, &st, now)
+		g.Shared = a.shared
 		g.Threshold, g.Completed, g.Tolerance = a.Threshold, a.CompletedCount, a.Tolerance
 		g.Direct, g.Relay, g.Verified, g.Helped = a.DirectStats, a.RelayStats, a.Verified, a.Helped
 	}

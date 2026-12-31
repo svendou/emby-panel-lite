@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -57,6 +58,26 @@ func mediaStats(src map[string]any) (float64, float64) {
 	}
 	return rate, duration
 }
+
+// Frame rate is diagnostic only. Missing or ambiguous metadata must
+// never split the bitrate cohort or change a routing decision.
+func videoFPS(src map[string]any) float64 {
+	streams, _ := src["MediaStreams"].([]any)
+	for _, raw := range streams {
+		stream, _ := raw.(map[string]any)
+		kind, _ := stream["Type"].(string)
+		if !strings.EqualFold(kind, "Video") {
+			continue
+		}
+		for _, field := range []string{"AverageFrameRate", "RealFrameRate"} {
+			n, _ := stream[field].(json.Number)
+			if fps, err := n.Float64(); err == nil && fps > 0 && fps <= 1000 {
+				return math.Round(fps*1000) / 1000
+			}
+		}
+	}
+	return 0
+}
 func bandFor(src map[string]any) string {
 	rate, _ := mediaStats(src)
 	switch {
@@ -91,7 +112,7 @@ func (m *routeMedia) remember(data map[string]any) {
 		name, _ := src["Id"].(string)
 		id.Variant = m.rt.hash(name)
 		rate, duration := mediaStats(src)
-		m.rt.metadata[id] = hint{bandFor(src), time.Now().Add(10 * time.Minute), duration, rate / 1e6}
+		m.rt.metadata[id] = hint{bandFor(src), time.Now().Add(10 * time.Minute), duration, rate / 1e6, videoFPS(src)}
 	}
 }
 func (m *routeMedia) resolve() {
@@ -118,9 +139,14 @@ func (m *routeMedia) resolve() {
 			continue
 		}
 		if m.Band != "" && (m.Band != h.band || resolved && (m.duration != h.duration || m.target != h.target)) {
-			m.duration, m.target = 0, 0
+			m.duration, m.target, m.fps = 0, 0, 0
 			m.Band = "unknown"
 			return
+		}
+		if !resolved {
+			m.fps = h.fps
+		} else if m.fps != h.fps {
+			m.fps = 0
 		}
 		resolved = true
 		m.Band, m.duration, m.target = h.band, h.duration, h.target

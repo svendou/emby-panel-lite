@@ -5,14 +5,14 @@ import PanelSelect from './PanelSelect.vue'
 import RouteModes from './RouteModes.vue'
 import PeriodChart from './PeriodChart.vue'
 import Icon from './Icon.vue'
-import {band,modes} from '../decisions'
+import {band,modes,scopeLabel} from '../decisions'
 const props=defineProps({api:Function,nodes:Array})
 const emit=defineEmits(['simulate'])
 const filter=ref(0),page=ref(0),more=ref(false),rows=ref([]),pending=ref(false),error=ref(''),notice=ref('')
 const names=computed(()=>new Map(props.nodes.map(n=>[n.id,n.name])))
 const short=s=>s?.slice(0,6)||'未知'
 const label=g=>[g.NetworkAlias||(g.Network?'网络 '+short(g.Network):''),band[g.Band],g.Source?'源 '+short(g.Source):''].filter(Boolean).join(' · ')||'暂无分组信息'
-const score=v=>v.Count?v.Average+' 分 / '+v.Count+' 次':'—'
+const score=v=>v.Count?Number(v.Average.toFixed(2))+' 分 / '+v.Count+' 次':'—'
 const summary=p=>p.Groups[p.index]||{}
 const confirm=ref(null),target=ref(null)
 async function load(next=page.value) {
@@ -83,9 +83,13 @@ onMounted(()=>load())
           <span v-else class="context">{{label(summary(p))}}</span>
         </div>
         <dl v-for="g in [summary(p)]" :key="g.Key">
+          <template v-if="g.Shared?.ThresholdScope">
+            <div><dt>共享达标线 · {{scopeLabel[g.Shared.ThresholdScope]}}</dt><dd>{{g.Shared.Base}} 分 · {{g.Shared.Devices}} 台设备</dd></div>
+          </template>
+          <div v-if="g.Shared?.RouteScope"><dt>同源线路统计</dt><dd>{{scopeLabel[g.Shared.RouteScope]}} · 直连 {{g.Shared.DirectDevices}} 台 / VPS {{g.Shared.RelayDevices}} 台</dd></div>
           <div><dt>直连均分 / 24 小时</dt><dd>{{score(g.Direct)}}</dd></div>
           <div><dt>VPS 均分 / 24 小时</dt><dd>{{score(g.Relay)}}</dd></div>
-          <div><dt>{{g.Tolerance.Inherited?'跨网参考完播':'直连完播'}}</dt><dd>{{g.Completed}} 集</dd></div>
+          <div><dt>{{g.Shared?.ThresholdScope?'同源参考完播':g.Tolerance.Inherited?'跨网参考完播':'直连完播'}}</dt><dd>{{g.Completed}} 集</dd></div>
           <div><dt>长时间观看</dt><dd>{{g.Tolerance.Long}} 次</dd></div>
           <div><dt>切换有效 / 已验证</dt><dd>{{g.Helped}} / {{g.Verified}}</dd></div>
           <div><dt>首段推进中位数</dt><dd>{{g.Tolerance.Startup?g.Tolerance.Startup+' 秒':'—'}}</dd></div>

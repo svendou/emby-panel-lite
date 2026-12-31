@@ -12,6 +12,7 @@ import (
 // Keep the original two-hour buckets for storage. Only pool adjacent hours
 // at read time, so a well sampled period becomes independent again.
 type periodStats struct {
+	Shared, Diverse  bool `json:",omitempty"`
 	Hour, Span, Days int
 	Count            float64
 	Rate             float64
@@ -24,6 +25,19 @@ type evidenceDay struct {
 type periodData map[int64]evidenceDay
 type dayParts [12]periodData
 
+func parsePeriod(key, prefix string, total, failed float64) (int, evidenceDay, bool) {
+	raw := strings.TrimPrefix(key, prefix+"/")
+	hour, err := strconv.Atoi(strings.TrimSuffix(raw, "/loading"))
+	if err != nil || hour < 0 || hour > 23 || hour%2 != 0 || total <= 0 {
+		return 0, evidenceDay{}, false
+	}
+	v := evidenceDay{total: int(total), samples: total, fail: failed}
+	if strings.HasSuffix(raw, "/loading") {
+		v.samples *= loadingWeight
+		v.fail = v.samples
+	}
+	return hour, v, true
+}
 func readPeriods(db dayReader, key string, day int64) (dayParts, error) {
 	key = periodKey(key)
 	var out dayParts
@@ -39,15 +53,8 @@ func readPeriods(db dayReader, key string, day int64) (dayParts, error) {
 		if err := rows.Scan(&k, &d, &total, &failed); err != nil {
 			return out, err
 		}
-		count := int(total)
-		raw := strings.TrimPrefix(k, key+"/")
-		if strings.HasSuffix(raw, "/loading") {
-			raw = strings.TrimSuffix(raw, "/loading")
-			total *= loadingWeight
-			failed = total
-		}
-		hour, err := strconv.Atoi(raw)
-		if err != nil || hour < 0 || hour > 23 || hour%2 != 0 {
+		hour, v, ok := parsePeriod(k, key, total, failed)
+		if !ok {
 			continue
 		}
 		i := hour / 2
@@ -55,7 +62,7 @@ func readPeriods(db dayReader, key string, day int64) (dayParts, error) {
 			out[i] = periodData{}
 		}
 		s := out[i][d]
-		out[i][d] = evidenceDay{s.samples + total, s.fail + failed, s.total + count}
+		out[i][d] = evidenceDay{s.samples + v.samples, s.fail + v.fail, s.total + v.total}
 	}
 	return out, rows.Err()
 }
@@ -137,16 +144,36 @@ func (rt *router) periodAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var st policyState
-	day := localDay(time.Now())
+	now := time.Now()
+	day := localDay(now)
 	parts, err := readPeriods(rt.db, key, day)
 	if err != nil || json.Unmarshal([]byte(raw), &st) != nil {
 		http.Error(w, "读取时段数据失败", 500)
 		return
 	}
 	st.useZone()
+	a := attempt{summary: summary{Node: node, Source: st.Group.Source, Band: st.Group.Band}}
+	pool, err := rt.readSource(&a, now)
+	if err != nil {
+		http.Error(w, "读取片源分组失败", 500)
+		return
+	}
+	var shared sourceStudy
+	if len(pool) > 1 && pool.soleDevice() == "" {
+		if err = shared.loadPeriods(rt.db, pool, node, day); err != nil {
+			http.Error(w, "读取片源时段失败", 500)
+			return
+		}
+	}
 	var list [12]periodStats
 	for i := range list {
 		list[i] = parts.evaluate(i*2, day, st.Recovered[i])
+		if shared.periods != nil {
+			p := shared.period(i*2, day, st.Recovered[i])
+			if p.preferredOver(list[i].Risk) {
+				list[i] = p
+			}
+		}
 	}
 	jsonOut(w, list)
 }

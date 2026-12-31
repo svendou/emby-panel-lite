@@ -150,6 +150,7 @@ func (st *policyState) flagged(item, variant string, t time.Time) bool {
 	return item != "" && variant != "" && slices.ContainsFunc(st.Flags, func(f flaggedTitle) bool { return f.Item == item && f.Variant == variant && f.Until > t.Unix() })
 }
 func (st *policyState) isolate(tx *sql.Tx, a *attempt, v *summary, t time.Time) error {
+	// A shared warning can guide the first choice. Only local evidence can suppress a retry.
 	if st.flagged(a.id.Item, a.id.Variant, t) {
 		if v.Status == "healthy" && (v.Completed || v.Seconds >= 180) {
 			st.Flags = slices.DeleteFunc(st.Flags, func(f flaggedTitle) bool { return f.Item == a.id.Item && f.Variant == a.id.Variant })

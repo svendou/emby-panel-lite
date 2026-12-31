@@ -163,6 +163,7 @@ onUnmounted(()=>{
                 <div v-if="group.live"><dt>距上次上报</dt><dd>{{Math.round(r.Silence||0)}} 秒</dd></div>
                 <div><dt>估计卡顿</dt><dd>{{(r.StallSeconds||0).toFixed(1)}} 秒</dd></div>
                 <div v-if="r.Duration"><dt>播放进度</dt><dd>{{Math.min(100,Math.round(100*r.Position/r.Duration))}}%</dd></div>
+                <div v-if="r.FrameRate"><dt>视频帧率</dt><dd>{{r.FrameRate}} FPS</dd></div>
                 <div v-if="r.TargetMbps"><dt>目标码率</dt><dd>{{r.TargetMbps.toFixed(1)}} Mbps</dd></div>
                 <div v-if="r.Route==='vps'"><dt>中转速率</dt><dd>{{(r.DeliveredMbps||0).toFixed(1)}} Mbps</dd></div>
                 <div v-if="r.RangeRestarts"><dt>异常 Range 重连</dt><dd>{{r.RangeRestarts}} 次</dd></div>
@@ -171,7 +172,7 @@ onUnmounted(()=>{
                 <div v-if="r.Upstream"><dt>上游响应</dt><dd>HTTP {{r.Upstream}} · {{r.FirstByteMS}} ms</dd></div>
                 <template v-if="r.Route && !r.LogOnly">
                   <div v-if="!r.Decision"><dt>选路达标线</dt><dd>{{r.Threshold}} 分</dd></div>
-                  <div><dt>直连完播</dt><dd>{{r.CompletedCount||0}} 集</dd></div>
+                  <div><dt>{{r.Decision?.Facts?.Shared?.ThresholdScope?'同源参考完播':'直连完播'}}</dt><dd>{{r.CompletedCount||0}} 集</dd></div>
                   <div><dt>时段反馈</dt><dd>{{r.FeedbackCount||0}} 次</dd></div>
                   <div><dt>时段样本</dt><dd>{{r.Total}} 次 / {{r.Days}} 天</dd></div>
                   <div><dt>有效切换</dt><dd>{{r.Helped||0}} / {{r.Verified||0}}</dd></div>
