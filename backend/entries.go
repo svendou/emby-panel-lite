@@ -268,6 +268,12 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 			undo()
 		}
 	}()
+	changed := old.ID != 0 && (old.TargetURL != in.TargetURL || old.Strategy != in.Strategy)
+	var release func(bool)
+	if changed {
+		release = s.smart.guardChange(id)
+		defer release(false)
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		http.Error(w, "无法写入数据库", 500)
@@ -309,8 +315,8 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	undo = nil
-	if s.smart != nil && old.ID != 0 && (old.TargetURL != n.TargetURL || old.Strategy != n.Strategy) {
-		s.smart.drop(id)
+	if changed {
+		release(true)
 	}
 	if listener != nil && n.Enabled {
 		s.startPort(listener, n.PublicPort, id)

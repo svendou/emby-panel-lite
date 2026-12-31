@@ -159,3 +159,40 @@ func TestLearningPruneWithGaps(t *testing.T) {
 		t.Fatal(count, days)
 	}
 }
+
+func TestSourceChangeOrdersSettlement(t *testing.T) {
+	s, rt := routingTest(t)
+	now := time.Now()
+	old, err := rt.capturePolicy(1, func() (bool, error) { return true, nil })
+	mustOK(t, err)
+	id := identity{Node: 1, Device: "d", Item: "old", Session: "s", epoch: old}
+	a, _ := rt.pick(mediaContext{id, "low"}, "cdn", now)
+	a.q.failed = true
+	release := rt.guardChange(1)
+	release(false)
+	if old.retired {
+		t.Fatal("rollback retired policy")
+	}
+	release = rt.guardChange(1)
+	defer release(false)
+	if rt.order(1).TryLock() {
+		rt.order(1).Unlock()
+		t.Fatal("missing settlement guard")
+	}
+	done := make(chan struct{})
+	go func() { rt.finish(a, now); close(done) }()
+	_, err = s.db.Exec("UPDATE nodes SET target_url='https://new.example.test' WHERE id=1")
+	mustOK(t, err)
+	release(true)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("blocked")
+	}
+	rt.report(id, observation{kind: "start"}, now)
+	var rows int
+	mustOK(t, s.db.QueryRow("SELECT (SELECT count(*) FROM playback_attempts)+(SELECT count(*) FROM route_state)+(SELECT count(*) FROM route_results)").Scan(&rows))
+	if rows != 0 || !old.retired || len(rt.active) != 0 {
+		t.Fatal(rows, old.retired, len(rt.active))
+	}
+}

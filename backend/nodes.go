@@ -153,6 +153,8 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 		if nextEnabled {
 			nextStatus = "checking"
 		}
+		release := s.smart.guardChange(id)
+		defer release(false)
 		if _, err := s.db.Exec(`UPDATE nodes SET status=?,enabled=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`, nextStatus, boolInt(nextEnabled), id); err != nil {
 			if listener != nil {
 				listener.Close()
@@ -160,13 +162,12 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, 500, err)
 			return
 		}
+		release(true)
 		if nextEnabled {
 			if listener != nil {
 				s.startPort(listener, publicPort, id)
 			}
 			go s.checkNode(id)
-		} else if s.smart != nil {
-			s.smart.drop(id)
 		}
 		s.reconcilePortProxies()
 		jsonOut(w, map[string]any{"status": nextStatus, "enabled": nextEnabled})
@@ -181,16 +182,16 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, 409, err)
 			return
 		}
+		release := s.smart.guardChange(id)
+		defer release(false)
 		if _, err := s.db.Exec(`DELETE FROM nodes WHERE id=?`, id); err != nil {
 			undo()
 			jsonErr(w, 500, err)
 			return
 		}
 
+		release(true)
 		s.diagnostics.forget(id)
-		if s.smart != nil {
-			s.smart.drop(id)
-		}
 		s.reconcilePortProxies()
 		jsonOut(w, map[string]bool{"deleted": true})
 	default:

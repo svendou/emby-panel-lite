@@ -201,6 +201,7 @@ func (a *attempt) current() summary {
 	}
 	return v
 }
+func (v summary) silent() bool { return v.Silence > max(15, 2*v.ReportEvery+5) }
 func (a *attempt) display(now time.Time, finished bool) summary {
 	v := a.current()
 	if v.Score < 0 && v.Samples == 0 {
@@ -229,7 +230,7 @@ func (a *attempt) display(now time.Time, finished bool) summary {
 		v.Phase = "paused"
 	case v.RelaySignal != "" || v.Status == loadingStatus || a.q.stalled || a.q.earlyStall:
 		v.Phase = "stall"
-	case v.Silence > max(15, 2*v.ReportEvery+5):
+	case v.silent():
 		v.Phase = "silent"
 	case !a.q.positive:
 		v.Phase = "loading"
@@ -648,7 +649,7 @@ func (rt *router) probing(k string) bool {
 	return false
 }
 func (rt *router) finishLocked(a *attempt, t time.Time) {
-	if a.retired {
+	if a.retired || a.id.stale() {
 		return
 	}
 	a.retired = true
@@ -734,12 +735,28 @@ func (rt *router) capturePolicy(node int64, read func() (bool, error)) (*routeEp
 	return current.(*routeEpoch), nil
 }
 
-func (rt *router) drop(node int64) {
+// Hold the policy token and node stripe BEFORE opening the write transaction.
+// Commit, retire the old token and invalidate memory before new captures resume.
+func (rt *router) guardChange(node int64) func(bool) {
+	if rt == nil || node == 0 {
+		return func(bool) {}
+	}
 	rt.policyMu.Lock()
-	defer rt.policyMu.Unlock()
 	order := rt.order(node)
 	order.Lock()
-	defer order.Unlock()
+	return func(committed bool) {
+		if order == nil {
+			return
+		}
+		if committed {
+			rt.dropLocked(node)
+		}
+		order.Unlock()
+		rt.policyMu.Unlock()
+		order = nil
+	}
+}
+func (rt *router) dropLocked(node int64) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	if epoch, ok := rt.epochs.LoadAndDelete(node); ok {

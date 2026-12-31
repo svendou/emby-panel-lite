@@ -83,3 +83,37 @@ func TestRangeDiscontinuities(t *testing.T) {
 		t.Fatal("seek")
 	}
 }
+
+func TestRelayWarningKeepsFormalScore(t *testing.T) {
+	s, rt := routingTest(t)
+	now := time.Now()
+	a, _ := rt.pick(mediaContext{identity{Node: 1, Device: "d", Item: "item", Session: "s", target: 20}, "low"}, "src", now)
+	a.Route = "vps"
+	a.previous = retryEvidence{paired: true, score: 75}
+	a.PreviousScore = &a.previous.score
+	for i := 0; i <= 24; i++ {
+		kind := "progress"
+		if i == 0 {
+			kind = "start"
+		}
+		a.q.update(observation{kind: kind, valid: true, rate: 1, position: float64(min(i, 23) * 10)}, now.Add(time.Duration(i)*10*time.Second))
+	}
+	end := now.Add(240 * time.Second)
+	a.meter.begin(end.Add(-11*time.Second), "bytes=0-")
+	for i := 0; i < 10; i++ {
+		a.meter.add(end.Add(-time.Duration(i)*time.Second), 125000)
+	}
+	a.stopped = true
+	v := a.display(end, true)
+	if v.Status != "suspected_stall" || v.Confidence != "high" || v.Provisional || v.Score != a.current().Score || v.Severe {
+		t.Fatal(v)
+	}
+	rt.finish(a, end)
+	var score int
+	var grade string
+	mustOK(t, s.db.QueryRow("SELECT score,grade FROM route_results").Scan(&score, &grade))
+	st := rt.load(a.key)
+	if score != v.Score || grade == "insufficient" || grade == "" || st.stats("vps", end).Count != 1 || st.BothUntil <= end.Unix() {
+		t.Fatal(score, grade, st)
+	}
+}

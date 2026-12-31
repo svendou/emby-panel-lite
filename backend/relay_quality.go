@@ -116,7 +116,7 @@ func (a *attempt) relayEvidence(v *summary, t time.Time) {
 	}
 	// A network symptom must coincide with sustained lack of playback
 	// progress. Do not lower high scores on healthy or silent clients.
-	if a.q.severeSeconds < 10 || v.Silence > max(15, 2*v.ReportEvery+5) {
+	if a.q.severeSeconds < 10 || v.silent() {
 		return
 	}
 	switch {
@@ -130,7 +130,10 @@ func (a *attempt) relayEvidence(v *summary, t time.Time) {
 		return
 	}
 	v.Status = "suspected_stall"
-	v.Provisional = true
-	v.Confidence = "low"
+	// A warning describes the current transfer, not the maturity of the sample.
+	if v.Provisional || v.Score < 0 {
+		v.Provisional = true
+		v.Confidence = "low"
+	}
 	v.Recommendation = "both_failed"
 }
