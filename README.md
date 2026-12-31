@@ -10,7 +10,8 @@
 
 - Give each node a domain or port and choose direct, full proxy or smart routing.
 - Review all routes in Usage. Open Smart routing to compare routes, manage devices and replay a decision in the simulator.
-- Set a monthly traffic budget and price per GB. Optional savings start at 80% and still allow rapid replays, retries and fixed routes.
+- View [traffic trends](./docs/images/traffic.png) by day for the past week or by hour for today (UTC).
+- Select a monthly allowance, enter a custom amount in GB or choose unlimited (∞). The allowance only tracks usage and never changes a route.
 - Name anonymized networks, set route preferences per node and inspect the last 30 days of time-of-day learning in Device profiles.
 - See paused sessions separately. The router learns how often a client reports progress.
 
@@ -59,7 +60,7 @@ All screenshots use simulated data.
 
 ![24-hour route trends, active playback and paused sessions](./docs/images/diagnostics.png)
 
-[Device and time-of-day profiles](./docs/images/devices.png) · [Network policies](./docs/images/networks.png) · [Traffic costs](./docs/images/cost.png)
+[Device and time-of-day profiles](./docs/images/devices.png) · [Network policies](./docs/images/networks.png) · [Monthly allowance](./docs/images/cost.png)
 
 ## Operations
 

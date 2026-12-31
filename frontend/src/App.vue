@@ -1,5 +1,6 @@
 <script setup>
 import {playback} from './playback'
+import TrafficChart from './components/TrafficChart.vue'
 import BudgetPanel from './components/BudgetPanel.vue'
 import {useDashboard} from './dashboard'
 import {useApi} from './api'
@@ -44,7 +45,6 @@ const insecure = !window.isSecureContext
 const enabled = computed(() => nodes.value.filter(n=>n.enabled))
 const online = computed(() => enabled.value.filter(n=>n.status==='online').length)
 const visible = computed(() => view.value==='overview' ? nodes.value.slice(0,5) : nodes.value)
-const maxDay = computed(() => Math.max(0,...(traffic.value.daily || []).map(day=>day.gb)))
 const status = n=> !n.enabled ? 'paused' : n.status
 const labels = {online:'在线',offline:'离线',checking:'检测中',paused:'已暂停'}
 function size(gb){
@@ -283,17 +283,7 @@ onUnmounted(()=>{
             <Icon name="server"/><h2>暂无节点</h2><button class="link" @click="open('edit')">添加第一个节点 <Icon name="add"/></button>
           </div>
         </section>
-        <section v-if="view==='overview'||view==='traffic'" class="card chart">
-          <div class="line"><h2>近七日流量</h2><button class="link" v-if="view==='overview'" @click="view='traffic'">流量详情<Icon name="arrow"/></button><span v-else>UTC</span></div>
-          <div v-if="traffic.daily?.length" class="plot">
-            <div v-for="day in traffic.daily" :key="day.date">
-              <span>{{ size(day.gb) }}</span>
-              <div class="track"><i :style="{height:maxDay?day.gb/maxDay*100+'%':'0'}"></i></div>
-              <span>{{day.date.slice(5).replace('-','/')}}</span>
-            </div>
-          </div>
-          <p v-else>暂无流量记录</p>
-        </section>
+        <TrafficChart v-if="view==='overview'||view==='traffic'" :traffic="traffic" :size="size" :overview="view==='overview'" @details="view='traffic'"/>
         <BudgetPanel v-if="view==='traffic'" :api="api" @saved="refresh()"/>
         <section v-if="view==='traffic' && nodes.length" class="card chart media-usage">
           <h2>节点播放流量</h2>

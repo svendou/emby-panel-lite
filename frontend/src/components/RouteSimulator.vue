@@ -13,7 +13,7 @@ const nowSlot=()=>Math.floor(new Date(Date.now()+8*3600000).getUTCHours()/2)*2
 function values(seed){
   const f=seed?.decision?.Facts
   const stats=(s,avg)=>({average:s?.Average??avg,count:s?.Count??5,bad:s?.Bad??0})
-  return {customCost:false,used:80,quota:100,networkMode:'auto',node:seed?.node||props.nodes[0]?.id,hour:seed?.hour??nowSlot(),threshold:f?.Threshold??seed?.group?.Threshold??85,
+  return {networkMode:'auto',node:seed?.node||props.nodes[0]?.id,hour:seed?.hour??nowSlot(),threshold:f?.Threshold??seed?.group?.Threshold??85,
     target:f?.Target??seed?.group?.Target??35,direct:stats(f?.Direct??seed?.group?.Direct,75),relay:stats(f?.Relay??seed?.group?.Relay,92),
     replay:!!f?.Replay,retry:!!f?.Retry,risk:!!f?.Risk,blocked:!!f?.Blocked,both:!!f?.Both,isolated:!!f?.Isolated}
 }
@@ -37,10 +37,7 @@ async function run(){
   if(device.value)body.key=initial.group.Key
   else {
    if(source.value==='history')body.snapshot=initial.decision.Facts
-   else{
-    body.networkMode=v.networkMode
-    if(v.customCost)body.budget={Enabled:true,Used:v.used,Quota:v.quota}
-   }
+   else body.networkMode=v.networkMode
    for(const way of ['direct','relay']){
     const s=v[way]
     if(s.bad>s.count)throw Error('异常次数不能超过样本数')
@@ -96,16 +93,9 @@ async function run(){
             </template>
           </div>
           <template v-if="source==='manual'">
-            <div class="pair">
               <div class="field-title">网络策略
                 <PanelSelect label="网络策略" v-model="model.networkMode" :options="[{value:'auto',label:'自动分流'},{value:'direct',label:'固定直连'},{value:'vps',label:'固定 VPS'}]"/>
               </div>
-              <label class="custom"><input type="checkbox" v-model="model.customCost">模拟月度额度</label>
-            </div>
-            <div class="pair" v-if="model.customCost">
-              <label>已用流量（GB）<input type="number" min="0" required step="any" v-model.number="model.used"></label>
-              <label>月度额度（GB）<input type="number" min="0.01" max="1000000000" required step="any" v-model.number="model.quota"></label>
-            </div>
           </template>
           <button class="primary"><Icon name="play"/>{{pending?'模拟中…':'运行模拟'}}</button>
         </fieldset>
@@ -125,8 +115,7 @@ fieldset {display:grid;gap:16px}
 .score-table span {color:var(--muted)}
 .flags {display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .flags label {display:flex;align-items:center;gap:9px;cursor:pointer}
-.custom {display:flex;align-items:center;gap:8px;align-self:end;min-height:45px}
-.custom input,.flags input {accent-color:var(--gold);width:17px;height:17px;margin:0;flex:none}
+.flags input {accent-color:var(--gold);width:17px;height:17px;margin:0;flex:none}
 .waiting {min-height:230px;display:grid;place-items:center;align-content:center;gap:12px;border-radius:16px;background:var(--subtle);color:var(--muted)}
 .waiting svg {width:34px;height:34px;color:var(--gold)}
 aside :deep(dl) {grid-template-columns:1fr 1fr}

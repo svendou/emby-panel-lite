@@ -9,17 +9,13 @@ import (
 )
 
 type budgetState struct {
-	Quota, Price, Used float64
-	Enabled            bool
+	Quota, Used float64
 }
 
-func (b budgetState) valid() bool {
-	return b.Quota >= 0 && b.Quota <= 1e9 && b.Price >= 0 && b.Price <= 1e6 && b.Used >= 0 && (!b.Enabled || b.Quota > 0)
-}
 func loadBudget(db *sql.DB, t time.Time) (budgetState, error) {
 	var b budgetState
 	var used int64
-	err := db.QueryRow("SELECT quota,price,enabled,coalesce((SELECT bytes FROM traffic_month WHERE month=?),0) FROM route_budget WHERE id=1", t.UTC().Format("2006-01")).Scan(&b.Quota, &b.Price, &b.Enabled, &used)
+	err := db.QueryRow("SELECT quota,coalesce((SELECT bytes FROM traffic_month WHERE month=?),0) FROM route_budget WHERE id=1", t.UTC().Format("2006-01")).Scan(&b.Quota, &used)
 	b.Used = bytesToGB(used)
 	return b, err
 }
@@ -27,11 +23,11 @@ func (rt *router) budgetAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == "PUT" {
 		var b budgetState
-		if !readRouteAction(w, r, "budget", &b) || !b.valid() || b.Used != 0 {
-			http.Error(w, "请检查额度和单价", 400)
+		if !readRouteAction(w, r, "budget", &b) || b.Quota < 0 || b.Used != 0 {
+			http.Error(w, "请检查月度额度", 400)
 			return
 		}
-		if _, err := rt.db.Exec("UPDATE route_budget SET quota=?,price=?,enabled=? WHERE id=1", b.Quota, b.Price, b.Enabled); err != nil {
+		if _, err := rt.db.Exec("UPDATE route_budget SET quota=? WHERE id=1", b.Quota); err != nil {
 			http.Error(w, "保存流量设置失败", 500)
 			return
 		}
@@ -122,11 +118,7 @@ func (rt *router) networkAPI(w http.ResponseWriter, r *http.Request) {
 	jsonOut(w, map[string]any{"items": items, "more": more})
 }
 func validMode(mode string) bool { return mode == "direct" || mode == "vps" || mode == "auto" }
-func (rt *router) controls(f *decisionFacts, node int64, network string, t time.Time) {
-	b, err := loadBudget(rt.db, t)
-	if err == nil {
-		f.Budget = b
-	}
+func (rt *router) networkPolicy(f *decisionFacts, node int64, network string) {
 	if network != "" {
 		_ = rt.db.QueryRow("SELECT mode FROM route_networks WHERE node=? AND network=?", node, network).Scan(&f.NetworkMode)
 	}

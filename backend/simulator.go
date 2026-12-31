@@ -9,7 +9,6 @@ import (
 // An empty key denotes a synthetic scenario. A real key is scoped to one
 // enabled smart node. Never invoke pick, open a session or consume a retry.
 type scenario struct {
-	Budget                                       *budgetState
 	NetworkMode                                  string
 	Snapshot                                     *decisionFacts
 	Node                                         int64
@@ -43,10 +42,6 @@ func (rt *router) simulateAPI(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	f := decisionFacts{Threshold: v.Threshold, Target: v.Target, Direct: v.Direct, Relay: v.Relay, Risk: v.Risk, Blocked: v.Blocked, Both: v.Both, Isolated: v.Isolated, Capacity: rt.capacity, Upload: rt.upload.mbps(now)}
 	if v.Key == "" && v.Snapshot == nil {
-		rt.controls(&f, v.Node, "", now)
-		if v.Budget != nil {
-			f.Budget = *v.Budget
-		}
 		f.NetworkMode = v.NetworkMode
 	}
 	if v.Snapshot != nil && v.Key == "" {
@@ -58,7 +53,7 @@ func (rt *router) simulateAPI(w http.ResponseWriter, r *http.Request) {
 		f.Verified, f.Helped, f.Completed = s.Verified, s.Helped, s.Completed
 		f.Probe, f.Cold, f.Override = s.Probe, s.Cold, s.Override
 		f.Capacity, f.Upload = s.Capacity, s.Upload
-		f.NetworkMode, f.Budget, f.Period = s.NetworkMode, s.Budget, s.Period
+		f.NetworkMode, f.Period = s.NetworkMode, s.Period
 	}
 	if v.Key != "" {
 		var raw, device string
@@ -84,7 +79,7 @@ func (rt *router) simulateAPI(w http.ResponseWriter, r *http.Request) {
 		f = rt.facts(&a, &st, now, probing)
 		f.Override = rt.deviceMode(v.Node, device)
 	}
-	if !f.Budget.valid() || f.NetworkMode != "" && !validMode(f.NetworkMode) {
+	if f.NetworkMode != "" && !validMode(f.NetworkMode) {
 		http.Error(w, "模拟设置无效", 400)
 		return
 	}

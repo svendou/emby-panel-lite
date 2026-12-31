@@ -30,8 +30,13 @@ func migrateRouting(db *sql.DB) error {
  CREATE INDEX IF NOT EXISTS traffic_by_day ON traffic_daily(day);
  CREATE TABLE IF NOT EXISTS traffic_size(id INTEGER PRIMARY KEY,n INTEGER);
  INSERT OR REPLACE INTO traffic_size SELECT 1,count(*) FROM traffic_events;
- CREATE TRIGGER IF NOT EXISTS traffic_limit BEFORE INSERT ON traffic_events WHEN (SELECT n FROM traffic_size WHERE id=1)>=200000
+ CREATE TABLE IF NOT EXISTS traffic_hourly(node_id INTEGER,day TEXT,hour INTEGER,bytes INTEGER,PRIMARY KEY(day,hour,node_id));
+ CREATE TRIGGER IF NOT EXISTS cleanup_node_hours AFTER DELETE ON nodes BEGIN DELETE FROM traffic_hourly WHERE node_id=old.id; END;
+ DROP TRIGGER IF EXISTS traffic_limit;
+ CREATE TRIGGER traffic_limit BEFORE INSERT ON traffic_events WHEN (SELECT n FROM traffic_size WHERE id=1)>=200000
  BEGIN
+ INSERT INTO traffic_hourly VALUES(new.node_id,date(new.created_at),CAST(strftime('%H',new.created_at) AS INTEGER),new.bytes)
+ ON CONFLICT(day,hour,node_id) DO UPDATE SET bytes=bytes+excluded.bytes;
  INSERT INTO traffic_daily VALUES(new.node_id,date(new.created_at),new.bytes,1)
  ON CONFLICT(node_id,day) DO UPDATE SET bytes=bytes+excluded.bytes,requests=requests+1;
  SELECT RAISE(IGNORE);
@@ -54,8 +59,8 @@ func migrateRouting(db *sql.DB) error {
  CREATE INDEX IF NOT EXISTS attempt_time ON playback_attempts(at);
  CREATE INDEX IF NOT EXISTS attempt_node ON playback_attempts(node,device);
  CREATE TABLE IF NOT EXISTS route_state(k TEXT PRIMARY KEY,node INTEGER,device TEXT,updated INTEGER,state TEXT);
- CREATE TABLE IF NOT EXISTS route_budget(id INTEGER PRIMARY KEY,quota REAL,price REAL,enabled INTEGER);
- INSERT OR IGNORE INTO route_budget VALUES(1,1500,0,0);
+ CREATE TABLE IF NOT EXISTS route_budget(id INTEGER PRIMARY KEY,quota REAL);
+ INSERT OR IGNORE INTO route_budget(id,quota) VALUES(1,0);
  CREATE TABLE IF NOT EXISTS traffic_month(month TEXT PRIMARY KEY,bytes INTEGER NOT NULL);
  INSERT OR IGNORE INTO traffic_month SELECT strftime('%Y-%m','now'),
    coalesce((SELECT sum(bytes) FROM traffic_events WHERE created_at>=date('now','start of month')),0)
@@ -102,6 +107,13 @@ func compactTraffic(db *sql.DB, pressure bool) (int64, error) {
 	}
 	bound := time.Now().UTC().AddDate(0, 0, days).Format("2006-01-02 15:04:05")
 	batch := "SELECT id FROM traffic_events WHERE created_at < ? ORDER BY created_at,id LIMIT 1000"
+	// Keep today's hourly resolution when storage pressure compacts recent events.
+	_, err = tx.Exec(`INSERT INTO traffic_hourly SELECT node_id,date(created_at),CAST(strftime('%H',created_at) AS INTEGER),SUM(bytes)
+ FROM traffic_events WHERE created_at>=date('now') AND id IN (`+batch+`) GROUP BY node_id,date(created_at),strftime('%H',created_at)
+ ON CONFLICT(day,hour,node_id) DO UPDATE SET bytes=bytes+excluded.bytes`, bound)
+	if err != nil {
+		return 0, err
+	}
 	_, err = tx.Exec(`INSERT INTO traffic_daily SELECT node_id,date(created_at),SUM(bytes),COUNT(*) FROM traffic_events
  WHERE id IN (`+batch+`) GROUP BY node_id,date(created_at)
  ON CONFLICT(node_id,day) DO UPDATE SET bytes=bytes+excluded.bytes,requests=requests+excluded.requests`, bound)
@@ -148,6 +160,7 @@ func (rt *router) clean(ctx context.Context) error {
 		}
 	}
 	for _, q := range []string{
+		"DELETE FROM traffic_hourly WHERE day<date('now')",
 		"DELETE FROM traffic_daily WHERE day<date('now','-179 days')",
 		"DELETE FROM playback_attempts WHERE at<=unixepoch('now','-1 day')",
 		"DELETE FROM playback_usage WHERE at<=unixepoch('now','-1 day')",

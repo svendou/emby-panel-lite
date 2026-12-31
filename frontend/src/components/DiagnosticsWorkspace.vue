@@ -11,7 +11,7 @@ import Icon from './Icon.vue'
 const props=defineProps({api:Function,nodes:Array,routing:Boolean})
 defineEmits(['manage'])
 const smart=computed(()=>props.nodes.filter(n=>n.enabled && n.strategy==='smart'))
-const tabs=[['overview','分流总览','route'],['devices','设备画像','user'],['networks','网络环境','server'],['cost','流量成本','traffic'],['decisions','决策详情','activity'],['simulator','分流模拟器','play']]
+const tabs=[['overview','分流总览','route'],['devices','设备画像','user'],['networks','网络环境','server'],['cost','流量额度','traffic'],['decisions','决策详情','activity'],['simulator','分流模拟器','play']]
 const tab=ref('overview'),preset=ref(null)
 function simulate(data){
   preset.value=data

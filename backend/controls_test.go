@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-func TestBudgetPriority(t *testing.T) {
-	f := decisionFacts{Cold: true, Budget: budgetState{Enabled: true, Quota: 100, Used: 79}}
+func TestNetworkPriority(t *testing.T) {
+	f := decisionFacts{Cold: true}
 	check := func(route, reason string) {
 		t.Helper()
 		if d := chooseRoute(f); d.Route != route || d.Reason != reason {
@@ -16,12 +16,8 @@ func TestBudgetPriority(t *testing.T) {
 		}
 	}
 	check("vps", "cold")
-	f.Budget.Used = 80
-	check("direct", "budget")
 	f.Risk = true
 	check("vps", "peak")
-	f.Budget.Used = 100
-	check("direct", "budget")
 	f.Replay = true
 	check("vps", "replay")
 	f.Retry = true
@@ -33,9 +29,9 @@ func TestBudgetPriority(t *testing.T) {
 }
 func TestMeterAndBudgetAPI(t *testing.T) {
 	s, rt := routingTest(t)
-	b := budgetState{Enabled: true, Quota: 2, Price: .25}
+	b := budgetState{Quota: 2}
 	centerRequest(t, rt.budgetAPI, "PUT", "", b, 400)
-	centerRequest(t, rt.budgetAPI, "PUT", "budget", budgetState{Enabled: true}, 400)
+	centerRequest(t, rt.budgetAPI, "PUT", "budget", map[string]any{"Enabled": true}, 400)
 	centerRequest(t, rt.budgetAPI, "PUT", "budget", b, 200)
 	mustOK(t, s.writeTraffic(1, 1<<30, true))
 	mustOK(t, s.writeTraffic(123, 1<<30, true))
@@ -51,16 +47,11 @@ func TestMeterAndBudgetAPI(t *testing.T) {
 	}
 	next, err := loadBudget(s.db, time.Now().UTC().AddDate(0, 2, 0))
 	mustOK(t, err)
-	if next.Used != 0 || !next.Enabled {
+	if next.Used != 0 || next.Quota != 2 {
 		t.Fatal(next)
 	}
 	var d routeDecision
 	v := scenario{Node: 1, Threshold: 85, Risk: true}
-	mustOK(t, json.Unmarshal([]byte(centerRequest(t, rt.simulateAPI, "POST", "simulate", v, 200)), &d))
-	if d.Reason != "budget" {
-		t.Fatal(d)
-	}
-	v.Snapshot = &decisionFacts{Budget: budgetState{Quota: 10, Used: 1, Enabled: true}}
 	mustOK(t, json.Unmarshal([]byte(centerRequest(t, rt.simulateAPI, "POST", "simulate", v, 200)), &d))
 	if d.Reason != "peak" {
 		t.Fatal(d)

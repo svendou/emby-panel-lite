@@ -36,13 +36,21 @@ func (w *countingResponseWriter) Unwrap() http.ResponseWriter { return w.Respons
 
 func (s *Server) traffic(w http.ResponseWriter, r *http.Request) {
 	var todayBytes, monthBytes, todayRequests int64
-	rows, err := s.db.Query(`WITH RECURSIVE days(day) AS (
- SELECT min(date('now','start of month'), date('now','-6 days')) UNION ALL SELECT date(day,'+1 day') FROM days WHERE day<date('now')
+	now := time.Now().UTC()
+	date := now.Format("2006-01-02")
+	tx, err := s.db.Begin()
+	if err != nil {
+		jsonErr(w, 500, err)
+		return
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`WITH RECURSIVE days(day) AS (
+ SELECT min(date(?1,'start of month'), date(?1,'-6 days')) UNION ALL SELECT date(day,'+1 day') FROM days WHERE day<?1
  ), totals AS (
- SELECT date(created_at) day,sum(bytes) b,count(*) n FROM traffic_events WHERE created_at>=min(date('now','start of month'),date('now','-6 days')) GROUP BY date(created_at)
- UNION ALL SELECT day,bytes,requests FROM traffic_daily WHERE day>=min(date('now','start of month'),date('now','-6 days')))
- SELECT days.day,coalesce(sum(b),0),coalesce(sum(n),0),days.day>=date('now','start of month'),days.day>=date('now','-6 days')
- FROM days LEFT JOIN totals USING(day) GROUP BY days.day ORDER BY days.day`)
+ SELECT date(created_at) day,sum(bytes) b,count(*) n FROM traffic_events WHERE created_at>=min(date(?1,'start of month'),date(?1,'-6 days')) GROUP BY date(created_at)
+ UNION ALL SELECT day,bytes,requests FROM traffic_daily WHERE day>=min(date(?1,'start of month'),date(?1,'-6 days')))
+ SELECT days.day,coalesce(sum(b),0),coalesce(sum(n),0),days.day>=date(?1,'start of month'),days.day>=date(?1,'-6 days')
+ FROM days LEFT JOIN totals USING(day) GROUP BY days.day ORDER BY days.day`, date)
 	if err != nil {
 		jsonErr(w, 500, err)
 		return
@@ -70,12 +78,45 @@ func (s *Server) traffic(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 500, err)
 		return
 	}
-	budget, err := loadBudget(s.db, time.Now())
+	// Read the same snapshot as the daily totals. Never distribute legacy
+	// day-only aggregates across invented hours.
+	hours, err := tx.Query(`SELECT hour,sum(b) FROM (
+ SELECT CAST(strftime('%H',created_at) AS INTEGER) hour,sum(bytes) b FROM traffic_events
+ WHERE created_at>=?1 AND created_at<date(?1,'+1 day') GROUP BY 1
+ UNION ALL SELECT hour,bytes FROM traffic_hourly WHERE day=?1) GROUP BY hour`, date)
 	if err != nil {
 		jsonErr(w, 500, err)
 		return
 	}
-	jsonOut(w, map[string]any{"today": bytesToGB(todayBytes), "month": bytesToGB(monthBytes), "quota": budget.Quota, "budget": budget, "requests": todayRequests, "daily": daily})
+	defer hours.Close()
+	hourly := make([]float64, now.Hour()+1)
+	var covered int64
+	for hours.Next() {
+		var h int
+		var b int64
+		if err = hours.Scan(&h, &b); err != nil {
+			jsonErr(w, 500, err)
+			return
+		}
+		if h >= 0 && h < len(hourly) {
+			hourly[h] = bytesToGB(b)
+			covered += b
+		}
+	}
+	if err = hours.Err(); err != nil {
+		jsonErr(w, 500, err)
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		jsonErr(w, 500, err)
+		return
+	}
+	budget, err := loadBudget(s.db, now)
+	if err != nil {
+		jsonErr(w, 500, err)
+		return
+	}
+	jsonOut(w, map[string]any{"today": bytesToGB(todayBytes), "month": bytesToGB(monthBytes), "quota": budget.Quota, "budget": budget, "requests": todayRequests, "daily": daily, "hourly": hourly, "unassigned": bytesToGB(max(int64(0), todayBytes-covered))})
 }
 
 func bytesToGB(bytes int64) float64 { return float64(bytes) / (1024 * 1024 * 1024) }

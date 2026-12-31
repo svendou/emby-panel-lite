@@ -5,7 +5,6 @@ import "time"
 // Capture facts at selection time. Playback summaries may later contain
 // updated risk and cooldown values, so keep this snapshot immutable.
 type decisionFacts struct {
-	Budget                                                    budgetState
 	NetworkMode                                               string
 	Period                                                    *periodStats
 	Retry, Replay, Isolated, Both, Probe, Blocked, Risk, Cold bool
@@ -70,10 +69,7 @@ func chooseRoute(f decisionFacts) routeDecision {
 		d.Steps = append(d.Steps, d.Reason)
 	}
 	automatic := d.Route == "vps" && d.Reason != "manual" && d.Reason != "network" && !f.Replay && !f.Retry
-	if b := f.Budget; automatic && b.Enabled && b.Quota > 0 && (b.Used >= b.Quota || b.Used >= .8*b.Quota && (d.Reason == "cold" || d.Reason == "better")) {
-		d.Route, d.Reason = "direct", "budget"
-		d.Steps = append(d.Steps, d.Reason)
-	} else if automatic && uplinkBusy(f.Upload, f.Target, f.Capacity) {
+	if automatic && uplinkBusy(f.Upload, f.Target, f.Capacity) {
 		d.Route, d.Reason = "direct", "busy"
 		d.Steps = append(d.Steps, d.Reason)
 	}
@@ -107,7 +103,7 @@ func (rt *router) facts(a *attempt, st *policyState, t time.Time, probing bool) 
 		Verified: a.Verified, Helped: a.Helped, Direct: a.DirectStats, Relay: a.RelayStats,
 		Upload: rt.upload.mbps(t), Target: a.TargetMbps, Capacity: rt.capacity,
 	}
-	rt.controls(&f, a.Node, a.Network, t)
+	rt.networkPolicy(&f, a.Node, a.Network)
 	return f
 }
 

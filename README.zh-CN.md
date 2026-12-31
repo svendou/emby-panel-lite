@@ -9,7 +9,8 @@
 ## 主要功能
 
 - 每个节点可独立配置完整域名或端口，选择普通代理、全程代理或智能分流。
-- 可设置月度流量额度和单价。启用自动节省后，用量达到 80% 开始减少中转，保留快速重播、故障重试和固定线路。
+- [流量趋势](./docs/images/traffic.png) 可切换近七日和当天，按 UTC 每天或每小时统计。
+- 月度额度可选预设、自行输入或不限（∞）。额度仅用于统计，不影响播放线路。
 - 给匿名网络命名并按节点设置线路，在设备画像中查看近 30 天的时段学习结果。
 - 在「使用记录」查看所有线路。在「智能分流」对比直连与中转表现、管理设备、复盘选路决策。
 - 分开显示播放和暂停，按客户端的上报周期识别迟报。
@@ -59,7 +60,7 @@ bash <(curl -fsSL https://github.com/svendou/emby-panel-lite/releases/latest/dow
 
 ![直连和中转的 24 小时趋势、当前播放及已暂停会话](./docs/images/diagnostics.png)
 
-[设备画像与时段学习](./docs/images/devices.png) · [网络环境](./docs/images/networks.png) · [流量成本](./docs/images/cost.png)
+[设备画像与时段学习](./docs/images/devices.png) · [网络环境](./docs/images/networks.png) · [流量额度](./docs/images/cost.png)
 
 ## 运行与排查
 

@@ -19,7 +19,6 @@ const average=v=>v.Count?v.Average+' 分 · '+v.Count+' 次':'暂无样本'
       <div><dt>VPS 均分</dt><dd>{{average(facts.Relay)}}</dd></div>
       <div><dt>上行负载</dt><dd>{{facts.Upload}}<template v-if="facts.Capacity"> / {{facts.Capacity}}</template> Mbps</dd></div>
       <div v-if="facts.Period"><dt>时段学习</dt><dd>{{facts.Period.Span}} 小时 · {{facts.Period.Days?facts.Period.Rate+'% 异常':'暂无样本'}}</dd></div>
-      <div v-if="facts.Budget?.Enabled"><dt>月度用量</dt><dd>{{facts.Budget.Used.toFixed(2)}} / {{facts.Budget.Quota}} GB</dd></div>
       <div v-if="facts.NetworkMode && facts.NetworkMode!=='auto'"><dt>网络策略</dt><dd>{{facts.NetworkMode==='vps'?'固定 VPS':'固定直连'}}</dd></div>
     </dl>
   </section>

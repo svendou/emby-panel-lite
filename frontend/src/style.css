@@ -130,12 +130,7 @@ article.row:hover {background:#ffffff03}
 .media-usage .line {border-bottom:1px solid var(--line);padding-bottom:12px}
 .media-usage .line span {overflow-wrap:anywhere}
 .media-usage b {white-space:nowrap}
-.plot {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px}
-.plot>div {display:grid;gap:10px;text-align:center;color:var(--muted);font-size:13px;overflow-wrap:anywhere;grid-template-rows:auto 106px auto;align-items:end}
-.track {height:100%;width:min(54px,80%);background:var(--subtle);margin:auto;display:flex;align-items:end;border-radius:7px}
-.track i {width:100%;border-radius:7px;background:linear-gradient(#83debf,#336859)}
-.plot>div:last-child i {background:linear-gradient(var(--gold),#94703b)}
-.quota,.credentials,.actions {border-top:1px solid var(--line);padding-top:17px}
+.credentials,.actions {border-top:1px solid var(--line);padding-top:17px}
 .profile {display:flex;flex-direction:column;gap:22px;width:min(680px,100%);overflow-wrap:anywhere}
 .profile h2 {color:var(--gold)}
 .profile>button {align-self:start;margin-top:auto}
@@ -246,9 +241,6 @@ dd code {white-space:pre-wrap}
   .row-actions button {padding-inline:6px;min-height:44px}
   .copy-line {justify-content:space-between}
   .copy-line .icon {width:44px;height:44px}
-  .plot {gap:4px}
-  .plot>div {font-size:12px}
-  .plot>div>span:first-child {white-space:normal;line-height:1.35}
   .panel-title {padding:12px 16px}
   .dialog-inner {padding:16px;gap:14px}
   .profile .pair {grid-template-columns:minmax(0,1fr)}
@@ -259,7 +251,6 @@ dd code {white-space:pre-wrap}
   .segments svg {width:15px}
   .client .copy-line {display:grid;justify-content:stretch}
   .credentials .line {gap:2px;flex-wrap:wrap}
-  .quota {font-size:13px;flex-wrap:wrap}
 }
 @media(max-width:610px) {
   nav {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;overflow:visible}
