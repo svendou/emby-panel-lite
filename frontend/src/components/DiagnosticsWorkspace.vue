@@ -6,13 +6,12 @@ import PlaybackDiagnostics from './PlaybackDiagnostics.vue'
 import DeviceProfiles from './DeviceProfiles.vue'
 import RouteSimulator from './RouteSimulator.vue'
 import NetworkPanel from './NetworkPanel.vue'
-import BudgetPanel from './BudgetPanel.vue'
 import Icon from './Icon.vue'
 
 const props=defineProps({api:Function,nodes:Array,routing:Boolean})
 defineEmits(['manage'])
 const smart=computed(()=>props.nodes.filter(n=>n.enabled && n.strategy==='smart'))
-const tabs=[['overview','分流总览','route'],['analysis','效果分析','trend'],['devices','设备画像','user'],['networks','网络环境','server'],['cost','流量额度','traffic'],['decisions','决策详情','activity'],['simulator','分流模拟器','play']]
+const tabs=[['overview','分流总览','route'],['analysis','效果分析','trend'],['devices','设备画像','user'],['networks','网络环境','server'],['decisions','决策详情','activity'],['simulator','分流模拟器','play']]
 const tab=ref('overview'),preset=ref(null)
 function simulate(data){
   preset.value=data
@@ -30,7 +29,6 @@ function simulate(data){
     <RoutingAnalysis v-if="routing && tab==='analysis'" :api="api" :nodes="smart"/>
     <DeviceProfiles v-if="routing && tab==='devices'" :api="api" :nodes="smart" @simulate="simulate"/>
     <NetworkPanel v-if="routing && tab==='networks'" :api="api" :nodes="smart"/>
-    <BudgetPanel v-if="routing && tab==='cost'" :api="api"/>
     <RouteSimulator v-if="routing && tab==='simulator'" :api="api" :nodes="smart" :preset="preset" @manage="$emit('manage')"/>
   </div>
 </template>
@@ -40,7 +38,6 @@ function simulate(data){
   display:grid;grid-template-columns:minmax(0,1fr);
   align-items:start;gap:20px;--inset:clamp(18px,1.85vw,26px)
 }
-.diag-switch {width:100%}
 .diag-card {padding:var(--inset);min-height:400px;display:flex;flex-direction:column}
 .diag-card :is(p,summary,button) {font-size:14px}
 .diag-card summary {cursor:pointer}
@@ -58,21 +55,19 @@ function simulate(data){
 .diag-center {flex:1;display:grid;place-content:center;text-align:center;justify-items:center;gap:8px;padding:24px 0 14px}
 .diag-center p {max-width:24em;line-height:1.7}
 .diag-loading {height:190px;margin-top:20px;border-radius:14px;background:linear-gradient(var(--subtle) 44px,transparent 44px 60px,var(--subtle) 60px)}
-  .diag-switch {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border-radius:14px;background:var(--field);padding:4px;border:1px solid var(--line)}
-  .diag-switch [aria-pressed=true] {color:var(--gold);background:#eed5a915;border-color:#eed5a931;box-shadow:var(--shine)}
-@media(max-width:980px){.diag-switch button{padding-inline:3px}}
-@media(max-width:850px){
- .diag-switch{grid-template-columns:repeat(12,minmax(0,1fr))}
- .diag-switch button{grid-column:span 3}
- .diag-switch button:nth-last-child(-n+3){grid-column:span 4}
+.diag-switch {
+  width:100%;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));
+  border-radius:14px;background:var(--field);padding:4px;border:1px solid var(--line)
 }
-@media(max-width:500px){.diag-switch svg{display:none}.diag-switch button{padding-inline:0;font-size:13px}}
-@media(max-width:290px){.diag-switch{grid-template-columns:1fr 1fr}.diag-switch button:nth-child(n){grid-column:auto}}
+.diag-switch button {min-height:44px;padding-inline:4px}
+.diag-switch [aria-pressed=true] {color:var(--gold);background:#eed5a915;border-color:#eed5a931;box-shadow:var(--shine)}
+@media(max-width:768px){.diag-switch{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:420px){.diag-switch svg{display:none}}
+@media(max-width:310px){.diag-switch{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:460px){
   .diagnostics {--inset:16px}
   .diag-card {min-height:356px}
   .diag-toolbar {margin-top:14px;padding-bottom:14px;flex-wrap:wrap}
   .diag-head h2 {font-size:18px;gap:7px}
-  .diag-switch button {padding-inline:4px}
 }
 </style>

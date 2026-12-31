@@ -11,7 +11,7 @@
 - Give each node a domain or port and choose direct, full proxy or smart routing.
 - Review all routes in Usage. Open Smart routing to compare routes, manage devices and replay a decision in the simulator.
 - View [traffic trends](./docs/images/traffic.png) by day for the past week or by hour for today (UTC).
-- Select a monthly allowance, enter a custom amount in GB or choose unlimited (∞). The allowance only tracks usage and never changes a route.
+- In **流量** (Traffic), select a monthly allowance, enter a custom amount in GB or choose unlimited (∞). The allowance only tracks usage and never changes a route.
 - Name anonymized networks, set route preferences per node and inspect the last 30 days of time-of-day learning in Device profiles.
 - See paused sessions separately. The router learns how often a client reports progress.
 
