@@ -421,7 +421,6 @@ type policyState struct {
 	Flags                                    []flaggedTitle
 	LastDirect                               int64
 	Habits                                   []habit
-	Watches                                  []watch
 	Recent                                   []routeSample
 	Pending                                  []pendingWatch         `json:",omitempty"`
 	Preferences                              map[int][]viewFeedback `json:",omitempty"`
@@ -569,7 +568,9 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 	}
 	a.Route = a.Recommendation
 	a.reserve(t)
-	keepCompletion := ok && stopped.completed && t.Sub(stopped.at) <= retryWindow
+	keepCompletion := slices.ContainsFunc(st.Habits, func(h habit) bool {
+		return h.Complete && h.Item == a.id.Item && !t.Before(h.At) && t.Sub(h.At) < retryWindow
+	})
 	revoked := !keepCompletion && st.revokeReplay(a.id.Item, t)
 	if !keepCompletion && (st.withdraw(a.id.Item) || revoked) {
 		if err := rt.updateRouteState(a.key, st); err != nil {

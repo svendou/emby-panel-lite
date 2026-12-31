@@ -38,8 +38,8 @@ func TestThreeDistinctEpisodesAtSixty(t *testing.T) {
 		}
 		if i == 3 {
 			st := rt.load(key)
-			if threshold, n := st.watchThreshold(85, end.Add(179*time.Second)); threshold != 85 || n != 2 {
-				t.Fatal(threshold, n)
+			if threshold, _, h := st.personalThreshold(0, end.Add(179*time.Second)); threshold != 85 || h.Finished != 2 {
+				t.Fatal(threshold, h.Finished)
 			}
 			var err error
 			rt, err = newRouter(s.db)
@@ -47,8 +47,8 @@ func TestThreeDistinctEpisodesAtSixty(t *testing.T) {
 		}
 	}
 	st := rt.load(key)
-	if v, n := st.watchThreshold(85, start.Add(32*24*time.Hour)); v != 85 || n != 0 {
-		t.Fatal(v, n)
+	if v, _, h := st.personalThreshold(0, start.Add(32*24*time.Hour)); v != 85 || h.Finished != 0 {
+		t.Fatal(v, h.Finished)
 	}
 	m.Item = "other"
 	m.Session = "other"
@@ -58,8 +58,8 @@ func TestThreeDistinctEpisodesAtSixty(t *testing.T) {
 		t.Fatal(a.summary)
 	}
 	st.recordQuality(&attempt{summary: summary{Route: "direct"}}, summary{estimate: estimate{Status: "failed"}}, start.Add(2*time.Hour))
-	if len(st.Watches) != 0 {
-		t.Fatal("failure did not revoke preference")
+	if len(st.Habits) != 4 {
+		t.Fatal("one failure erased established viewing habits")
 	}
 }
 func TestFalseCompletions(t *testing.T) {
@@ -73,7 +73,7 @@ func TestFalseCompletions(t *testing.T) {
 		v.Score = 62
 		var st policyState
 		st.recordQuality(&a, summary{estimate: v}, now)
-		if len(st.Watches) > 0 {
+		if len(st.Habits) > 0 {
 			t.Fatal(v)
 		}
 	}
@@ -192,8 +192,8 @@ func TestSilentReplacementAndRelayProtection(t *testing.T) {
 }
 func TestRevocationAndMeter(t *testing.T) {
 	now := time.Now()
-	st := policyState{Watches: []watch{{"a", 60, now}, {"b", 60, now.Add(-time.Hour)}}}
-	if !st.revokeReplay("a", now.Add(20*time.Second)) || st.revokeReplay("b", now) || len(st.Watches) != 1 {
+	st := policyState{Habits: []habit{{Item: "a", Score: 60, At: now}, {Item: "b", Score: 60, At: now.Add(-time.Hour)}}}
+	if !st.revokeReplay("a", now.Add(20*time.Second)) || st.revokeReplay("b", now) || len(st.Habits) != 1 {
 		t.Fatal(st)
 	}
 	t.Setenv("VPS_UPLINK_MBPS", "NaN")

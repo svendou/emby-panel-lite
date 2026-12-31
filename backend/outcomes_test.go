@@ -110,7 +110,7 @@ func TestSeparateSourceFault(t *testing.T) {
 	rt, err := newRouter(s.db)
 	mustOK(t, err)
 	st := rt.load(a.key)
-	if !st.flagged("fault", "main", now.Add(time.Minute)) || st.BothUntil != 0 || st.Failures != 0 || len(st.Recent) != 3 || len(st.Watches) != 3 || len(st.Habits) != 3 {
+	if !st.flagged("fault", "main", now.Add(time.Minute)) || st.BothUntil != 0 || st.Failures != 0 || len(st.Recent) != 3 || len(st.Habits) != 3 {
 		t.Fatal(st)
 	}
 	if st.flagged("fault", "main", now.Add(7*time.Hour)) {

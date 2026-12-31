@@ -68,11 +68,6 @@ func (a *attempt) timeout() time.Duration {
 	return max(2*time.Minute, a.q.grace+30*time.Second)
 }
 
-type watch struct {
-	Item  string
-	Score int
-	At    time.Time
-}
 type routeSample struct {
 	ID    int64
 	Item  string
@@ -94,24 +89,17 @@ func (a *attempt) completed(v summary) bool {
 		v.Covered >= .8*v.Duration && v.Confidence == "high" && !v.bad() && !v.Severe && !v.Provisional && !a.q.failed
 }
 func (st *policyState) revokeReplay(item string, t time.Time) bool {
-	before := len(st.Watches) + len(st.Habits)
-	st.Habits = slices.DeleteFunc(st.Habits, func(h habit) bool { return h.Item == item && t.Sub(h.At) < retryWindow })
-	st.Watches = slices.DeleteFunc(st.Watches, func(w watch) bool { return w.Item == item && t.Sub(w.At) < retryWindow })
-	return before != len(st.Watches)+len(st.Habits)
+	before := len(st.Habits)
+	// A verified completion is not a failed attempt, even if the in-memory
+	// replay marker has expired, been evicted, or vanished on restart.
+	st.Habits = slices.DeleteFunc(st.Habits, func(h habit) bool {
+		return !h.Complete && h.Item == item && !t.Before(h.At) && t.Sub(h.At) < retryWindow
+	})
+	return len(st.Habits) != before
 }
 func (st *policyState) recordQuality(a *attempt, v summary, t time.Time) {
 	if a.Route == "direct" {
 		st.observeHabit(a, v, t)
-		switch {
-		case v.bad() || v.Status == "suspected_stall" || v.Severe:
-			st.Watches = nil
-		case a.completed(v) && v.Score >= 60:
-			st.Watches = slices.DeleteFunc(st.Watches, func(w watch) bool { return w.Item == a.id.Item })
-			st.Watches = append(st.Watches, watch{a.id.Item, v.Score, t.UTC()})
-			if len(st.Watches) > maxFeedback {
-				st.Watches = st.Watches[1:]
-			}
-		}
 	}
 	if v.Provisional || v.Score < 0 || v.LogOnly {
 		return
@@ -138,31 +126,6 @@ func (st *policyState) stats(route string, t time.Time) routeStats {
 		r.Average = math.Round(r.Average*10/float64(r.Count)) / 10
 	}
 	return r
-}
-
-// Confirm distinct titles after the retry window. A median resists a single
-// outlier. Fade the adjustment back to the baseline over idle weeks.
-func (st *policyState) watchThreshold(base int, t time.Time) (int, int) {
-	var scores []int
-	var latest time.Time
-	for _, w := range st.Watches {
-		age := t.Sub(w.At)
-		if age < retryWindow || age > 30*24*time.Hour {
-			continue
-		}
-		scores = append(scores, w.Score)
-		if w.At.After(latest) {
-			latest = w.At
-		}
-	}
-	n := len(scores)
-	if n < 3 {
-		return base, n
-	}
-	slices.Sort(scores)
-	target := max(60, min(initialThreshold, scores[n/2]))
-	adjustment := float64(initialThreshold-target) * math.Exp2(-max(0, t.Sub(latest).Hours()-24)/168)
-	return min(base, initialThreshold-int(math.Round(adjustment))), n
 }
 
 // A rolling ten-second window counts only successful media body writes.

@@ -137,7 +137,6 @@ func (rt *router) reopenRelay(stop lastStop, st *policyState, key string) error 
 // Retain a small undo record only for the retry window. Never revert a
 // newer observation when a long relay completes after another direct play.
 type beforeFailure struct {
-	watches           []watch
 	habits            []habit
 	failures, backoff int
 	probe, lastBad    int64
@@ -187,7 +186,6 @@ func (st *policyState) isolate(tx *sql.Tx, a *attempt, v *summary, t time.Time) 
 	st.Recent = slices.DeleteFunc(st.Recent, func(r routeSample) bool { return r.ID == p.row })
 	if st.LastDirect == p.row {
 		b := p.before
-		st.Watches = b.watches
 		st.Habits = b.habits
 		st.Failures, st.Backoff, st.ProbeAfter, st.LastBad = b.failures, b.backoff, b.probe, b.lastBad
 		st.Recovered[p.slot/2] = b.recovered

@@ -22,7 +22,6 @@ type tolerance struct {
 
 func (st *policyState) observeHabit(a *attempt, v summary, t time.Time) {
 	if v.bad() || v.Severe || v.Status == "suspected_stall" {
-		st.Habits = nil
 		return
 	}
 	if !a.stopped || a.id.Item == "" || v.Confidence != "high" || v.Score < 60 || v.Provisional || v.Seconds <= 0 {
@@ -47,7 +46,7 @@ func medianMetric(values []float64) float64 {
 }
 func (st *policyState) tolerance(t time.Time) tolerance {
 	var out tolerance
-	var scores []int
+	var scores, finished []int
 	var startups, stalls []float64
 	var newest time.Time
 	for _, h := range st.Habits {
@@ -56,6 +55,7 @@ func (st *policyState) tolerance(t time.Time) tolerance {
 		}
 		if h.Complete {
 			out.Finished++
+			finished = append(finished, h.Score)
 			scores = append(scores, h.Score)
 		} else {
 			out.Long++
@@ -71,17 +71,32 @@ func (st *policyState) tolerance(t time.Time) tolerance {
 	}
 	out.Startup = medianMetric(startups)
 	out.StallsPerHour = medianMetric(stalls)
-	// Three verified completions already have a dedicated, stronger rule.
-	if len(scores) >= 6 && out.Finished < 3 && out.Long >= 2 {
+	// One evidence pool. Three different completions outrank partial watches.
+	target := 0
+	switch {
+	case len(finished) >= 3:
+		slices.Sort(finished)
+		target = max(60, min(initialThreshold, finished[len(finished)/2]))
+	case len(scores) >= 6 && out.Long >= 2:
 		slices.Sort(scores)
-		target := min(initialThreshold, max(65, scores[len(scores)/2]+2))
+		target = min(initialThreshold, max(65, scores[len(scores)/2]+2))
+	}
+	if target > 0 {
 		out.Floor = initialThreshold - int(math.Round(float64(initialThreshold-target)*math.Exp2(-max(0, t.Sub(newest).Hours()-24)/168)))
 	}
 	return out
 }
-func (h tolerance) adjust(base int) int {
-	if h.Floor == 0 {
-		return base
+
+// Recent faults only suspend part of the learned discount. Never change
+// the underlying viewing history or raise a threshold above its baseline.
+func (st *policyState) personalThreshold(slot int, t time.Time) (int, int, tolerance) {
+	base, count := st.threshold(slot, t)
+	h := st.tolerance(t)
+	if h.Floor > 0 {
+		base = min(base, h.Floor)
 	}
-	return min(base, h.Floor)
+	if age := t.Unix() - st.LastBad; st.Failures >= 2 && age >= 0 && age < 7200 && base < initialThreshold {
+		base += min(initialThreshold-base, 5*min(5, st.Failures-1))
+	}
+	return base, count, h
 }

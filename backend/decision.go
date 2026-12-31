@@ -95,10 +95,8 @@ func (a *attempt) describe(st *policyState, t time.Time) {
 	st.confirmEffects(t)
 	a.Verified, a.Helped = st.switchHistory(t)
 	a.Isolated = st.flagged(a.id.Item, a.id.Variant, t)
-	a.Threshold, a.FeedbackCount = st.threshold(a.Slot, t)
-	a.Threshold, a.CompletedCount = st.watchThreshold(a.Threshold, t)
-	a.Tolerance = st.tolerance(t)
-	a.Threshold = a.Tolerance.adjust(a.Threshold)
+	a.Threshold, a.FeedbackCount, a.Tolerance = st.personalThreshold(a.Slot, t)
+	a.CompletedCount = a.Tolerance.Finished
 	a.DirectStats = st.stats("direct", t)
 	a.RelayStats = st.stats("vps", t)
 	a.ThresholdAdjusted = a.Threshold != initialThreshold

@@ -92,7 +92,7 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	if a.Route == "direct" && !v.Isolated {
 		st.LastDirect = id
 		if bad {
-			a.evidence.before = &beforeFailure{watches: st.Watches, habits: st.Habits, failures: st.Failures, backoff: st.Backoff, probe: st.ProbeAfter, lastBad: st.LastBad, recovered: st.Recovered[a.Slot/2]}
+			a.evidence.before = &beforeFailure{habits: st.Habits, failures: st.Failures, backoff: st.Backoff, probe: st.ProbeAfter, lastBad: st.LastBad, recovered: st.Recovered[a.Slot/2]}
 		}
 	}
 	day := localDay(time.Unix(a.At, 0))
