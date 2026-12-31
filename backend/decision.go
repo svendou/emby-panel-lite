@@ -5,6 +5,7 @@ import "time"
 // Capture facts at selection time. Playback summaries may later contain
 // updated risk and cooldown values, so keep this snapshot immutable.
 type decisionFacts struct {
+	Reserved                                                  float64
 	NetworkMode                                               string
 	Period                                                    *periodStats
 	Retry, Replay, Isolated, Both, Probe, Blocked, Risk, Cold bool
@@ -69,7 +70,7 @@ func chooseRoute(f decisionFacts) routeDecision {
 		d.Steps = append(d.Steps, d.Reason)
 	}
 	automatic := d.Route == "vps" && d.Reason != "manual" && d.Reason != "network" && !f.Replay && !f.Retry
-	if automatic && uplinkBusy(f.Upload, f.Target, f.Capacity) {
+	if automatic && uplinkBusy(f.Upload+f.Reserved, f.Target, f.Capacity) {
 		d.Route, d.Reason = "direct", "busy"
 		d.Steps = append(d.Steps, d.Reason)
 	}
@@ -96,7 +97,7 @@ func (a *attempt) describe(st *policyState, t time.Time) {
 }
 func (rt *router) facts(a *attempt, st *policyState, t time.Time, probing bool) decisionFacts {
 	f := decisionFacts{
-		Period: st.period,
+		Period: st.period, Reserved: rt.reserved(t),
 		Replay: a.QuickReplay, Isolated: a.Isolated, Both: st.BothUntil > t.Unix(),
 		Probe:   st.ProbeAfter > 0 && t.Unix() >= st.ProbeAfter && t.Unix()-st.LastGood > 120 && !probing,
 		Blocked: st.ProbeAfter > 0, Risk: st.Risk, Completed: a.CompletedCount, Threshold: a.Threshold,

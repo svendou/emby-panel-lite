@@ -183,9 +183,9 @@ func TestSilentReplacementAndRelayProtection(t *testing.T) {
 		t.Fatal(a.summary)
 	}
 	rt.report(m.identity, observation{kind: "start"}, at.Add(51*time.Second))
-	rt.report(m.identity, observation{kind: "stop"}, at.Add(54*time.Second))
+	rt.report(m.identity, observation{kind: "stop"}, at.Add(70*time.Second))
 	m.Session = "c"
-	b, vps := rt.pick(m, "cdn", at.Add(55*time.Second))
+	b, vps := rt.pick(m, "cdn", at.Add(71*time.Second))
 	if vps || b.Reason != "both_failed" || !b.QuickReplay || b.ReplaySeconds != 1 {
 		t.Fatal(b.summary)
 	}

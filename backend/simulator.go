@@ -42,17 +42,20 @@ func (rt *router) simulateAPI(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	f := decisionFacts{Threshold: v.Threshold, Target: v.Target, Direct: v.Direct, Relay: v.Relay, Risk: v.Risk, Blocked: v.Blocked, Both: v.Both, Isolated: v.Isolated, Capacity: rt.capacity, Upload: rt.upload.mbps(now)}
 	if v.Key == "" && v.Snapshot == nil {
+		rt.mu.Lock()
+		f.Reserved = rt.reserved(now)
+		rt.mu.Unlock()
 		f.NetworkMode = v.NetworkMode
 	}
 	if v.Snapshot != nil && v.Key == "" {
 		s := v.Snapshot
-		if s.Verified < 0 || s.Helped < 0 || s.Helped > s.Verified || s.Completed < 0 || s.Capacity < 0 || s.Upload < 0 || (s.Override != "" && s.Override != "direct" && s.Override != "vps" && s.Override != "auto") {
+		if s.Verified < 0 || s.Helped < 0 || s.Helped > s.Verified || s.Completed < 0 || s.Capacity < 0 || s.Upload < 0 || s.Reserved < 0 || (s.Override != "" && s.Override != "direct" && s.Override != "vps" && s.Override != "auto") {
 			http.Error(w, "选路快照无效", 400)
 			return
 		}
 		f.Verified, f.Helped, f.Completed = s.Verified, s.Helped, s.Completed
 		f.Probe, f.Cold, f.Override = s.Probe, s.Cold, s.Override
-		f.Capacity, f.Upload = s.Capacity, s.Upload
+		f.Capacity, f.Upload, f.Reserved = s.Capacity, s.Upload, s.Reserved
 		f.NetworkMode, f.Period = s.NetworkMode, s.Period
 	}
 	if v.Key != "" {
@@ -75,8 +78,8 @@ func (rt *router) simulateAPI(w http.ResponseWriter, r *http.Request) {
 		a.describe(&st, now)
 		rt.mu.Lock()
 		probing := rt.probing(v.Key)
-		rt.mu.Unlock()
 		f = rt.facts(&a, &st, now, probing)
+		rt.mu.Unlock()
 		f.Override = rt.deviceMode(v.Node, device)
 	}
 	if f.NetworkMode != "" && !validMode(f.NetworkMode) {

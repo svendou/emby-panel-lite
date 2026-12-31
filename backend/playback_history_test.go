@@ -321,7 +321,7 @@ func TestIncompleteSmartHistory(t *testing.T) {
 	for _, row := range v.Recent {
 		if row.Client != "SenPlayer" || !row.LogOnly ||
 			(row.Route == "" && (row.Status != "insufficient" || row.Score != -1)) ||
-			(row.Route != "" && (row.Status != loadingStatus || row.Score != 20)) {
+			(row.Route != "" && (row.Status != "insufficient" || row.Score != -1)) {
 			t.Fatal(row)
 		}
 	}

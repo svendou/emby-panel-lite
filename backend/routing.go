@@ -89,6 +89,8 @@ type summary struct {
 	Upstream, FirstByteMS                               int
 }
 type attempt struct {
+	reserveUntil, observedUntil time.Time
+	variantConflict             bool
 	summary
 	id  identity
 	key string
@@ -104,7 +106,7 @@ type attempt struct {
 	row                        int64
 }
 
-// Reopening the same title is independent of the CDN and bitrate.
+// Find the prior stop first, then distinguish a new source or bitrate.
 type replayKey struct {
 	node         int64
 	device, item string
@@ -201,7 +203,7 @@ func (a *attempt) current() summary {
 func (a *attempt) display(now time.Time, finished bool) summary {
 	v := a.current()
 	if v.Score < 0 && v.Samples == 0 {
-		if !a.q.started.IsZero() && !a.q.interrupted && (finished || now.Sub(a.q.started) >= max(loadingGrace, a.q.grace)) {
+		if !a.q.started.IsZero() && !a.q.interrupted && now.Sub(a.q.started) >= max(loadingGrace, a.q.grace) {
 			v.loadingStall()
 		} else if finished {
 			v.Status = "insufficient"
@@ -278,11 +280,21 @@ func (rt *router) closeIdle(id identity, now time.Time) {
 			continue
 		}
 		if !a.q.paused && (a.id.Session == "" || id.Session == "") && !now.Before(a.locked) {
+			a.observedUntil = now
 			rt.finish(a, a.last)
 		}
 	}
 }
 func (rt *router) touch(a *attempt, id identity, t time.Time) {
+	if id.Variant != "" && !a.variantConflict {
+		if a.id.Variant != "" && a.id.Variant != id.Variant {
+			a.variantConflict = true
+			a.id.Variant = ""
+			a.previous.paired = false
+		} else {
+			a.id.Variant = id.Variant
+		}
+	}
 	if a.id.Session == "" {
 		a.id.Session = id.Session
 	}
@@ -387,7 +399,8 @@ func (rt *router) report(id identity, e observation, t time.Time) {
 		}
 		rt.finish(a, t)
 		if a.Device != "" && a.id.Item != "" && (a.Route != "vps" || !a.q.failed && !a.q.started.IsZero()) {
-			rt.rememberStop(a.replayKey(), lastStop{at: t, score: a.display(t, true).Score, route: a.Route, key: a.key, row: a.row, evidence: a.evidence})
+			final := a.display(t, true)
+			rt.rememberStop(a.replayKey(), lastStop{source: a.Source, band: a.Band, completed: final.Completed, at: t, score: final.Score, route: a.Route, key: a.key, row: a.row, evidence: a.evidence})
 		}
 		return
 	}
@@ -460,6 +473,7 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 		slices.SortStableFunc(previous, func(x, y *attempt) int { return x.last.Compare(y.last) })
 		for _, prev := range previous {
 			prev.superseded = true
+			prev.observedUntil = t
 			rt.finish(prev, prev.last)
 		}
 	}
@@ -489,6 +503,16 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 		a.q.first = t
 	}
 	a.key = rt.stateKey(a)
+	if a.Device == "" {
+		// Anonymous sessions obey the network policy but never train a personal profile.
+		f := decisionFacts{Threshold: initialThreshold, Target: a.TargetMbps, Capacity: rt.capacity, Upload: rt.upload.mbps(t), Reserved: rt.reserved(t)}
+		rt.networkPolicy(&f, a.Node, a.Network)
+		d := chooseRoute(f)
+		a.Decision = &d
+		a.Reason, a.Route, a.Recommendation = d.Reason, d.Route, d.Route
+		a.reserve(t)
+		return a, a.Route == "vps"
+	}
 	st := rt.load(a.key)
 	if err := st.learnPeriod(rt.db, a, localDay(t)); err != nil {
 		rt.writeError.Store(true)
@@ -496,7 +520,9 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 	}
 	st.prepare(a.Slot, t)
 	stopped, ok := rt.replays[a.replayKey()]
-	a.QuickReplay = a.Device != "" && ok && !t.Before(stopped.at) && t.Sub(stopped.at) <= replayWindow
+	recent := ok && !t.Before(stopped.at) && t.Sub(stopped.at) <= replayWindow
+	changed := stopped.source != "" && stopped.source != a.Source || stopped.band != "" && stopped.band != "unknown" && a.Band != "unknown" && stopped.band != a.Band
+	a.QuickReplay = recent && !changed && !stopped.completed
 	if a.QuickReplay && rt.reopenRelay(stopped, &st, a.key) != nil {
 		rt.writeError.Store(true)
 	}
@@ -516,7 +542,7 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 		retry := rt.retry[key]
 		f := rt.facts(a, &st, t, rt.probing(a.key))
 		f.Override = rt.deviceMode(a.Node, a.Device)
-		f.Retry = t.Before(retry.until) && (!a.QuickReplay || stopped.route == "direct" && stopped.key == a.key && retry.row == stopped.row)
+		f.Retry = !(recent && (changed || stopped.completed)) && t.Before(retry.until) && (!a.QuickReplay || stopped.route == "direct" && stopped.key == a.key && retry.row == stopped.row)
 		decision := chooseRoute(f)
 		if decision.Reason == "default" && st.LastDirect == 0 && a.Verified == 0 {
 			a.Cold, f.Cold = rt.coldStart(a, t)
@@ -529,7 +555,7 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 			a.PreviousScore = &a.previous.score
 			a.ReplaySeconds = int(t.Sub(a.previous.until.Add(-retryWindow)).Seconds())
 		}
-		if a.previous.variant != a.id.Variant || decision.Reason == "manual" || decision.Reason == "network" {
+		if a.id.Variant == "" || a.previous.variant != a.id.Variant || decision.Reason == "manual" || decision.Reason == "network" {
 			a.previous.paired = false
 		}
 		delete(rt.retry, key)
@@ -538,8 +564,10 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 		a.Recommendation, a.Reason = decision.Route, decision.Reason
 	}
 	a.Route = a.Recommendation
-	revoked := st.revokeReplay(a.id.Item, t)
-	if st.withdraw(a.id.Item) || revoked {
+	a.reserve(t)
+	keepCompletion := ok && stopped.completed && t.Sub(stopped.at) <= retryWindow
+	revoked := !keepCompletion && st.revokeReplay(a.id.Item, t)
+	if !keepCompletion && (st.withdraw(a.id.Item) || revoked) {
 		if err := rt.updateRouteState(a.key, st); err != nil {
 			rt.writeError.Store(true)
 		}
@@ -577,14 +605,26 @@ func (rt *router) finish(a *attempt, t time.Time) {
 			break
 		}
 	}
-	if a.Route == "" || a.Device == "" || a.q.paused && !a.stopped && !a.q.failed || a.q.started.IsZero() && !a.q.failed && !a.probe {
+	// A timeout or replacement proves silence until observation, while the
+	// retry window must still be anchored at the last actual player report.
+	observed := t
+	if a.observedUntil.After(t) {
+		observed = a.observedUntil
+	}
+	elapsed := observed.Sub(a.q.started)
+	brief := !a.q.failed && !a.q.started.IsZero() && (elapsed < 3*time.Second && a.q.seconds < 3 || a.q.samples == 0 && elapsed < max(loadingGrace, a.q.grace))
+	if brief || a.Route == "" || a.Device == "" || a.q.paused && !a.stopped && !a.q.failed || a.q.started.IsZero() && !a.q.failed && !a.probe {
 		// Keep incomplete observations visible without training or arming a retry.
-		v := a.display(t, true)
+		v := a.display(observed, true)
+		if brief {
+			v.Status = "insufficient"
+			v.Score = -1
+		}
 		v.LogOnly = true
 		rt.writeError.Store(rt.saveObservation(v, t) != nil)
 		return
 	}
-	v := a.display(t, true)
+	v := a.display(observed, true)
 	bad := v.bad()
 	// Do not arm a provisional retry on a timer or an idle Range rollover.
 	// A stop or a distinct replacement session confirms the replay boundary.
@@ -610,6 +650,7 @@ func (rt *router) expire(t time.Time) {
 	for i := len(rt.active) - 1; i >= 0; i-- {
 		a := rt.active[i]
 		if t.Sub(a.last) >= a.timeout() {
+			a.observedUntil = t
 			rt.finish(a, a.last)
 		}
 	}

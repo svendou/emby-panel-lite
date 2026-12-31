@@ -93,7 +93,7 @@ func TestSwitchOutcomeEndToEnd(t *testing.T) {
 func TestSeparateSourceFault(t *testing.T) {
 	s, rt := routingTest(t)
 	at := time.Now().Add(-time.Hour)
-	m := mediaContext{identity{Node: 1, Device: "a", duration: 180, network: "net"}, "low"}
+	m := mediaContext{identity{Node: 1, Device: "a", Variant: "main", duration: 180, network: "net"}, "low"}
 	for i := 0; i < 3; i++ {
 		m.Item = fmt.Sprint(i)
 		watchFor(rt, m, at.Add(time.Duration(i)*400*time.Second), 180, 1)
@@ -110,10 +110,10 @@ func TestSeparateSourceFault(t *testing.T) {
 	rt, err := newRouter(s.db)
 	mustOK(t, err)
 	st := rt.load(a.key)
-	if !st.flagged("fault", "", now.Add(time.Minute)) || st.BothUntil != 0 || st.Failures != 0 || len(st.Recent) != 3 || len(st.Watches) != 3 || len(st.Habits) != 3 {
+	if !st.flagged("fault", "main", now.Add(time.Minute)) || st.BothUntil != 0 || st.Failures != 0 || len(st.Recent) != 3 || len(st.Watches) != 3 || len(st.Habits) != 3 {
 		t.Fatal(st)
 	}
-	if st.flagged("fault", "", now.Add(7*time.Hour)) {
+	if st.flagged("fault", "main", now.Add(7*time.Hour)) {
 		t.Fatal("source quarantine did not expire")
 	}
 	var failures int

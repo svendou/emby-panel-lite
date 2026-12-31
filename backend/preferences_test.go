@@ -56,7 +56,7 @@ func TestPersonalThresholdAffectsRetries(t *testing.T) {
 	for _, reopen := range []bool{false, true} {
 		s, rt := routingTest(t)
 		at := time.Date(2026, 12, 28, 8, 0, 0, 0, viewZone)
-		m := mediaContext{identity{Node: 1, Device: "player"}, "low"}
+		m := mediaContext{identity{Node: 1, Device: "player", Variant: "main"}, "low"}
 		for i := 0; i < 5; i++ {
 			// Isolate threshold learning from the independent short-term route comparison.
 			start := at.Add(time.Duration(i) * 15 * time.Minute)

@@ -18,11 +18,13 @@ const (
 // The stop timestamp comes from an accepted playback report, never from
 // a Range request, pause, idle timeout or the start of a previous play.
 type lastStop struct {
-	row        int64
-	key, route string
-	evidence   retryEvidence
-	at         time.Time
-	score      int
+	source, band string
+	completed    bool
+	row          int64
+	key, route   string
+	evidence     retryEvidence
+	at           time.Time
+	score        int
 }
 
 func (rt *router) rememberStop(key replayKey, stop lastStop) {

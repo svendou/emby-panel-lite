@@ -146,7 +146,7 @@ type flaggedTitle struct {
 }
 
 func (st *policyState) flagged(item, variant string, t time.Time) bool {
-	return item != "" && slices.ContainsFunc(st.Flags, func(f flaggedTitle) bool { return f.Item == item && f.Variant == variant && f.Until > t.Unix() })
+	return item != "" && variant != "" && slices.ContainsFunc(st.Flags, func(f flaggedTitle) bool { return f.Item == item && f.Variant == variant && f.Until > t.Unix() })
 }
 func (st *policyState) isolate(tx *sql.Tx, a *attempt, v *summary, t time.Time) error {
 	if st.flagged(a.id.Item, a.id.Variant, t) {

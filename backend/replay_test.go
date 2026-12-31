@@ -16,7 +16,7 @@ func TestReplayAfterExit(t *testing.T) {
 	}{
 		{"high-score", 51 * time.Second, true}, {"no-samples", 9 * time.Second, true},
 		{"boundary", 60 * time.Second, true}, {"expired", 60*time.Second + 1, false},
-		{"new-source", 25 * time.Second, true}, {"new-band", 15 * time.Second, true},
+		{"new-source", 25 * time.Second, false}, {"new-band", 15 * time.Second, false},
 		{"other-node", time.Second, false}, {"other-device", time.Second, false},
 		{"next-episode", time.Second, false}, {"reset", time.Second, false},
 		{"missing-stop", time.Second, false}, {"pause", time.Second, false},
@@ -83,7 +83,7 @@ func TestLoadingStallWeight(t *testing.T) {
 	if a.display(now, false).Score >= 0 || a.display(now.Add(loadingGrace), false).Status != loadingStatus {
 		t.Fatal("invalid live state")
 	}
-	rt.report(m.identity, observation{kind: "stop"}, now.Add(9*time.Second))
+	rt.report(m.identity, observation{kind: "stop"}, now.Add(loadingGrace))
 	st := rt.load(a.key)
 	if st.Total != 1 || st.Weight != 0.25 || st.Decayed != 0.25 || st.Failures != 0 || st.Risk {
 		t.Fatal(st)
@@ -126,7 +126,7 @@ func TestReplayViaMediaProxy(t *testing.T) {
 	}
 	getMedia(t, s, url+"second", "bytes=0-4095", 206)
 	raw := request(t, s.smart.api, "GET", "/api/routing", "", 200)
-	for _, want := range []string{`"QuickReplay":true`, `"Route":"vps"`, `"Client":"SenPlayer"`, `"Status":"loading_stall"`} {
+	for _, want := range []string{`"QuickReplay":true`, `"Route":"vps"`, `"Client":"SenPlayer"`, `"Status":"insufficient"`} {
 		if !strings.Contains(raw, want) {
 			t.Fatal(raw)
 		}
