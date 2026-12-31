@@ -58,3 +58,62 @@ func TestBorrowingIsolation(t *testing.T) {
 	mustOK(t, rt.reset(1, "a"))
 	check(85)
 }
+
+func TestGradualNetworkLearning(t *testing.T) {
+	_, rt := routingTest(t)
+	now := time.Now()
+	a := &attempt{key: "new", summary: summary{Node: 1, Device: "d", Source: "src", Band: "high"}}
+	sample := func(id string, score int, complete bool) habit {
+		return habit{Item: id, At: now.Add(-time.Hour), Score: score, Complete: complete}
+	}
+	other := []habit{sample("a", 62, true), sample("b", 62, true), sample("c", 62, true)}
+	cache := habitCache{{"src", "high"}: {{"old", other}, {"new", []habit{sample("x", 85, true), sample("y", 85, true), sample("z", 85, true)}}}}
+	st := policyState{}
+	check := func(want int, borrow bool) {
+		mustOK(t, rt.borrowHabits(a, &st, now, cache))
+		got, _, h := st.personalThreshold(0, now)
+		if got != want || h.Inherited != borrow {
+			t.Fatal(want, got, h)
+		}
+	}
+	check(62, true)
+	for i := 1; i <= 6; i++ {
+		st.Habits = append(st.Habits, sample(string(rune('k'+i)), 72, false))
+		check(62+i, true)
+	}
+	st.Failures = 2
+	st.LastBad = now.Unix()
+	check(73, true)
+	st.Failures = 0
+	for i := 1; i <= 3; i++ {
+		st.Habits = append(st.Habits, sample(string(rune('d'+i)), 74, true))
+		check(68+2*i, i < 3)
+	}
+	if len(st.Habits) != 9 {
+		t.Fatal("leaked borrowed evidence")
+	}
+	st = policyState{}
+	a.key = "old"
+	check(85, true)
+}
+func TestHabitsCandidateCache(t *testing.T) {
+	s, rt := routingTest(t)
+	now := time.Now()
+	a := &attempt{summary: summary{Node: 1, Device: "d", Source: "src", Band: "high"}}
+	cache := make(habitCache)
+	_, err := rt.habitCandidates(a, now, cache)
+	mustOK(t, err)
+	raw, _ := json.Marshal(policyState{Group: playbackGroup{Source: "src", Band: "high"}})
+	_, err = s.db.Exec("INSERT INTO route_state VALUES('k',1,'d',?,?)", now.Unix(), string(raw))
+	mustOK(t, err)
+	rows, err := rt.habitCandidates(a, now, cache)
+	mustOK(t, err)
+	if len(rows) != 0 {
+		t.Fatal("cache miss")
+	}
+	rows, err = rt.habitCandidates(a, now, nil)
+	mustOK(t, err)
+	if len(rows) != 1 {
+		t.Fatal("cache escaped profile")
+	}
+}

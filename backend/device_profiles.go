@@ -137,11 +137,12 @@ func (rt *router) profileGroups(p *deviceProfile, now time.Time) error {
 	if rows.Err() != nil {
 		return rows.Err()
 	}
+	cache := make(habitCache)
 	for i, st := range states {
 		g := &p.Groups[i]
 		a := attempt{key: g.Key, summary: summary{Node: p.Node, Device: p.Device, Source: g.Source, Network: g.Network, Band: g.Band, Slot: slot(now)}}
 		st.confirmWatches(now)
-		if err := rt.inheritHabits(&a, &st, now); err != nil {
+		if err := rt.borrowHabits(&a, &st, now, cache); err != nil {
 			return err
 		}
 		a.describe(&st, now)
