@@ -250,7 +250,7 @@ func (rt *router) find(id identity, source string, now time.Time) *attempt {
 			}
 			continue
 		}
-		if !a.q.paused && !now.Before(a.locked) || source != "" && a.Source != "" && source != a.Source {
+		if a.lockExpired(now) || source != "" && a.Source != "" && source != a.Source {
 			continue
 		}
 		if id.Device != "" && id.Item != "" && a.Device == id.Device && a.id.Item == id.Item {
@@ -282,12 +282,12 @@ func (rt *router) closeIdle(id identity, now time.Time) {
 	}
 	var idle []*attempt
 	for _, a := range rt.active {
-		if a.Route != "" && a.Node == id.Node && a.Device == id.Device && a.id.Item == id.Item && !a.q.paused && (a.id.Session == "" || id.Session == "") && !now.Before(a.locked) {
+		if a.Route != "" && a.Node == id.Node && a.Device == id.Device && a.id.Item == id.Item && (a.id.Session == "" || id.Session == "") && a.lockExpired(now) {
 			idle = append(idle, a)
 		}
 	}
 	for _, a := range idle {
-		if !a.q.paused && !now.Before(a.locked) {
+		if a.lockExpired(now) {
 			a.observedUntil = now
 			rt.finishLocked(a, a.last)
 		}
@@ -338,7 +338,7 @@ func (rt *router) findReport(id identity, t time.Time) *attempt {
 			}
 			continue
 		}
-		if a.Device == id.Device && a.id.Item == id.Item && t.Sub(a.last) < a.timeout() {
+		if a.Device == id.Device && a.id.Item == id.Item && !a.expired(t) {
 			if candidate != nil {
 				ambiguous = true
 			}

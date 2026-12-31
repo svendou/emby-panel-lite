@@ -44,11 +44,34 @@ func (rt *router) finish(a *attempt, t time.Time) {
 	rt.finishLocked(a, t)
 }
 
+// A relay can be transferring bytes without receiving player progress.
+// Use real writes or a pending request to retain the route, but allow
+// abandoned streams to expire after a full inactivity window.
+func (a *attempt) liveRelay(now time.Time) bool {
+	if a.relayRequests > 0 && now.Sub(a.last) < a.timeout() {
+		return true
+	}
+	a.meter.mu.Lock()
+	defer a.meter.mu.Unlock()
+	for flow := range a.meter.tracker.flows {
+		if now.Sub(flow.lastWrite) < a.timeout() {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *attempt) expired(now time.Time) bool {
+	return !a.planning && now.Sub(a.last) >= a.timeout() && !a.liveRelay(now)
+}
+func (a *attempt) lockExpired(now time.Time) bool {
+	return !a.q.paused && !now.Before(a.locked) && !a.liveRelay(now)
+}
 func (rt *router) expireSessions(t time.Time) {
 	rt.mu.Lock()
 	var idle []*attempt
 	for _, a := range rt.active {
-		if t.Sub(a.last) >= a.timeout() {
+		if a.expired(t) {
 			idle = append(idle, a)
 		}
 	}
@@ -57,7 +80,7 @@ func (rt *router) expireSessions(t time.Time) {
 		order := rt.order(a.Node)
 		order.Lock()
 		rt.mu.Lock()
-		if slices.Contains(rt.active, a) && t.Sub(a.last) >= a.timeout() {
+		if slices.Contains(rt.active, a) && a.expired(t) {
 			a.observedUntil = t
 			rt.finishLocked(a, a.last)
 		}

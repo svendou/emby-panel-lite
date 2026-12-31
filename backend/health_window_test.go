@@ -116,3 +116,19 @@ func TestBenefitRateAndEmergencyPriority(t *testing.T) {
 	f.Target = 90
 	check("busy")
 }
+
+func TestRelayHealthRecencyWeight(t *testing.T) {
+	now := time.Now()
+	for _, sec := range []int{299, 300} {
+		var h healthWindow
+		for _, d := range []string{"1", "2", "3"} {
+			recordLine(&h, d, d, "direct", true, now)
+			recordLine(&h, d, d, "vps", false, now.Add(-6*time.Minute))
+		}
+		recordLine(&h, "4", "4", "vps", true, now.Add(-time.Duration(sec)*time.Second))
+		v := h.read(healthKey{1, "home", "cdn", "low"}, now)
+		if v.Alert != (sec == 300) || v.Relay != 4 || v.Healthy != 3 {
+			t.Fatal(sec, v)
+		}
+	}
+}

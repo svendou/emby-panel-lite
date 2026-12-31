@@ -218,3 +218,32 @@ func TestRollbackKeepsOnlyIndependentReplay(t *testing.T) {
 		}
 	}
 }
+
+func TestRelayActivityWithoutReports(t *testing.T) {
+	for _, session := range []string{"s", ""} {
+		_, rt := routingTest(t)
+		now := time.Now()
+		m := mediaContext{identity{Node: 1, Device: "d", Item: "i", Session: session, Variant: "v"}, "low"}
+		a, _ := rt.pick(m, "src", now)
+		a.Route = "vps"
+		a.relayRequests = 1
+		f := a.meter.begin(now, "bytes=0-")
+		for i := 1; i <= 4; i++ {
+			at := now.Add(time.Duration(i) * time.Minute)
+			a.meter.writeFlow(f, at, 8192)
+			rt.expireSessions(at.Add(time.Second))
+			if a.retired || len(rt.active) != 1 {
+				t.Fatal("active relay lost")
+			}
+		}
+		b, via := rt.pick(m, "src", now.Add(245*time.Second))
+		if b != a || !via {
+			t.Fatal("range was routed again")
+		}
+		rt.expireSessions(now.Add(366 * time.Second))
+		if !a.retired || len(rt.active) != 0 {
+			t.Fatal("hung stream held slot")
+		}
+		a.meter.end(f)
+	}
+}

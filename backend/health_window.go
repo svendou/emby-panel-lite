@@ -75,7 +75,7 @@ func (h *healthWindow) read(k healthKey, t time.Time) *lineHealth {
 	seen := map[[2]string]bool{}
 	titles := map[string]bool{}
 	var v lineHealth
-	var weight, failed int
+	var weight, failed, relayWeight, healthyWeight int
 	newestBad := int64(1801)
 	for i := len(h.samples) - 1; i >= 0; i-- {
 		s := h.samples[i]
@@ -88,16 +88,18 @@ func (h *healthWindow) read(k healthKey, t time.Time) *lineHealth {
 			continue
 		}
 		seen[id] = true
-		if s.route == "vps" {
-			v.Relay++
-			if !s.bad {
-				v.Healthy++
-			}
-			continue
-		}
 		w := 1
 		if age < 300 {
 			w = 2
+		}
+		if s.route == "vps" {
+			v.Relay++
+			relayWeight += w
+			if !s.bad {
+				v.Healthy++
+				healthyWeight += w
+			}
+			continue
 		}
 		weight += w
 		v.Direct++
@@ -113,7 +115,7 @@ func (h *healthWindow) read(k healthKey, t time.Time) *lineHealth {
 	}
 	v.Devices = v.Failed
 	v.Titles = len(titles)
-	v.Alert = v.Failed >= 3 && v.Titles >= 2 && failed*5 >= weight*3 && v.Healthy >= 2 && v.Healthy*4 >= v.Relay*3 && newestBad < 900
+	v.Alert = v.Failed >= 3 && v.Titles >= 2 && failed*5 >= weight*3 && v.Healthy >= 2 && healthyWeight*4 >= relayWeight*3 && newestBad < 900
 	v.Probe = v.Alert && newestBad >= 300 && h.probes[k] <= t.Unix()
 	return &v
 }
