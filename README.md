@@ -82,6 +82,7 @@ All screenshots use simulated data.
 - For a custom HTTPS reverse proxy, preserve the original `Host` including any nonstandard port, set `X-Forwarded-Proto` to `https` and overwrite `X-Real-IP` with the client IP.
 - A fixed route in a device profile takes priority over automatic routing on that node for new sessions. Select **自动分流** to restore automatic routing.
 - Reopening an unfinished title within 60 seconds on the same node and device favors VPS relay. Changing source or bitrate tier triggers a fresh decision. A relay failure can temporarily suppress switching. Cached direct links may bypass the gateway.
+- After a quick replay on the same network and rendition, a smooth, verified relay session followed by 60 seconds without another replay caps the direct score for routing. The cap is 40 through 15 seconds, 45 through 30 seconds and 50 through 60 seconds. Lower scores stay unchanged. Expand the play to compare measured and effective scores.
 - Set the optional service environment variable `VPS_UPLINK_MBPS` to your upload capacity in Mbps. Without it, the panel reports measured traffic only. See the [routing rules in Chinese](./docs/smart-routing-design.md).
 - Back up data and configuration before updating. Releases from v0.14.0 onward do not support in-place migration from pre-v0.14.0 versions.
 

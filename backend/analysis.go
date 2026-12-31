@@ -81,7 +81,7 @@ type resultFilter struct {
 
 const resultScope = `WITH events AS (
  SELECT *, CASE
- WHEN grade IN ('','insufficient','isolated') THEN grade
+ WHEN grade IN ('','insufficient','isolated','reopened') THEN grade
  WHEN at>=? THEN 'pending' ELSE grade END AS outcome
  FROM route_results WHERE at BETWEEN ? AND ? AND node IN (SELECT n.id` + smartNodeSource + `)`
 const resultColumns = `count(*),count(score),coalesce(sum(score),0),
@@ -206,9 +206,7 @@ func (rt *router) snapshots(ctx context.Context, id int64) ([]resultSnapshot, er
 		var v summary
 		if json.Unmarshal(raw, &v) == nil && v.Decision != nil {
 			row.Decision, row.Effect, row.Isolated = v.Decision, v.Effect, v.Isolated
-			if row.Effect != nil && row.Effect.Grade != "insufficient" && time.Now().Unix()-row.At <= 60 {
-				row.Effect = &switchResult{Grade: "pending"}
-			}
+			row.Effect = row.Effect.visible(row.At, time.Now())
 			list = append(list, row)
 		}
 	}
@@ -227,6 +225,14 @@ func (rt *router) analysisAPI(w http.ResponseWriter, r *http.Request) {
 	f := resultFilter{node, page, strings.TrimSpace(q.Get("search")), q.Get("band")}
 	if !nOK || !pOK || !gOK || page > 10000 || len(f.search) > 128 || len(f.band) > 16 {
 		http.Error(w, "筛选参数无效", 400)
+		return
+	}
+	scope := node
+	if group > 0 {
+		scope = 0
+	}
+	if !rt.retryCancellations(scope) {
+		http.Error(w, "重播撤销待写入，请检查存储", 503)
 		return
 	}
 	var data any

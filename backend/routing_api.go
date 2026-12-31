@@ -108,6 +108,13 @@ func (rt *router) reset(node int64, device string) error {
 		return err
 	}
 	rt.mu.Lock()
+	rt.cancellations.Range(func(k, _ any) bool {
+		u := k.(replayUndo)
+		if u.node == node && (device == "" || u.device == device) {
+			rt.cancellations.Delete(k)
+		}
+		return true
+	})
 	rt.clearMemory(node, device)
 	rt.mu.Unlock()
 	return nil
@@ -140,6 +147,10 @@ func (rt *router) api(w http.ResponseWriter, r *http.Request) {
 	case "GET":
 	default:
 		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if !rt.retryCancellations(node) {
+		http.Error(w, "重播撤销待写入，请检查存储", 503)
 		return
 	}
 	nodes, err := rt.smartNodes()
@@ -175,6 +186,7 @@ func (rt *router) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rows.Close()
+	asOf := time.Now()
 	var last, next int64
 	for rows.Next() {
 		if len(recent) == historyPageSize {
@@ -186,9 +198,10 @@ func (rt *router) api(w http.ResponseWriter, r *http.Request) {
 		var id, at int64
 		if rows.Scan(&last, &id, &at, &raw) == nil && selected[id] && json.Unmarshal([]byte(raw), &v) == nil && v.Node == id {
 			v.RecordedAt = at
-			if v.Effect != nil && v.Effect.Grade != "insufficient" && v.Effect.Grade != "reopened" && time.Now().Unix()-at <= 60 {
-				v.Effect.Grade = "pending"
+			if v.Adjustment != nil {
+				v.Adjustment.Confirmed = v.Adjustment.active(asOf)
 			}
+			v.Effect = v.Effect.visible(at, asOf)
 			v.restoreReference()
 			recent = append(recent, v)
 		}

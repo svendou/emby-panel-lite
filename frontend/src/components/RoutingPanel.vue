@@ -23,7 +23,11 @@ const groups=computed(()=>props.decisions?[{title:'决策记录',rows:data.value
 const dialog=ref(null),target=ref(null)
 const phase={loading:'加载中',playing:'播放中',paused:'已暂停',silent:'上报中断',stopped:'已停止',stall:'疑似卡顿',failed:'失败'}
 const status={loading_stall:'疑似加载卡顿',insufficient:'信息不足',unknown:'加载中',pending:'等待选路',unrouted:'线路未确认',suspected_stall:'疑似卡顿',observe:'观察中',healthy:'达标',degraded:'降级',failed:'请求失败',short_play_ignored:'历史短播'}
+function adjusted(r){
+  return r.Route==='direct' && r.Adjustment?.Confirmed
+}
 function verdict(r,live){
+  if(adjusted(r))return '快速重播 · 已修正'
   if(r.Isolated)return '疑似片源异常，暂不参与学习'
   if(r.Phase==='paused')return '已暂停，保留原线路'
   if(r.Phase==='silent' && live)return '上报中断'
@@ -124,8 +128,8 @@ onUnmounted(()=>{
               <span class="rate">{{band[r.Band]||'码率未知'}}</span>
               <span class="route-type" :class="mediaRoute(r.Route).tone">{{mediaRoute(r.Route).label}}</span>
               <span class="ratio">{{r.Samples?Math.round(r.Ratio*100)+'%':'—'}}</span>
-              <span class="score" :class="{offline:['failed','degraded','suspected_stall','loading_stall'].includes(r.Status)}">
-                {{r.Score>=0?r.Score+' 分':'—'}}
+              <span class="score" :class="{offline:adjusted(r)||['failed','degraded','suspected_stall','loading_stall'].includes(r.Status)}">
+                {{r.Score>=0?(adjusted(r)?r.Adjustment.Effective:r.Score)+' 分':'—'}}
               </span>
               <Icon name="down"/>
             </summary>
@@ -133,16 +137,27 @@ onUnmounted(()=>{
             <DecisionView v-if="r.Decision" :decision="r.Decision" :reference="r.Cold"/>
             <p v-else-if="r.Route">{{reason[r.Reason]}}</p>
             <div class="decision-status">
-              <b>{{status[r.Status]||'状态未知'}}</b>
+              <b>{{adjusted(r)?'直连体验不佳':status[r.Status]||'状态未知'}}</b>
               <span v-if="r.QuickReplay">{{r.ReplaySeconds}} 秒后重播</span>
               <span v-if="verdict(r,group.live)!==status[r.Status]">{{verdict(r,group.live)}}</span>
             </div>
-            <p v-if="r.Effect && !r.Isolated" class="outcome">
-              直连转 VPS · {{grade[r.Effect.Grade]}}
-              <template v-if="!['insufficient','pending'].includes(r.Effect.Grade)"> · {{r.PreviousScore}} → {{r.Score}} 分（{{r.Effect.Gain>0?'+':''}}{{r.Effect.Gain}}）</template>
-              <template v-if="r.Effect.Grade==='pending'"> · 停止 60 秒后确认</template>
+            <p v-if="r.Adjustment" class="outcome">
+              <template v-if="r.Route==='direct'">{{r.Adjustment.Seconds}} 秒后重播 · </template>
+              直连原始 {{r.Adjustment.Original}} 分 →
+              <template v-if="r.Adjustment.Confirmed">
+                有效 {{r.Adjustment.Effective}} 分
+                <template v-if="r.Effect"> · VPS {{r.Score}} 分（{{r.Effect.Gain>0?'+':''}}{{r.Effect.Gain}}） · {{grade[r.Effect.Grade]}}</template>
+                <template v-else> · VPS 流畅</template>
+              </template>
+              <template v-else>候选 {{r.Adjustment.Effective}} 分 · {{group.live?'等待 VPS 验证':'VPS 停止 60 秒后确认'}}</template>
             </p>
-            <p v-if="r.PreviousScore!=null && (!r.Effect || ['insufficient','pending'].includes(r.Effect.Grade) || r.Isolated)">上次评分 {{r.PreviousScore>=0?r.PreviousScore+' 分':'暂无'}}<template v-if="!r.QuickReplay"> · 距上次 {{r.ReplaySeconds}} 秒</template></p>
+            <p v-else-if="r.Effect && !r.Isolated" class="outcome">
+              直连转 VPS · {{grade[r.Effect.Grade]}}
+              <template v-if="r.Effect.Grade==='reopened'"> · 保留直连原分</template>
+              <template v-else-if="r.Effect.Grade==='pending'"> · 停止 60 秒后确认</template>
+              <template v-else-if="r.Effect.Grade!=='insufficient'"> · {{r.PreviousScore}} → {{r.Score}} 分（{{r.Effect.Gain>0?'+':''}}{{r.Effect.Gain}}）</template>
+            </p>
+            <p v-if="!r.Adjustment && r.PreviousScore!=null && (!r.Effect || ['insufficient','pending','reopened'].includes(r.Effect.Grade) || r.Isolated)">上次评分 {{r.PreviousScore>=0?r.PreviousScore+' 分':'暂无'}}<template v-if="!r.QuickReplay"> · 距上次 {{r.ReplaySeconds}} 秒</template></p>
             <div v-if="r.Route||r.Samples" class="reading-grid">
               <span>首段推进<b>{{fmt(r.Startup)}}</b></span>
               <span>推进率<b>{{r.Samples?Math.round(r.Ratio*100)+'%':'—'}}</b></span>
@@ -226,7 +241,7 @@ details:last-of-type {border:0}
 .route-labels span:last-child{text-align:right}
 @media(min-width:901px){.route-line>:first-child {padding-left:10px}}
 .route-time,.rate {color:var(--muted)}
-.outcome {color:var(--gold);font-weight:600}
+.outcome {color:var(--gold);font-weight:600;text-wrap:balance;font-variant-numeric:tabular-nums}
 .expanded {padding:4px 12px 10px}
 .reading-grid {margin-top:12px}
 .route-name,.device {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

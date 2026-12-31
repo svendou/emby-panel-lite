@@ -87,6 +87,7 @@ func (rt *router) simulateAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		st.useZone()
+		rt.applyCancellations(v.Key, &st)
 		a := attempt{key: v.Key, summary: summary{Node: v.Node, Device: device, Network: st.Group.Network, Source: st.Group.Source, Band: st.Group.Band, Slot: v.Hour / 2 * 2, TargetMbps: v.Target}}
 		if err := st.learnPeriod(rt.db, &a, localDay(now)); err != nil {
 			http.Error(w, "读取时段风险失败", 500)

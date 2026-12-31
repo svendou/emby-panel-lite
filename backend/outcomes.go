@@ -19,6 +19,13 @@ type verifiedSwitch struct {
 	Slot, Feedback int
 }
 
+func (e *switchResult) visible(at int64, now time.Time) *switchResult {
+	if e != nil && e.Grade != "insufficient" && e.Grade != "reopened" && now.Unix()-at <= int64(replayWindow/time.Second) {
+		return &switchResult{Grade: "pending"}
+	}
+	return e
+}
+
 func gradeSwitch(gain int) string {
 	switch {
 	case gain >= 20:
@@ -92,45 +99,57 @@ func (st *policyState) switchHistory(t time.Time) (verified, helped int) {
 
 // A second immediate exit invalidates apparent success before it can train.
 // Match both the row and the state to avoid rewriting an unrelated session.
-func (rt *router) reopenRelay(stop lastStop, st *policyState, key string) error {
+func (rt *router) reopenRelay(stop lastStop, k replayKey) error {
 	if stop.route != "vps" || stop.row == 0 {
 		return nil
 	}
-	if key != stop.key {
-		other := rt.load(stop.key)
-		st = &other
+	// Keep changes private until commit, including when effects have already
+	// rolled out of the bounded feedback list.
+	tx, err := rt.db.Begin()
+	if err != nil {
+		return err
 	}
-	for i := range st.Effects {
-		e := &st.Effects[i]
-		if e.ID != stop.row || e.At != stop.at.Unix() {
-			continue
-		}
-		e.Grade = "reopened"
-		e.Feedback = 0
-		data, err := json.Marshal(st)
-		if err != nil {
-			return err
-		}
-		tx, err := rt.db.Begin()
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		if _, err = tx.Exec("UPDATE playback_attempts SET summary=json_set(summary,'$.Effect.Grade','reopened') WHERE id=? AND at=? AND json_valid(summary)", stop.row, e.At); err != nil {
-			return err
-		}
-		if _, err = tx.Exec("UPDATE route_results SET grade='reopened',gain=NULL WHERE play=? AND at=?", stop.row, e.At); err != nil {
-			return err
-		}
-		if _, err = tx.Exec("UPDATE route_state SET state=? WHERE k=?", string(data), stop.key); err != nil {
-			return err
-		}
-		if err = tx.Commit(); err != nil {
-			return err
-		}
-		rt.trends.invalidate()
-		break
+	defer tx.Rollback()
+	at := stop.at.Unix()
+	play, err := readPairedPlay(tx, stop.row, at, k, "vps")
+	if err != nil || play != nil && (play.Effect == nil || play.Effect.Grade == "insufficient" || play.Isolated || play.Source != stop.source || play.Band != stop.band) {
+		return err
 	}
+	var next policyState
+	var raw []byte
+	err = tx.QueryRow("SELECT state FROM route_state WHERE k=? AND node=? AND device=?", stop.key, k.node, k.device).Scan(&raw)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if err == nil {
+		if err = json.Unmarshal(raw, &next); err != nil {
+			return err
+		}
+	}
+	next.cancelReplay(k, stop)
+	if play != nil {
+		if err = undoAdjustment(tx, play, k); err != nil {
+			return err
+		}
+		if _, err = tx.Exec("UPDATE playback_attempts SET summary=json_remove(json_set(summary,'$.Effect.Grade','reopened','$.Effect.Gain',0),'$.Adjustment','$.DirectID','$.DirectAt') WHERE id=?", stop.row); err != nil {
+			return err
+		}
+	}
+	// Seven-day outcomes can outlive their 24-hour decision snapshot.
+	if _, err = tx.Exec("UPDATE route_results SET grade='reopened',gain=NULL WHERE play=? AND at=? AND node=? AND device=? AND route='vps' AND source=? AND band=? AND grade NOT IN ('','insufficient','isolated')", stop.row, at, k.node, k.device, stop.source, stop.band); err != nil {
+		return err
+	}
+	data, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec("UPDATE route_state SET state=? WHERE k=?", string(data), stop.key); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	rt.trends.invalidate()
 	return nil
 }
 
@@ -169,6 +188,7 @@ func (st *policyState) isolate(tx *sql.Tx, a *attempt, v *summary, t time.Time) 
 	// Require two other titles with recent successful direct playback.
 	good := map[string]bool{}
 	for _, r := range st.Recent {
+		r = r.effectiveAt(t)
 		if r.Route == "direct" && r.Item != "" && r.Item != a.id.Item && r.Good && t.Unix()-r.At <= 86400 && t.Unix() >= r.At {
 			good[r.Item] = true
 		}

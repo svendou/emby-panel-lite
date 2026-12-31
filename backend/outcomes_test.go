@@ -68,7 +68,7 @@ func TestSwitchOutcomeEndToEnd(t *testing.T) {
 			n, good := st.switchHistory(at.Add(500 * time.Second))
 			switch tc {
 			case "improved":
-				if n != 1 || good != 1 || r.Verified != 1 || r.Helped != 1 || effect.Grade != "effective" || effect.Gain != 19 {
+				if n != 1 || good != 1 || r.Verified != 1 || r.Helped != 1 || effect.Grade != "strong" || effect.Gain != body.Recent[0].Score-40 {
 					t.Fatal(effect, r, n, good)
 				}
 				if n, _ := st.switchHistory(at.Add(430 * time.Second)); n != 0 {

@@ -29,6 +29,7 @@ type relayTracker struct {
 	prevStart, prevEnd              int64
 	restarts                        [3]time.Time
 	hits                            int
+	frequent                        bool
 }
 
 func relaySpan(header string) (int64, int64, bool) {
@@ -85,10 +86,19 @@ func (d *delivery) begin(t time.Time, header string) *relayFlow {
 		if start <= r.prevStart || r.prevEnd >= 0 && start != r.prevEnd+1 {
 			r.restarts[r.hits%len(r.restarts)] = t
 			r.hits++
+			oldest := r.restarts[r.hits%len(r.restarts)]
+			if !oldest.IsZero() && t.Sub(oldest) <= 30*time.Second {
+				r.frequent = true
+			}
 		}
 	}
 	r.prevStart, r.prevEnd, r.lastRange = start, end, t
 	return flow
+}
+func (d *delivery) hadReconnects() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.tracker.frequent
 }
 func (d *delivery) end(flow *relayFlow) {
 	d.mu.Lock()

@@ -8,11 +8,13 @@ import (
 // Title is a keyed digest used for local diversity checks, never sent to the UI.
 type storedPlay struct {
 	summary
-	Title string
+	Title              string
+	DirectID, DirectAt int64 `json:",omitempty"`
 }
 
 // Skip the decision tree and diagnostics when building comparison cohorts.
 type coldSample struct {
+	Adjustment                                                             *replayAdjustment
 	At                                                                     int64
 	Node                                                                   int64
 	Device, Title, Source, Confidence, Route, Network, Band, Phase, Status string
@@ -51,7 +53,7 @@ func (g *cohort) add(v coldSample) {
 // Progressively demand more independent evidence as locality decreases.
 // Never import a different device's personal pass threshold.
 func (rt *router) coldStart(a *attempt, t time.Time) (*coldHint, bool) {
-	if a.Device == "" || a.Source == "" || a.Network == "" || a.Band == "unknown" || a.DirectStats.Count+a.RelayStats.Count > 0 || a.CompletedCount > 0 || a.FeedbackCount > 0 {
+	if rt.hasCancellation(a.Node) || a.Device == "" || a.Source == "" || a.Network == "" || a.Band == "unknown" || a.DirectStats.Count+a.RelayStats.Count > 0 || a.CompletedCount > 0 || a.FeedbackCount > 0 {
 		return nil, false
 	}
 	rows, err := rt.db.Query("SELECT summary FROM playback_attempts WHERE node=? AND at>? AND at<=? ORDER BY id DESC LIMIT 192", a.Node, t.Unix()-86400, t.Unix()-180)
@@ -92,6 +94,9 @@ func (rt *router) coldStart(a *attempt, t time.Time) (*coldHint, bool) {
 		}
 		if v.Status != "failed" && !v.Completed && v.Seconds < 180 {
 			continue
+		}
+		if v.Route == "direct" && v.Adjustment.active(t) && v.Band == a.Band {
+			v.Score = v.Adjustment.Effective
 		}
 		k := [3]string{v.Device, v.Title, v.Route}
 		if !seen[k] {

@@ -24,7 +24,7 @@ const rows=computed(()=>['direct','vps'].map(route=>{
     <div class="trend" v-for="r in rows" :key="r.route">
       <div class="heading"><b :class="mediaRoute(r.route).tone">{{mediaRoute(r.route).label}}</b>近 24 小时 · {{r.plays}} 次</div>
       <div class="metric">
-        <strong>{{r.score??'—'}}<small> 平均分</small></strong>
+        <strong>{{r.score??'—'}}<small> 实测均分</small></strong>
         <div class="bars" aria-label="每六小时均分，左侧最早">
           <span v-for="(v,i) in r.buckets" :key="i" :title="periods[i]+' 小时前 · '+(v??'无样本')" :style="{'--value':(v??0)+'%'}">{{v??'–'}}</span>
         </div>
@@ -45,7 +45,7 @@ const rows=computed(()=>['direct','vps'].map(route=>{
       <span>疑似片源异常 {{effects.isolated}} 次</span>
       <span class="more">计算规则</span>
     </summary>
-    <p>只比较同一设备、同集、同网络、同片源与码率档的直连转 VPS 播放。VPS 提升至少 10 分且达标或完播，才算有效。停止后 60 秒内再次重播会撤销改善结论。</p>
+    <p>只比较同一设备、同集、同网络、同片源与码率档的直连转 VPS 播放。快速重播经验证后按直连有效分比较。VPS 提升至少 10 分且达标或完播，才算有效。停止后 60 秒内再次重播会撤销改善结论。</p>
     <p>样本不足和疑似片源异常不计入有效率。没有可比较的记录时显示「—」。</p>
   </details>
 </template>

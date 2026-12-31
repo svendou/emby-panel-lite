@@ -53,6 +53,7 @@ func (rt *router) readSource(a *attempt, now time.Time) (sourcePool, error) {
 			continue
 		}
 		g.state.useZone()
+		rt.applyCancellations(g.key, &g.state)
 		g.state.confirmWatches(now)
 		g.state.confirmEffects(now)
 		pool = append(pool, g)
@@ -114,7 +115,7 @@ func (pool sourcePool) study(hour int, t time.Time) *sourceStudy {
 		}
 		for _, r := range g.state.Recent {
 			if age := t.Unix() - r.At; age >= int64(retryWindow/time.Second) && age <= 86400 && r.Item != "" && r.Score >= 0 && r.Score <= 100 && (r.Route == "direct" || r.Route == "vps") {
-				plays = append(plays, sourcePlay{g.device, r})
+				plays = append(plays, sourcePlay{g.device, r.effectiveAt(t)})
 			}
 		}
 		for _, f := range g.state.Flags {

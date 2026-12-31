@@ -91,7 +91,7 @@ onMounted(()=>load())
       <div class="visuals">
         <section class="scores">
           <div class="split">
-            <h3>每日均分</h3>
+            <h3>每日实测均分</h3>
             <div class="legend"><span v-for="s in series" :key="s.key" :class="s.tone">{{s.label}} {{average(data[s.key])}}</span></div>
           </div>
           <div class="plot">
@@ -180,7 +180,7 @@ onMounted(()=>load())
       </div>
       <details class="help"><summary>统计口径</summary>
         <p>按{{zoneLabel}}统计近七个自然日已归档的智能分流播放。仅记录的短播不计入次数，临时评分不计入均分。中转流量只含归档前可关联到这些会话的媒体字节。</p>
-        <p>改善率只比较相同条件下直连转 VPS 的已验证配对。提高至少 10 分并达标或完播算改善。60 秒内再次重播会撤销改善，计入未明显改善，不参与平均分差。证据不足、待确认和疑似片源异常不参与改善率。</p>
+        <p>改善率只比较相同条件下直连转 VPS 的已验证配对。快速重播修正确认后，配对分差按直连有效分计算。提高至少 10 分并达标或完播算改善。60 秒内再次重播会撤销改善，计入未明显改善，不参与平均分差。证据不足、待确认和疑似片源异常不参与改善率。</p>
         <p>分组按未明显改善次数排序，可展开查看近 24 小时最近 10 条中转决策。搜索支持设备及网络备注、匿名编号和片源编号，仅筛选下方分组。</p>
       </details>
     </template>

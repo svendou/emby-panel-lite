@@ -136,6 +136,7 @@ func (rt *router) profileGroupsCached(p *deviceProfile, now time.Time, studies s
 			continue
 		}
 		st.useZone()
+		rt.applyCancellations(g.Key, &st)
 		g.playbackGroup = st.Group
 		p.Groups = append(p.Groups, g)
 		states = append(states, st)

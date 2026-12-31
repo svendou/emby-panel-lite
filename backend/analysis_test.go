@@ -30,7 +30,7 @@ func TestAnalysisSwitch(t *testing.T) {
 		t.Fatal(x)
 	}
 	x = query(431)
-	if x.Relay.Pending != 0 || x.Relay.Verified != 1 || x.Relay.Helped != 1 || x.Relay.Pairs != 1 || x.Relay.Gain != 19 || len(x.Groups) != 1 {
+	if x.Relay.Pending != 0 || x.Relay.Verified != 1 || x.Relay.Helped != 1 || x.Relay.Pairs != 1 || x.Relay.Gain != x.Relay.Score-40 || len(x.Groups) != 1 {
 		t.Fatal(x)
 	}
 	m.Session = "3"

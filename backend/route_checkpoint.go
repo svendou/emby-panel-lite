@@ -15,12 +15,12 @@ type savedLine struct {
 	Failed                                     bool
 }
 type savedEvidence struct {
-	Until                    time.Time
-	Slot, Score              int
-	Row, Day                 int64
-	History, Variant         string
-	Bad, Provisional, Paired bool
-	Undo                     *beforeFailure
+	Until                           time.Time
+	Slot, Score                     int
+	Row, Day                        int64
+	History, Variant                string
+	Bad, Provisional, Paired, Fixed bool
+	Undo                            *beforeFailure
 }
 type savedRetry struct {
 	Device, Item, Source, Band, Network string
@@ -39,21 +39,22 @@ type savedProbe struct {
 	Until                 int64
 }
 type routeCheckpoint struct {
-	Zone    string
-	Lines   []savedLine
-	Retries []savedRetry
-	Stops   []savedStop
-	Probes  []savedProbe
+	Zone          string
+	Lines         []savedLine
+	Retries       []savedRetry
+	Stops         []savedStop
+	Cancellations []savedStop
+	Probes        []savedProbe
 }
 
 func freezeEvidence(e retryEvidence) savedEvidence {
-	return savedEvidence{e.until, e.slot, e.score, e.row, e.day, e.history, e.variant, e.bad, e.provisional, e.paired, e.before}
+	return savedEvidence{e.until, e.slot, e.score, e.row, e.day, e.history, e.variant, e.bad, e.provisional, e.paired, e.fixed, e.before}
 }
 func (e savedEvidence) thaw(t time.Time) retryEvidence {
 	if !e.Until.After(t) || e.Until.Sub(t) > retryWindow || e.Slot < 0 || e.Slot > 23 {
 		return retryEvidence{}
 	}
-	return retryEvidence{until: e.Until, slot: e.Slot, score: e.Score, row: e.Row, day: e.Day, history: e.History, variant: e.Variant, bad: e.Bad, provisional: e.Provisional, paired: e.Paired, before: e.Undo}
+	return retryEvidence{until: e.Until, slot: e.Slot, score: e.Score, row: e.Row, day: e.Day, history: e.History, variant: e.Variant, bad: e.Bad, provisional: e.Provisional, paired: e.Paired, fixed: e.Fixed, before: e.Undo}
 }
 
 // The drain deadline may already have expired. Never wait indefinitely
@@ -116,6 +117,12 @@ func (rt *router) checkpoint(ctx context.Context, t time.Time) error {
 		g := group(k.node)
 		g.Retries = append(g.Retries, savedRetry{k.device, k.item, k.source, k.band, k.network, freezeEvidence(v)})
 	}
+	rt.cancellations.Range(func(k, v any) bool {
+		u, stop := k.(replayUndo), v.(lastStop)
+		g := group(u.node)
+		g.Cancellations = append(g.Cancellations, savedStop{Device: u.device, Item: u.item, Source: stop.source, Band: stop.band, Key: stop.key, At: stop.at, Row: stop.row})
+		return true
+	})
 	for k, v := range rt.replays {
 		if age := t.Sub(v.at); age < 0 || age > replayWindow {
 			continue
@@ -140,7 +147,8 @@ func (rt *router) checkpoint(ctx context.Context, t time.Time) error {
 		if err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO route_checkpoint SELECT n.id,?,?"+smartNodeSource+" AND n.id=?", t.Unix(), string(raw), node); err != nil {
+		// A disabled node retains its learning history and outstanding undos.
+		if _, err = tx.ExecContext(ctx, "INSERT INTO route_checkpoint SELECT id,?,? FROM nodes WHERE id=? AND (? OR id IN (SELECT n.id"+smartNodeSource+"))", t.Unix(), string(raw), node, len(g.Cancellations) > 0); err != nil {
 			return err
 		}
 	}
@@ -155,7 +163,7 @@ func (rt *router) restoreCheckpoint(t time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query("SELECT node,state FROM route_checkpoint WHERE at>? AND at<=? AND node IN (SELECT n.id"+smartNodeSource+")", t.Unix()-1800, t.Unix())
+	rows, err := tx.Query("SELECT node,state,at>? AND node IN (SELECT n.id"+smartNodeSource+") FROM route_checkpoint WHERE at<=?", t.Unix()-1800, t.Unix())
 	if err != nil {
 		return err
 	}
@@ -164,11 +172,16 @@ func (rt *router) restoreCheckpoint(t time.Time) error {
 	for rows.Next() {
 		var id int64
 		var raw []byte
-		if err := rows.Scan(&id, &raw); err != nil {
+		var fresh bool
+		if err := rows.Scan(&id, &raw, &fresh); err != nil {
 			return err
 		}
 		var g routeCheckpoint
 		if json.Unmarshal(raw, &g) == nil {
+			// Time-limited hints expire independently of a failed write.
+			if !fresh {
+				g = routeCheckpoint{Cancellations: g.Cancellations}
+			}
 			if g.Zone != zoneKey() {
 				// Preserve retry and replay windows but never train a different time slot.
 				for i := range g.Retries {
@@ -212,6 +225,9 @@ func (rt *router) restoreCheckpoint(t time.Time) error {
 			if !e.until.IsZero() && len(rt.retry) < 256 {
 				rt.retry[overrideKey{node, v.Device, v.Item, v.Source, v.Band, v.Network}] = e
 			}
+		}
+		for _, v := range g.Cancellations {
+			rt.cancellations.Store(replayUndo{replayKey{node, v.Device, v.Item}, v.Row}, lastStop{source: v.Source, band: v.Band, key: v.Key, route: "vps", at: v.At, row: v.Row})
 		}
 		for _, v := range g.Stops {
 			if age := t.Sub(v.At); age < 0 || age > replayWindow {

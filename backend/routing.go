@@ -55,15 +55,16 @@ type mediaContext struct {
 	Band string
 }
 type summary struct {
-	FrameRate                                       float64        `json:",omitempty"`
-	RangeRestarts                                   int            `json:",omitempty"`
-	SlowRelay                                       bool           `json:",omitempty"`
-	RelaySignal                                     string         `json:",omitempty"`
-	SeekSamples                                     int            `json:",omitempty"`
-	Decision                                        *routeDecision `json:",omitempty"`
-	Effect                                          *switchResult  `json:",omitempty"`
-	Cold                                            *coldHint      `json:",omitempty"`
-	Isolated                                        bool           `json:",omitempty"`
+	Adjustment                                      *replayAdjustment `json:",omitempty"`
+	FrameRate                                       float64           `json:",omitempty"`
+	RangeRestarts                                   int               `json:",omitempty"`
+	SlowRelay                                       bool              `json:",omitempty"`
+	RelaySignal                                     string            `json:",omitempty"`
+	SeekSamples                                     int               `json:",omitempty"`
+	Decision                                        *routeDecision    `json:",omitempty"`
+	Effect                                          *switchResult     `json:",omitempty"`
+	Cold                                            *coldHint         `json:",omitempty"`
+	Isolated                                        bool              `json:",omitempty"`
 	Verified, Helped                                int
 	Tolerance                                       tolerance
 	Phase                                           string
@@ -121,9 +122,10 @@ type overrideKey struct {
 	device, item, source, band, network string
 }
 type router struct {
-	closing bool
-	stripes [32]sync.Mutex
-	lines   healthWindow
+	cancellations sync.Map // replayUndo -> lastStop
+	closing       bool
+	stripes       [32]sync.Mutex
+	lines         healthWindow
 	// Protect the policy lookup and epoch capture against a concurrent drop.
 	policyMu sync.RWMutex
 	epochs   sync.Map // node ID -> *routeEpoch, removed on reconfiguration
@@ -220,6 +222,9 @@ func (a *attempt) display(now time.Time, finished bool) summary {
 	v.Completed = a.completed(v)
 	v.SeekSamples = min(a.q.seekCount, len(a.q.seeks))
 	a.relayEvidence(&v, now)
+	if v.Adjustment != nil && (!a.previous.paired || a.q.failed || a.q.hadDegradation || v.Stalls > 0 || v.Severe || v.SlowRelay || a.meter.hadReconnects() || v.RelaySignal != "") {
+		v.Adjustment = nil
+	}
 	switch {
 	case a.q.failed:
 		v.Phase = "failed"
@@ -427,7 +432,7 @@ func (rt *router) reportTo(a *attempt, id identity, e observation, t time.Time) 
 		a.q.first = t
 	}
 	rt.progress(a, e, t)
-	if a.Route == "direct" && !a.q.hadDegradation && a.q.assess(a.rules).bad() {
+	if (a.Route == "direct" || a.Adjustment != nil) && !a.q.hadDegradation && a.q.assess(a.rules).bad() {
 		a.q.hadDegradation = true
 	}
 }
@@ -458,6 +463,7 @@ func (rt *router) load(k string) policyState {
 		json.Unmarshal([]byte(data), &st)
 	}
 	st.useZone()
+	rt.applyCancellations(k, &st)
 	return st
 }
 func (rt *router) stateKey(a *attempt) string {
@@ -577,8 +583,13 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 	a.QuickReplay = recent && !changed && !stopped.completed
 	if a.QuickReplay && stopped.route == "vps" {
 		rt.outside(func() {
-			if rt.reopenRelay(stopped, &st, a.key) != nil {
+			k := a.replayKey()
+			if err := rt.reopenRelay(stopped, k); err != nil {
+				rt.cancellations.Store(replayUndo{k, stopped.row}, stopped)
 				rt.writeError.Store(true)
+			}
+			if stopped.key == a.key {
+				st.cancelReplay(k, stopped)
 			}
 		})
 	}
@@ -609,6 +620,12 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 		}
 		if a.id.Variant == "" || a.previous.variant != a.id.Variant || decision.Reason == "manual" || decision.Reason == "network" {
 			a.previous.paired = false
+		}
+		if decision.Route == "vps" && stopped.route == "direct" && stopped.row == a.previous.row {
+			a.Adjustment = a.replayCandidate(t.Sub(stopped.at))
+			if a.Adjustment != nil {
+				a.ReplaySeconds = a.Adjustment.Seconds
+			}
 		}
 		delete(rt.retry, key)
 		a.probe = decision.Reason == "probe" || decision.Reason == "health_probe"
@@ -708,6 +725,7 @@ func (rt *router) finishLocked(a *attempt, t time.Time) {
 	}
 }
 func (rt *router) expire(t time.Time) {
+	rt.retryCancellations(0)
 	rt.expireSessions(t)
 	rt.mu.Lock()
 	defer rt.mu.Unlock()

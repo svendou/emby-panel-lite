@@ -42,9 +42,9 @@ func (rt *router) trendRows(node int64, now time.Time) ([]trend, error) {
  coalesce(round(avg(score) FILTER(WHERE eligible AND score>=0),1),0),
  count(*) FILTER(WHERE status IN ('failed','degraded','suspected_stall','loading_stall')),
  count(*) FILTER(WHERE replay), count(*) FILTER(WHERE completed),
- count(*) FILTER(WHERE age>60 AND grade IN ('strong','effective','slight','flat','worse','below_target','failed','reopened') AND coalesce(isolated,0)=0),
+ count(*) FILTER(WHERE (grade='reopened' OR age>60 AND grade IN ('strong','effective','slight','flat','worse','below_target','failed')) AND coalesce(isolated,0)=0),
  count(*) FILTER(WHERE age>60 AND grade IN ('strong','effective') AND coalesce(isolated,0)=0),
- count(*) FILTER(WHERE (grade='insufficient' OR age<=60 AND grade IS NOT NULL) AND coalesce(isolated,0)=0),
+ count(*) FILTER(WHERE (grade='insufficient' OR age<=60 AND grade!='reopened') AND coalesce(isolated,0)=0),
  count(*) FILTER(WHERE isolated AND route='vps')
  FROM events WHERE route IN ('direct','vps') GROUP BY node,route,bucket ORDER BY node,route,bucket`, now.Unix(), now.Unix(), now.Unix()-86400, now.Unix())
 		if err != nil {

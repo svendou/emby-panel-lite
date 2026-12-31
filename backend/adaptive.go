@@ -73,14 +73,15 @@ func (a *attempt) timeout() time.Duration {
 }
 
 type routeSample struct {
-	Started int64 `json:",omitempty"`
-	ID      int64
-	Item    string
-	Good    bool
-	Route   string
-	Score   int
-	Bad     bool
-	At      int64
+	Adjustment *replayAdjustment `json:",omitempty"`
+	Started    int64             `json:",omitempty"`
+	ID         int64
+	Item       string
+	Good       bool
+	Route      string
+	Score      int
+	Bad        bool
+	At         int64
 }
 type routeStats struct {
 	Count, Bad int
@@ -117,7 +118,7 @@ func (st *policyState) recordQuality(a *attempt, v summary, t time.Time, row int
 func (st *policyState) stats(route string, t time.Time) routeStats {
 	var r routeStats
 	for i := len(st.Recent) - 1; i >= 0 && r.Count < 10; i-- {
-		v := st.Recent[i]
+		v := st.Recent[i].effectiveAt(t)
 		if v.Route != route || v.At > t.Unix() || t.Unix()-v.At > 86400 {
 			continue
 		}

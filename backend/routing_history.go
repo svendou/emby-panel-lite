@@ -55,6 +55,7 @@ const insertAttempt = "INSERT INTO playback_attempts(node,device,at,summary) SEL
 
 // Persist a display-only record without writing to the learning tables.
 func (rt *router) saveObservation(v summary, t time.Time) error {
+	v.Adjustment = nil
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -89,6 +90,11 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	if err = st.isolate(tx, a, &v, t); err != nil {
 		return err
 	}
+	play := storedPlay{summary: v, Title: a.id.Item}
+	if err = st.confirmReplay(tx, a, &play, t); err != nil {
+		return err
+	}
+	v = play.summary
 	if a.Route == "direct" && !v.Isolated {
 		st.LastDirect = id
 		if bad {
@@ -134,7 +140,8 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	} else if st.ProbeAfter > t.Unix() {
 		v.Recommendation = "vps"
 	}
-	data, err = json.Marshal(storedPlay{summary: v, Title: a.id.Item})
+	play.summary = v
+	data, err = json.Marshal(play)
 	if err != nil {
 		return err
 	}
@@ -160,7 +167,7 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 	rt.lines.observe(a, v, t)
 	a.row = id
 	if a.Route == "direct" && !v.Isolated {
-		a.evidence = retryEvidence{row: id, paired: true, before: before, until: t.Add(retryWindow), slot: a.Slot, score: v.Score, provisional: v.Provisional || v.Confidence != "high" && !bad, variant: a.id.Variant, bad: bad, history: a.historyKey(), day: day}
+		a.evidence = retryEvidence{row: id, paired: true, before: before, until: t.Add(retryWindow), slot: a.Slot, score: v.Score, fixed: a.fixedRoute(), provisional: v.Provisional || v.Confidence != "high" && !bad, variant: a.id.Variant, bad: bad, history: a.historyKey(), day: day}
 	}
 	return nil
 }

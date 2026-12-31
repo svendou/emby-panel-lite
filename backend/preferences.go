@@ -42,13 +42,13 @@ func (rt *router) rememberStop(key replayKey, stop lastStop) {
 }
 
 type retryEvidence struct {
-	paired, bad      bool
-	row, day         int64
-	variant, history string
-	before           *beforeFailure
-	provisional      bool
-	until            time.Time
-	slot, score      int
+	paired, bad, fixed bool
+	row, day           int64
+	variant, history   string
+	before             *beforeFailure
+	provisional        bool
+	until              time.Time
+	slot, score        int
 }
 
 type viewFeedback struct {
