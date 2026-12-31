@@ -1,4 +1,6 @@
 <script setup>
+import {playback} from './playback'
+import BudgetPanel from './components/BudgetPanel.vue'
 import {useDashboard} from './dashboard'
 import {useApi} from './api'
 import RoutingPanel from "./components/RoutingPanel.vue"
@@ -43,7 +45,6 @@ const enabled = computed(() => nodes.value.filter(n=>n.enabled))
 const online = computed(() => enabled.value.filter(n=>n.status==='online').length)
 const visible = computed(() => view.value==='overview' ? nodes.value.slice(0,5) : nodes.value)
 const maxDay = computed(() => Math.max(0,...(traffic.value.daily || []).map(day=>day.gb)))
-const percent = computed(()=> traffic.value.quota ? Math.round(traffic.value.month/traffic.value.quota*100) : 0)
 const status = n=> !n.enabled ? 'paused' : n.status
 const labels = {online:'在线',offline:'离线',checking:'检测中',paused:'已暂停'}
 function size(gb){
@@ -251,7 +252,7 @@ onUnmounted(()=>{
         <section v-if="view==='nodes'||view==='overview'" class="card ledger" :class="{compact:view==='overview'}">
           <div v-if="view==='overview'" class="line panel-title"><h2>节点状态</h2><button class="link" @click="view='nodes'">管理节点<Icon name="arrow"/></button></div>
           <div class="row columns" v-if="visible.length" aria-hidden="true">
-            <span>节点</span><span>客户端地址</span><span>累计流量</span><span>上游状态</span><span>操作</span>
+            <span>节点</span><span>客户端地址</span><span>播放方式</span><span>累计流量</span><span>上游状态</span><span>操作</span>
           </div>
           <article class="row" v-for="node in visible" :key="node.id">
             <div class="identity">
@@ -264,6 +265,7 @@ onUnmounted(()=>{
               </div>
             </div>
             <button class="link urls" v-else @click="open('edit',node)">待配置入口</button>
+            <div class="play-mode" :class="node.strategy">{{playback[node.strategy]||(node.fullProxy===false?'普通代理':'全程代理')}}</div>
             <div class="usage"><span>累计流量</span>{{size(node.traffic)}}</div>
             <div class="state">
               <span :class="['badge',status(node)]"><i class="dot"></i>{{labels[status(node)]}}</span>
@@ -291,8 +293,8 @@ onUnmounted(()=>{
             </div>
           </div>
           <p v-else>暂无流量记录</p>
-          <div class="line quota" v-if="view==='traffic'"><span>月度参考额度 {{ size(traffic.quota) }}</span><b>已使用 {{percent}}%</b></div>
         </section>
+        <BudgetPanel v-if="view==='traffic'" :api="api" @saved="refresh()"/>
         <section v-if="view==='traffic' && nodes.length" class="card chart media-usage">
           <h2>节点播放流量</h2>
           <div v-for="node in nodes" :key="node.id" class="line">

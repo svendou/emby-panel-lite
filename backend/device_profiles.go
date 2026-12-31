@@ -14,6 +14,7 @@ type playbackGroup struct {
 	Target                        float64
 }
 type profileGroup struct {
+	NetworkAlias string
 	playbackGroup
 	Key                                    string
 	Last                                   int64
@@ -45,7 +46,7 @@ func (rt *router) deviceAPI(w http.ResponseWriter, r *http.Request) {
 			Node                int64
 			Device, Alias, Mode string
 		}
-		if !readRouteAction(w, r, "device-policy", &v) || v.Node <= 0 || v.Device == "" || utf8.RuneCountInString(v.Alias) > 32 || v.Mode != "auto" && v.Mode != "direct" && v.Mode != "vps" {
+		if !readRouteAction(w, r, "device-policy", &v) || v.Node <= 0 || v.Device == "" || utf8.RuneCountInString(v.Alias) > 32 || !validMode(v.Mode) {
 			http.Error(w, "设备设置无效", 400)
 			return
 		}
@@ -111,7 +112,7 @@ func (rt *router) deviceAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (rt *router) profileGroups(p *deviceProfile, now time.Time) error {
-	rows, err := rt.db.Query("SELECT k,updated,state FROM route_state WHERE node=? AND device=? ORDER BY updated DESC,k LIMIT 32", p.Node, p.Device)
+	rows, err := rt.db.Query("SELECT s.k,s.updated,s.state,coalesce(n.alias,'') FROM route_state s LEFT JOIN route_networks n ON n.node=s.node AND n.network=CASE WHEN json_valid(s.state) THEN json_extract(s.state,'$.Group.Network') END WHERE s.node=? AND s.device=? ORDER BY s.updated DESC,s.k LIMIT 32", p.Node, p.Device)
 	if err != nil {
 		return err
 	}
@@ -120,7 +121,7 @@ func (rt *router) profileGroups(p *deviceProfile, now time.Time) error {
 	for rows.Next() {
 		var g profileGroup
 		var raw string
-		if err = rows.Scan(&g.Key, &g.Last, &raw); err != nil {
+		if err = rows.Scan(&g.Key, &g.Last, &raw, &g.NetworkAlias); err != nil {
 			return err
 		}
 		var st policyState

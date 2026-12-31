@@ -5,6 +5,9 @@ import "time"
 // Capture facts at selection time. Playback summaries may later contain
 // updated risk and cooldown values, so keep this snapshot immutable.
 type decisionFacts struct {
+	Budget                                                    budgetState
+	NetworkMode                                               string
+	Period                                                    *periodStats
 	Retry, Replay, Isolated, Both, Probe, Blocked, Risk, Cold bool
 	Completed, Threshold, Verified, Helped                    int
 	Direct, Relay                                             routeStats
@@ -23,6 +26,8 @@ func chooseRoute(f decisionFacts) routeDecision {
 	switch {
 	case f.Override == "direct" || f.Override == "vps":
 		d.Route, d.Reason = f.Override, "manual"
+	case f.NetworkMode == "direct" || f.NetworkMode == "vps":
+		d.Route, d.Reason = f.NetworkMode, "network"
 	case f.Isolated:
 		d.Reason = "source_issue"
 	case f.Both:
@@ -64,7 +69,11 @@ func chooseRoute(f decisionFacts) routeDecision {
 		d.Route, d.Reason = "direct", "no_gain"
 		d.Steps = append(d.Steps, d.Reason)
 	}
-	if d.Route == "vps" && d.Reason != "manual" && !f.Replay && !f.Retry && uplinkBusy(f.Upload, f.Target, f.Capacity) {
+	automatic := d.Route == "vps" && d.Reason != "manual" && d.Reason != "network" && !f.Replay && !f.Retry
+	if b := f.Budget; automatic && b.Enabled && b.Quota > 0 && (b.Used >= b.Quota || b.Used >= .8*b.Quota && (d.Reason == "cold" || d.Reason == "better")) {
+		d.Route, d.Reason = "direct", "budget"
+		d.Steps = append(d.Steps, d.Reason)
+	} else if automatic && uplinkBusy(f.Upload, f.Target, f.Capacity) {
 		d.Route, d.Reason = "direct", "busy"
 		d.Steps = append(d.Steps, d.Reason)
 	}
@@ -90,13 +99,16 @@ func (a *attempt) describe(st *policyState, t time.Time) {
 	a.Total, a.Days, a.ProbeAfter, a.Risk = st.Total, st.Days, st.ProbeAfter, st.Risk
 }
 func (rt *router) facts(a *attempt, st *policyState, t time.Time, probing bool) decisionFacts {
-	return decisionFacts{
+	f := decisionFacts{
+		Period: st.period,
 		Replay: a.QuickReplay, Isolated: a.Isolated, Both: st.BothUntil > t.Unix(),
 		Probe:   st.ProbeAfter > 0 && t.Unix() >= st.ProbeAfter && t.Unix()-st.LastGood > 120 && !probing,
 		Blocked: st.ProbeAfter > 0, Risk: st.Risk, Completed: a.CompletedCount, Threshold: a.Threshold,
 		Verified: a.Verified, Helped: a.Helped, Direct: a.DirectStats, Relay: a.RelayStats,
 		Upload: rt.upload.mbps(t), Target: a.TargetMbps, Capacity: rt.capacity,
 	}
+	rt.controls(&f, a.Node, a.Network, t)
+	return f
 }
 
 func (st *policyState) prepare(slot int, t time.Time) {
@@ -105,6 +117,9 @@ func (st *policyState) prepare(slot int, t time.Time) {
 	}
 	if st.Risk && st.ProbeAfter == 0 {
 		st.ProbeAfter = t.Unix()
+		if st.period != nil && st.period.Span > 2 {
+			st.ProbeAfter += 900
+		}
 	}
 	if !st.Risk && st.ProbeAfter > 0 && t.Unix()-st.ProbeAfter > 7200 {
 		st.ProbeAfter = 0

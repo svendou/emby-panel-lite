@@ -10,6 +10,8 @@
 
 - Give each node a domain or port and choose direct, full proxy or smart routing.
 - Review all routes in Usage. Open Smart routing to compare routes, manage devices and replay a decision in the simulator.
+- Set a monthly traffic budget and price per GB. Optional savings start at 80% and still allow rapid replays, retries and fixed routes.
+- Name anonymized networks, set route preferences per node and inspect the last 30 days of time-of-day learning in Device profiles.
 - See paused sessions separately. The router learns how often a client reports progress.
 
 ## Architecture
@@ -51,11 +53,13 @@ Choose **服务管理 → 安装** (Service management → Install). For managed
 
 ## Screenshots
 
-Both screenshots use simulated data.
+All screenshots use simulated data.
 
 ![Adding a smart node with a full hostname](./docs/images/add.png)
 
 ![24-hour route trends, active playback and paused sessions](./docs/images/diagnostics.png)
+
+[Device and time-of-day profiles](./docs/images/devices.png) · [Network policies](./docs/images/networks.png) · [Traffic costs](./docs/images/cost.png)
 
 ## Operations
 

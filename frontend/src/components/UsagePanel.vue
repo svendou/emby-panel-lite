@@ -1,6 +1,7 @@
 <script setup>
 import {onMounted} from 'vue'
 import {mediaRoute,useHistory} from '../history'
+import PanelSelect from './PanelSelect.vue'
 import Icon from './Icon.vue'
 import HistoryPager from './HistoryPager.vue'
 import {playback} from '../playback'
@@ -15,10 +16,8 @@ onMounted(()=>load())
     <div class="usage-head">
       <div><h2>播放明细</h2><p>最近 24 小时 · 北京时间</p></div>
       <div class="usage-tools">
-        <select :value="filter" :disabled="pending" aria-label="筛选播放节点" @change="load(Number($event.target.value),[0])">
-          <option value="0">全部节点</option>
-          <option v-for="n in nodes" :key="n.id" :value="n.id">{{n.name}}</option>
-        </select>
+        <PanelSelect :model-value="filter" :disabled="pending" label="筛选播放节点"
+          :options="[{value:0,label:'全部节点'},...nodes.map(n=>({value:n.id,label:n.name}))]" @change="load($event,[0])"/>
         <button class="soft" :disabled="pending" @click="load()"><Icon name="refresh" :class="{spin:pending}"/>刷新</button>
       </div>
     </div>
@@ -48,7 +47,7 @@ onMounted(()=>load())
 .usage-head {justify-content:space-between;margin-bottom:18px;flex-wrap:wrap}
 .usage-head p {margin-top:4px}
 .usage-tools {min-width:0}
-select {font:inherit;min-width:0;max-width:230px;height:44px;border:1px solid var(--line);border-radius:11px;background:var(--field);color:var(--ink);padding:0 12px}
+.panel-select {max-width:230px}
 .usage-line {display:grid;grid-template-columns:1.3fr 1.3fr 1fr 1fr .8fr 1fr 1.3fr;align-items:center;gap:12px;padding:17px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .usage-line>:last-child {text-align:right}
 .usage-labels {color:var(--muted);padding-block:12px}
@@ -60,6 +59,6 @@ select {font:inherit;min-width:0;max-width:230px;height:44px;border:1px solid va
   .usage-line>b {order:-1;grid-column:1/-1;font-size:16px}
   .usage-line span:before {display:block;content:attr(data-label);font-size:13px;color:var(--muted)}
   .usage-tools {flex:1 0 min(100%,260px);justify-content:end}
-  select {flex:1;max-width:100%}
+  .panel-select {flex:1;max-width:100%}
 }
 </style>

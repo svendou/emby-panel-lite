@@ -1,5 +1,8 @@
 <script setup>
 import {ref,computed,onMounted} from 'vue'
+import PanelSelect from './PanelSelect.vue'
+import RouteModes from './RouteModes.vue'
+import PeriodChart from './PeriodChart.vue'
 import Icon from './Icon.vue'
 import {band} from '../decisions'
 const props=defineProps({api:Function,nodes:Array})
@@ -9,7 +12,7 @@ const names=computed(()=>new Map(props.nodes.map(n=>[n.id,n.name])))
 const modes={auto:'自动分流',direct:'固定直连',vps:'固定 VPS'}
 const date=t=>new Date(t*1000).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})
 const short=s=>s?.slice(0,6)||'未知'
-const label=g=>[band[g.Band]||'未知码率','网络 '+short(g.Network),'源 '+short(g.Source)].join(' · ')
+const label=g=>[g.NetworkAlias||(g.Network?'网络 '+short(g.Network):''),band[g.Band],g.Source?'源 '+short(g.Source):''].filter(Boolean).join(' · ')||'暂无分组信息'
 const score=v=>v.Count?v.Average+' 分 / '+v.Count+' 次':'—'
 const summary=p=>p.Groups[p.index]||{}
 const confirm=ref(null),target=ref(null)
@@ -55,10 +58,8 @@ onMounted(()=>load())
     <div class="diag-head">
       <h2><Icon name="user"/>设备画像</h2>
       <div class="filters">
-        <select aria-label="筛选智能节点" v-model="filter" :disabled="pending" @change="notice='';load(0)">
-          <option :value="0">全部智能节点</option>
-          <option v-for="n in nodes" :key="n.id" :value="n.id">{{n.name}}</option>
-        </select>
+        <PanelSelect v-if="nodes.length>1" label="筛选智能节点" v-model="filter" :disabled="pending"
+          :options="[{value:0,label:'全部智能节点'},...nodes.map(n=>({value:n.id,label:n.name}))]" @change="notice='';load(0)"/>
         <button class="icon" aria-label="刷新设备画像" :disabled="pending" @click="notice='';load()"><Icon name="refresh" :class="{spin:pending}"/></button>
       </div>
     </div>
@@ -79,9 +80,8 @@ onMounted(()=>load())
       <div class="device-body">
         <div class="line">
           <b>设备 {{short(p.Device)}}</b>
-          <select aria-label="网络与码率" v-model="p.index">
-            <option v-for="(g,i) in p.Groups" :key="g.Key" :value="i">{{label(g)}}</option>
-          </select>
+          <PanelSelect v-if="p.Groups.length>1" label="网络与码率" v-model="p.index" :options="p.Groups.map((g,i)=>({value:i,label:label(g)}))"/>
+          <span v-else class="context">{{label(summary(p))}}</span>
         </div>
         <dl v-for="g in [summary(p)]" :key="g.Key">
           <div><dt>直连均分 / 24 小时</dt><dd>{{score(g.Direct)}}</dd></div>
@@ -93,9 +93,10 @@ onMounted(()=>load())
           <div><dt>每小时卡顿中位数</dt><dd>{{g.Tolerance.Long||g.Tolerance.Finished?g.Tolerance.StallsPerHour+' 次':'—'}}</dd></div>
           <div><dt>目标码率</dt><dd>{{g.Target?g.Target.toFixed(1)+' Mbps':'—'}}</dd></div>
         </dl>
+        <PeriodChart :api="api" :node="p.Node" :group="summary(p)" @simulate="emit('simulate',{node:p.Node,group:summary(p),name:p.Alias||short(p.Device),hour:$event})"/>
         <form @submit.prevent="save(p)">
-          <label>设备备注<input v-model="p.name" maxlength="32" :placeholder="short(p.Device)"></label>
-          <label>线路策略<select v-model="p.mode"><option v-for="(title,k) in modes" :value="k" :key="k">{{title}}</option></select></label>
+          <label>设备备注<input :disabled="pending" v-model="p.name" maxlength="32" :placeholder="short(p.Device)"></label>
+          <RouteModes v-model="p.mode" :disabled="pending"/>
           <button class="primary" :disabled="pending||p.mode===p.Mode && p.name.trim()===p.Alias">保存设置</button>
         </form>
         <div class="line">
@@ -121,7 +122,7 @@ onMounted(()=>load())
 <style scoped>
 .filters,.device-body .line {display:flex;align-items:center;gap:10px}
 .filters {min-width:0}
-select {max-width:100%;min-width:0}
+.context{font-size:14px;overflow-wrap:anywhere;color:var(--muted)}
 .device-line {display:grid;align-items:center;grid-template-columns:1fr 1fr 1fr .7fr .8fr 166px 18px;gap:14px;padding:18px 12px;font-size:14px;overflow-wrap:anywhere}
 .headers {color:var(--muted);margin-top:20px;background:var(--subtle);padding-block:12px}
 details {border-bottom:1px solid var(--line)}
@@ -132,7 +133,7 @@ details[open] summary svg {transform:rotate(180deg)}
 .device-body .line {flex-wrap:wrap}
 dl {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
 dl div {display:grid;gap:5px;border:0;padding:0}
-form {display:grid;grid-template-columns:1fr 1fr auto;gap:14px;align-items:end}
+form {display:grid;grid-template-columns:minmax(0,1fr) minmax(270px,1.1fr) auto;gap:14px;align-items:end}
 form button {min-height:44px}
 @media(max-width:850px){
  .headers {display:none}
@@ -140,11 +141,11 @@ form button {min-height:44px}
  summary svg {grid-column:4;grid-row:1/3}
  dl {grid-template-columns:1fr 1fr}
 }
-@media(max-width:620px){
+@media(max-width:740px){
  .diag-head {flex-wrap:wrap}
  .device-line:not(.headers) {grid-template-columns:1fr 1fr 18px}
  summary svg {grid-column:3;grid-row:1/4}
- form {grid-template-columns:1fr}
+ form {grid-template-columns:minmax(0,1fr)}
  .device-body {padding:12px;grid-template-columns:minmax(0,1fr)}
 }
 </style>

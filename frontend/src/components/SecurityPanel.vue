@@ -65,5 +65,5 @@ onUnmounted(cancel)
 .security dd{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .security dt{flex:none}
 .security p{font-size:14px;line-height:1.6}
-.security img{max-width:100%;height:auto}
+.security img{aspect-ratio:1;max-width:100%;height:auto}
 </style>

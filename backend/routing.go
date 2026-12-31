@@ -401,6 +401,7 @@ func (rt *router) report(id identity, e observation, t time.Time) {
 }
 
 type policyState struct {
+	period                                   *periodStats
 	Group                                    playbackGroup
 	Effects                                  []verifiedSwitch
 	Flags                                    []flaggedTitle
@@ -489,7 +490,7 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 	}
 	a.key = rt.stateKey(a)
 	st := rt.load(a.key)
-	if err := st.refresh(rt.db, a.historyKey(), localDay(t)); err != nil {
+	if err := st.learnPeriod(rt.db, a, localDay(t)); err != nil {
 		rt.writeError.Store(true)
 		st = policyState{}
 	}
@@ -528,7 +529,7 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 			a.PreviousScore = &a.previous.score
 			a.ReplaySeconds = int(t.Sub(a.previous.until.Add(-retryWindow)).Seconds())
 		}
-		if a.previous.variant != a.id.Variant || decision.Reason == "manual" {
+		if a.previous.variant != a.id.Variant || decision.Reason == "manual" || decision.Reason == "network" {
 			a.previous.paired = false
 		}
 		delete(rt.retry, key)

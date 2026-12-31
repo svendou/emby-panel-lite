@@ -143,11 +143,11 @@ func (rt *router) save(a *attempt, v summary, t time.Time, bad bool) error {
 			return err
 		}
 	}
-	if err = st.refresh(tx, a.historyKey(), day); err != nil {
-		return err
+	if a.Route == "direct" && bad && !v.Isolated {
+		st.Recovered[a.Slot/2] = false
 	}
-	if st.Recovered[a.Slot/2] && !(a.Route == "direct" && bad) {
-		st.Risk = false
+	if err = st.learnPeriod(tx, a, day); err != nil {
+		return err
 	}
 	if !v.Isolated {
 		st.update(a, v, bad, t)

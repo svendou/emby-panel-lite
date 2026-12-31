@@ -1,16 +1,19 @@
 <script setup>
 import {computed,ref,watch} from 'vue'
 import DecisionView from './DecisionView.vue'
+import PanelSelect from './PanelSelect.vue'
 import Icon from './Icon.vue'
 const props=defineProps({api:Function,nodes:Array,preset:Object})
 defineEmits(['manage'])
 const initial=props.preset
+const sources=[...(initial?.decision?[{value:'history',label:'历史决策条件'}]:[]),...(initial?.group?[{value:'device',label:'设备画像 · '+initial.name}]:[]),{value:'manual',label:'自定义参数'}]
+const times=Array.from({length:12},(_,i)=>({value:2*i,label:2*i+' 至 '+(2*i+2)+' 时'}))
 const source=ref(initial?.group?'device':initial?.decision?'history':'manual')
 const nowSlot=()=>Math.floor(new Date(Date.now()+8*3600000).getUTCHours()/2)*2
 function values(seed){
   const f=seed?.decision?.Facts
   const stats=(s,avg)=>({average:s?.Average??avg,count:s?.Count??5,bad:s?.Bad??0})
-  return {node:seed?.node||props.nodes[0]?.id,hour:seed?.hour??nowSlot(),threshold:f?.Threshold??seed?.group?.Threshold??85,
+  return {customCost:false,used:80,quota:100,networkMode:'auto',node:seed?.node||props.nodes[0]?.id,hour:seed?.hour??nowSlot(),threshold:f?.Threshold??seed?.group?.Threshold??85,
     target:f?.Target??seed?.group?.Target??35,direct:stats(f?.Direct??seed?.group?.Direct,75),relay:stats(f?.Relay??seed?.group?.Relay,92),
     replay:!!f?.Replay,retry:!!f?.Retry,risk:!!f?.Risk,blocked:!!f?.Blocked,both:!!f?.Both,isolated:!!f?.Isolated}
 }
@@ -34,6 +37,10 @@ async function run(){
   if(device.value)body.key=initial.group.Key
   else {
    if(source.value==='history')body.snapshot=initial.decision.Facts
+   else{
+    body.networkMode=v.networkMode
+    if(v.customCost)body.budget={Enabled:true,Used:v.used,Quota:v.quota}
+   }
    for(const way of ['direct','relay']){
     const s=v[way]
     if(s.bad>s.count)throw Error('异常次数不能超过样本数')
@@ -59,18 +66,16 @@ async function run(){
     <div v-else class="layout">
       <form @submit.prevent="run">
         <fieldset :disabled="pending">
-          <label v-if="initial?.group||initial?.decision">模拟依据
-            <select v-model="source" @change="model=values(initial)">
-              <option v-if="initial?.decision" value="history">历史决策条件</option>
-              <option v-if="initial?.group" value="device">设备画像 · {{initial.name}}</option>
-              <option value="manual">自定义参数</option>
-            </select>
-          </label>
+          <div v-if="initial?.group||initial?.decision" class="field-title">模拟依据
+            <PanelSelect label="模拟依据" v-model="source" :options="sources" @change="model=values(initial)"/>
+          </div>
           <div class="pair">
-            <label>智能节点<select required v-model="model.node" :disabled="source!=='manual'">
-              <option v-for="n in nodes" :key="n.id" :value="n.id">{{n.name}}</option>
-            </select></label>
-            <label v-if="device">北京时间<select v-model="model.hour"><option v-for="i in 12" :key="i" :value="(i-1)*2">{{(i-1)*2}} 至 {{i*2}} 时</option></select></label>
+            <div class="field-title">智能节点
+              <PanelSelect label="智能节点" v-model="model.node" :disabled="source!=='manual'" :options="nodes.map(n=>({value:n.id,label:n.name}))"/>
+            </div>
+            <div v-if="device" class="field-title">北京时间
+              <PanelSelect label="北京时间" v-model="model.hour" :options="times"/>
+            </div>
             <label v-else>个人达标线<input type="number" required min="60" max="92" v-model.number="model.threshold"></label>
           </div>
           <label>视频码率 · Mbps · {{band}}<input type="number" required min="0" max="100000" step="any" v-model.number="model.target" :readonly="device"></label>
@@ -90,6 +95,18 @@ async function run(){
               <label v-if="!device||key==='replay'||key==='retry'"><input type="checkbox" v-model="model[key]">{{label}}</label>
             </template>
           </div>
+          <template v-if="source==='manual'">
+            <div class="pair">
+              <div class="field-title">网络策略
+                <PanelSelect label="网络策略" v-model="model.networkMode" :options="[{value:'auto',label:'自动分流'},{value:'direct',label:'固定直连'},{value:'vps',label:'固定 VPS'}]"/>
+              </div>
+              <label class="custom"><input type="checkbox" v-model="model.customCost">模拟月度额度</label>
+            </div>
+            <div class="pair" v-if="model.customCost">
+              <label>已用流量（GB）<input type="number" min="0" required step="any" v-model.number="model.used"></label>
+              <label>月度额度（GB）<input type="number" min="0.01" max="1000000000" required step="any" v-model.number="model.quota"></label>
+            </div>
+          </template>
           <button class="primary"><Icon name="play"/>{{pending?'模拟中…':'运行模拟'}}</button>
         </fieldset>
       </form>
@@ -108,7 +125,8 @@ fieldset {display:grid;gap:16px}
 .score-table span {color:var(--muted)}
 .flags {display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .flags label {display:flex;align-items:center;gap:9px;cursor:pointer}
-.flags input {accent-color:var(--gold);width:17px;height:17px;margin:0;flex:none}
+.custom {display:flex;align-items:center;gap:8px;align-self:end;min-height:45px}
+.custom input,.flags input {accent-color:var(--gold);width:17px;height:17px;margin:0;flex:none}
 .waiting {min-height:230px;display:grid;place-items:center;align-content:center;gap:12px;border-radius:16px;background:var(--subtle);color:var(--muted)}
 .waiting svg {width:34px;height:34px;color:var(--gold)}
 aside :deep(dl) {grid-template-columns:1fr 1fr}

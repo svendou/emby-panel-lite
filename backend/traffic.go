@@ -70,7 +70,12 @@ func (s *Server) traffic(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 500, err)
 		return
 	}
-	jsonOut(w, map[string]any{"today": bytesToGB(todayBytes), "month": bytesToGB(monthBytes), "quota": 1500, "requests": todayRequests, "daily": daily})
+	budget, err := loadBudget(s.db, time.Now())
+	if err != nil {
+		jsonErr(w, 500, err)
+		return
+	}
+	jsonOut(w, map[string]any{"today": bytesToGB(todayBytes), "month": bytesToGB(monthBytes), "quota": budget.Quota, "budget": budget, "requests": todayRequests, "daily": daily})
 }
 
 func bytesToGB(bytes int64) float64 { return float64(bytes) / (1024 * 1024 * 1024) }
@@ -100,6 +105,11 @@ func (s *Server) writeTraffic(nodeID, bytes int64, media bool) error {
 		return err
 	}
 	if _, err = tx.Exec(`UPDATE nodes SET traffic_gb=traffic_gb+?,updated_at=CURRENT_TIMESTAMP WHERE id=?`, bytesToGB(bytes), nodeID); err != nil {
+		return err
+	}
+	// Record the cost once even when the events table spills into daily aggregates.
+	if _, err = tx.Exec(`INSERT INTO traffic_month SELECT strftime('%Y-%m','now'),? FROM nodes WHERE id=?
+ ON CONFLICT(month) DO UPDATE SET bytes=bytes+excluded.bytes`, bytes, nodeID); err != nil {
 		return err
 	}
 	if media {

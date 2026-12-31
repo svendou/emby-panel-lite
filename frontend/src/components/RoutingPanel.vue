@@ -31,6 +31,7 @@ function verdict(r,live){
   if(r.Status==='loading_stall')return r.LogOnly||r.Route!=='direct'?'疑似加载卡顿':'疑似加载卡顿 · 25% 权重'
   if(r.LogOnly)return '仅记录，不参与学习'
   if(!r.Route)return '线路未确认'
+  if(r.Reason==='network')return '网络指定'+mediaRoute(r.Route).label
   if(r.Reason==='manual')return '设备指定'+mediaRoute(r.Route).label
   if(r.Recommendation==='both_failed')return '双线路异常'
   if(r.Provisional)return '参考分'
@@ -191,7 +192,7 @@ onUnmounted(()=>{
     <dialog ref="dialog" @close="target=null" class="delete" aria-labelledby="clear-learning">
       <div class="dialog-inner">
         <h2 id="clear-learning">清除学习记录？</h2>
-        <p>将删除「{{target?.name}}」{{target?.scope==='device'?'设备 '+shortId(target.device):'所有设备'}}的评分、学习记录及设备设置，无法恢复。</p>
+        <p>将删除「{{target?.name}}」{{target?.scope==='device'?'设备 '+shortId(target.device):'所有设备'}}的评分、学习记录及设备设置{{target?.scope==='device'?'':'和网络设置'}}，无法恢复。</p>
         <div class="actions">
           <button class="soft" autofocus @click="dialog.close()">取消</button>
           <button class="destructive" :disabled="pending" @click="clearLearning">确认清除</button>
