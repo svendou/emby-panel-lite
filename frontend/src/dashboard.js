@@ -52,7 +52,7 @@ export function useDashboard({api,auth,view,working,flash}) {
       traffic.value=t
       settings.value=s
       health.value=h
-      setViewZone(h.viewZone)
+      setViewZone(h.viewZone,h.time,h.zoneOffsets)
       if (initial || view.value!=='settings') host.value=s.publicHost
       last.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})
       error.value=''
@@ -62,5 +62,15 @@ export function useDashboard({api,auth,view,working,flash}) {
       if(token===generation){ refreshing.value=false; schedule() }
     }
   }
-  return {schedule,refresh,cancelRefresh,clearDashboard,resetAttempts,nodes,refreshing,traffic,settings,health,host,last,error}
+  async function saveBudget(Quota){
+    const budget=await api('/api/routing/budget','PUT',{Quota},{'X-Panel-Action':'budget'})
+    if(auth.value){
+      // Invalidate any poll started before the PUT, including on a tab change.
+      cancelRefresh()
+      traffic.value={...traffic.value,month:budget.Used,quota:budget.Quota,budget}
+      refresh()
+    }
+    return budget
+  }
+  return {schedule,refresh,saveBudget,cancelRefresh,clearDashboard,resetAttempts,nodes,refreshing,traffic,settings,health,host,last,error}
 }

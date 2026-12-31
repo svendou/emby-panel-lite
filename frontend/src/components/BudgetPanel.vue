@@ -1,12 +1,12 @@
 <script setup>
-import {computed,ref,onMounted} from 'vue'
+import {computed,ref,watch} from 'vue'
 import Icon from './Icon.vue'
-const props=defineProps({api:Function})
-const emit=defineEmits(['saved'])
-const data=ref(),preset=ref(0),custom=ref(''),pending=ref(false),error=ref(''),saved=ref(false)
+const props=defineProps({data:Object,save:Function,refreshing:Boolean})
+defineEmits(['refresh'])
+const preset=ref(0),custom=ref(''),pending=ref(false),error=ref(''),saved=ref(false)
 const presets=[0,500,1000,1500,2000]
 const quota=computed(()=>custom.value===''?preset.value:custom.value)
-const percent=computed(()=>data.value.Quota?data.value.Used/data.value.Quota*100:0)
+const percent=computed(()=>props.data.Quota?props.data.Used/props.data.Quota*100:0)
 const format=v=>v>0&&v<.01?'<0.01':v.toLocaleString('zh-CN',{maximumFractionDigits:2})
 const quotaText=v=>v<.01?String(v):v.toLocaleString('zh-CN',{maximumFractionDigits:10})
 function choose(value){
@@ -14,28 +14,31 @@ function choose(value){
  custom.value=presets.includes(value)?'':value
  saved.value=false
 }
-async function load(save=false){
+watch(()=>props.data,(next,previous)=>{
+ if(!next||pending.value)return
+ // Preserve an unsaved preset or custom amount while refreshing totals.
+ if(!previous || (quota.value===previous.Quota && next.Quota!==previous.Quota))choose(next.Quota)
+},{immediate:true})
+async function submit(){
+ if(pending.value)return
  pending.value=true
  error.value=''
  saved.value=false
  try{
-  const url='/api/routing/budget'
-  data.value=save?await props.api(url,'PUT',{Quota:quota.value},{'X-Panel-Action':'budget'}):await props.api(url)
-  choose(data.value.Quota)
-  saved.value=save
-  if(save)emit('saved')
+  const result=await props.save(quota.value)
+  choose(result.Quota)
+  saved.value=true
  }catch(e){error.value=e.message}
  finally{pending.value=false}
 }
-onMounted(()=>load())
 </script>
 <template>
   <section class="card budget" aria-label="月度流量额度">
     <div class="meter">
       <header>
         <h2><Icon name="traffic"/>月度流量额度</h2>
-        <button class="icon" aria-label="刷新额度" title="刷新额度" :disabled="pending" @click="load()">
-          <Icon name="refresh" :class="{spin:pending}"/>
+        <button class="icon" aria-label="刷新额度" title="刷新额度" :disabled="pending||refreshing" @click="$emit('refresh')">
+          <Icon name="refresh" :class="{spin:refreshing}"/>
         </button>
       </header>
       <div v-if="data" class="reading">
@@ -49,7 +52,7 @@ onMounted(()=>load())
         <span>{{format(percent)}}%</span>
       </div>
     </div>
-    <form @submit.prevent="load(true)">
+    <form @submit.prevent="submit">
       <fieldset :disabled="pending||!data">
         <div class="presets" role="group" aria-label="月度额度">
           <button v-for="q in presets" :key="q" type="button" :aria-label="q?q+' GB':'不限'" :aria-pressed="custom===''&&preset===q" @click="choose(q)">

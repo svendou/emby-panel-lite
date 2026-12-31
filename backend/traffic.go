@@ -36,7 +36,7 @@ func (w *countingResponseWriter) Flush() {
 func (w *countingResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (s *Server) traffic(w http.ResponseWriter, r *http.Request) {
-	var todayBytes, monthBytes, todayRequests int64
+	var todayBytes, todayRequests int64
 	now := time.Now().UTC()
 	date := now.Format("2006-01-02")
 	tx, err := s.db.Begin()
@@ -46,11 +46,11 @@ func (s *Server) traffic(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	rows, err := tx.Query(`WITH RECURSIVE days(day) AS (
- SELECT min(date(?1,'start of month'), date(?1,'-6 days')) UNION ALL SELECT date(day,'+1 day') FROM days WHERE day<?1
+ SELECT date(?1,'-6 days') UNION ALL SELECT date(day,'+1 day') FROM days WHERE day<?1
  ), totals AS (
- SELECT date(created_at) day,sum(bytes) b,count(*) n FROM traffic_events WHERE created_at>=min(date(?1,'start of month'),date(?1,'-6 days')) GROUP BY date(created_at)
- UNION ALL SELECT day,bytes,requests FROM traffic_daily WHERE day>=min(date(?1,'start of month'),date(?1,'-6 days')))
- SELECT days.day,coalesce(sum(b),0),coalesce(sum(n),0),days.day>=date(?1,'start of month'),days.day>=date(?1,'-6 days')
+ SELECT date(created_at) day,sum(bytes) b,count(*) n FROM traffic_events WHERE created_at>=date(?1,'-6 days') GROUP BY date(created_at)
+ UNION ALL SELECT day,bytes,requests FROM traffic_daily WHERE day>=date(?1,'-6 days'))
+ SELECT days.day,coalesce(sum(b),0),coalesce(sum(n),0)
  FROM days LEFT JOIN totals USING(day) GROUP BY days.day ORDER BY days.day`, date)
 	if err != nil {
 		jsonErr(w, 500, err)
@@ -61,18 +61,11 @@ func (s *Server) traffic(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var day string
 		var bytes int64
-		var month, week bool
-		if err := rows.Scan(&day, &bytes, &todayRequests, &month, &week); err != nil {
+		if err := rows.Scan(&day, &bytes, &todayRequests); err != nil {
 			jsonErr(w, 500, err)
 			return
 		}
-		if month {
-			monthBytes += bytes
-		}
 		todayBytes = bytes
-		if !week {
-			continue
-		}
 		daily = append(daily, map[string]any{"date": day, "gb": bytesToGB(bytes)})
 	}
 	if err := rows.Err(); err != nil {
@@ -108,16 +101,16 @@ func (s *Server) traffic(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 500, err)
 		return
 	}
-	if err = tx.Commit(); err != nil {
-		jsonErr(w, 500, err)
-		return
-	}
-	budget, err := loadBudget(s.db, now)
+	budget, err := loadBudget(tx, now)
 	if err != nil {
 		jsonErr(w, 500, err)
 		return
 	}
-	jsonOut(w, map[string]any{"today": bytesToGB(todayBytes), "month": bytesToGB(monthBytes), "quota": budget.Quota, "budget": budget, "requests": todayRequests, "daily": daily, "hourly": hourly, "unassigned": bytesToGB(max(int64(0), todayBytes-covered))})
+	if err = tx.Commit(); err != nil {
+		jsonErr(w, 500, err)
+		return
+	}
+	jsonOut(w, map[string]any{"today": bytesToGB(todayBytes), "month": budget.Used, "quota": budget.Quota, "budget": budget, "requests": todayRequests, "daily": daily, "hourly": hourly, "unassigned": bytesToGB(max(int64(0), todayBytes-covered))})
 }
 
 func bytesToGB(bytes int64) float64 { return float64(bytes) / (1024 * 1024 * 1024) }

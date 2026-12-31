@@ -75,3 +75,25 @@ func (st *policyState) useZone() {
 		st.Effects[i].Feedback = 0
 	}
 }
+
+type zoneOffset struct {
+	From    int64 `json:"from"`
+	Seconds int   `json:"seconds"`
+}
+
+// Include retained history and upcoming transitions for long-lived tabs.
+// Browser time zone databases may predate the configured zone.
+func zoneOffsets(now time.Time, loc *time.Location) []zoneOffset {
+	at, until := now.In(loc).AddDate(0, 0, -182), now.AddDate(1, 0, 0)
+	var out []zoneOffset
+	for at.Before(until) && len(out) < 16 {
+		_, seconds := at.Zone()
+		out = append(out, zoneOffset{at.Unix(), seconds})
+		_, end := at.ZoneBounds()
+		if end.IsZero() || !end.After(at) {
+			break
+		}
+		at = end
+	}
+	return out
+}

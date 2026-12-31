@@ -68,3 +68,23 @@ func TestViewZoneLearningIsolation(t *testing.T) {
 		t.Fatal(st)
 	}
 }
+
+func TestZoneOffsetTransitions(t *testing.T) {
+	now := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
+	for _, zone := range []string{"UTC", "Asia/Kathmandu", "America/New_York", "Australia/Lord_Howe"} {
+		loc, err := routingZone(zone)
+		mustOK(t, err)
+		offsets := zoneOffsets(now, loc)
+		for at := now.AddDate(0, 0, -181); at.Before(now.AddDate(0, 11, 0)); at = at.Add(time.Hour) {
+			got := 999999
+			for _, o := range offsets {
+				if o.From <= at.Unix() {
+					got = o.Seconds
+				}
+			}
+			if _, want := at.In(loc).Zone(); got != want {
+				t.Fatalf("%s %s: %d != %d", zone, at, got, want)
+			}
+		}
+	}
+}

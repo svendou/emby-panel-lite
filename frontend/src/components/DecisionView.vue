@@ -1,6 +1,6 @@
 <script setup>
 import {computed} from 'vue'
-import {reason} from '../decisions'
+import {reason,modes} from '../decisions'
 import {mediaRoute} from '../history'
 const props=defineProps({decision:{type:Object,required:true},reference:Object})
 const scopes={device:'同设备同网络的其他码率',network:'同网络',slot:'同节点同时段',node:'同节点'}
@@ -26,7 +26,7 @@ const average=v=>v.Count?v.Average+' 分 · '+v.Count+' 次':'暂无样本'
       <div v-if="facts.Verified"><dt>同组中转改善率</dt><dd>{{Math.round(facts.Helped/facts.Verified*100)}}% · {{facts.Helped}} / {{facts.Verified}}</dd></div>
       <div v-if="facts.Reserved"><dt>起播预留</dt><dd>{{Number(facts.Reserved.toFixed(2))}} Mbps</dd></div>
       <div v-if="facts.Period"><dt>时段学习</dt><dd>{{facts.Period.Span}} 小时 · {{facts.Period.Days?facts.Period.Rate+'% 异常':'暂无样本'}}</dd></div>
-      <div v-if="facts.NetworkMode && facts.NetworkMode!=='auto'"><dt>网络策略</dt><dd>{{facts.NetworkMode==='vps'?'固定 VPS':'固定直连'}}</dd></div>
+      <div v-if="facts.NetworkMode && facts.NetworkMode!=='auto'"><dt>网络策略</dt><dd>{{modes[facts.NetworkMode]}}</dd></div>
       <template v-if="cold">
         <div><dt>冷启动参考</dt><dd>{{scopes[cold.Scope]}}</dd></div>
         <div><dt>参考直连</dt><dd>{{mean(cold.DirectMean)}} 分 · {{cold.Direct}} 次</dd></div>

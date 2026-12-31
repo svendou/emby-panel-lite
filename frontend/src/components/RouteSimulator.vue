@@ -1,4 +1,5 @@
 <script setup>
+import {modeOptions} from '../decisions'
 import {currentSlot,zoneLabel} from '../viewZone'
 import {computed,ref,watch} from 'vue'
 import DecisionView from './DecisionView.vue'
@@ -94,7 +95,7 @@ async function run(){
           </div>
           <template v-if="source==='manual'">
               <div class="field-title">网络策略
-                <PanelSelect label="网络策略" v-model="model.networkMode" :options="[{value:'auto',label:'自动分流'},{value:'direct',label:'固定直连'},{value:'vps',label:'固定 VPS'}]"/>
+                <PanelSelect label="网络策略" v-model="model.networkMode" :options="modeOptions"/>
               </div>
           </template>
           <button class="primary"><Icon name="play"/>{{pending?'模拟中…':'运行模拟'}}</button>

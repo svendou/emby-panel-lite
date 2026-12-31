@@ -1,4 +1,5 @@
 <script setup>
+import {modes} from '../decisions'
 import {useId} from 'vue'
 import Icon from './Icon.vue'
 const mode=defineModel()
@@ -9,7 +10,7 @@ const name=useId()
   <fieldset :disabled="disabled">
     <legend>线路策略</legend>
     <div class="segments strategy">
-      <label v-for="(title,k) in {auto:'自动分流',direct:'固定直连',vps:'固定 VPS'}" :key="k">
+      <label v-for="(title,k) in modes" :key="k">
         <input type="radio" v-model="mode" :name="name" :value="k">
         <span><Icon v-if="mode===k" name="check"/>{{title}}</span>
       </label>

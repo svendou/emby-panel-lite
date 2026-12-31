@@ -60,7 +60,8 @@ func (s *Server) nodeShape(n Node) Node {
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	jsonOut(w, map[string]any{"ok": true, "database": "sqlite", "proxy": os.Getenv("PROXY_ADDR") != "", "version": version, "viewZone": viewZone.String(), "time": time.Now().UTC()})
+	now := time.Now().UTC()
+	jsonOut(w, map[string]any{"ok": true, "database": "sqlite", "proxy": os.Getenv("PROXY_ADDR") != "", "version": version, "viewZone": viewZone.String(), "time": now, "zoneOffsets": zoneOffsets(now, viewZone)})
 }
 
 func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {

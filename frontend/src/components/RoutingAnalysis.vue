@@ -1,5 +1,5 @@
 <script setup>
-import {viewZone,zoneLabel} from '../viewZone'
+import {formatViewTime,zoneLabel} from '../viewZone'
 import {computed,onMounted,ref} from 'vue'
 import PanelSelect from './PanelSelect.vue'
 import DecisionView from './DecisionView.vue'
@@ -24,7 +24,7 @@ function size(n){
  const i=n>=2**40?4:n>=2**30?3:n>=2**20?2:n>=1024?1:0
  return Number((n/1024**i).toFixed(1))+' '+['B','KB','MB','GB','TB'][i]
 }
-const date=t=>new Date(t*1000).toLocaleString('zh-CN',{timeZone:viewZone.value,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})
+const date=t=>formatViewTime(t,{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})
 const daily=computed(()=>data.value.Days[dateIndex.value])
 const series=computed(()=>['Direct','Relay'].map((key,i)=>{
  const points=data.value.Days.map((d,j)=>d[key].Scored?{x:100*j/6,y:100-d[key].Score/d[key].Scored}:null)

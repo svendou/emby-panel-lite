@@ -1,5 +1,5 @@
 <script setup>
-import {viewZone,zoneLabel} from '../viewZone'
+import {viewZone,zoneLabel,formatViewTime} from '../viewZone'
 import {ref,watch,computed,onMounted,onUnmounted} from 'vue'
 import Icon from './Icon.vue'
 import {mediaRoute,useHistory} from '../history'
@@ -37,7 +37,7 @@ function verdict(r,live){
   if(r.Score<0)return ''
   return r.Recommendation==='vps'?'建议 VPS':'建议直连'
 }
-const time=n=>n?new Date(n*1000).toLocaleString('zh-CN',{hour12:false,timeZone:viewZone.value}):'等待首次清理'
+const time=n=>n?formatViewTime(n):'等待首次清理'
 const slot=h=>h+'–'+(h+2)+' 时'
 const fmt=n=>n?n.toFixed(1)+' 秒':'—'
 const mb=n=>(n/1048576).toFixed(1)+' MB'

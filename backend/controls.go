@@ -12,7 +12,7 @@ type budgetState struct {
 	Quota, Used float64
 }
 
-func loadBudget(db *sql.DB, t time.Time) (budgetState, error) {
+func loadBudget(db interface{ QueryRow(string, ...any) *sql.Row }, t time.Time) (budgetState, error) {
 	var b budgetState
 	var used int64
 	err := db.QueryRow("SELECT quota,coalesce((SELECT bytes FROM traffic_month WHERE month=?),0) FROM route_budget WHERE id=1", t.UTC().Format("2006-01")).Scan(&b.Quota, &used)

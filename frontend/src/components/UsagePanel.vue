@@ -1,5 +1,5 @@
 <script setup>
-import {viewZone,zoneLabel} from '../viewZone'
+import {formatViewTime,zoneLabel} from '../viewZone'
 import {onMounted} from 'vue'
 import {mediaRoute,useHistory} from '../history'
 import PanelSelect from './PanelSelect.vue'
@@ -9,7 +9,7 @@ import {playback} from '../playback'
 const props=defineProps({api:Function,nodes:Array})
 const {pages,filter,data,pending,error,load}=useHistory(props.api,'/api/usage','items')
 const state={playing:'已上报播放',paused:'已暂停',stopped:'已停止',failed:'播放失败',request:'媒体请求',idle:'上报中断'}
-const date=seconds=>new Date(seconds*1000).toLocaleString('zh-CN',{hour12:false,timeZone:viewZone.value,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'})
+const date=t=>formatViewTime(t,{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'})
 onMounted(()=>load())
 </script>
 <template>

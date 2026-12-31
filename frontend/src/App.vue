@@ -40,7 +40,7 @@ function accountError(text){
   else flash(text)
 }
 const api=useApi({needCode,reset,message})
-const {schedule,refresh,cancelRefresh,clearDashboard,resetAttempts,nodes,refreshing,traffic,settings,health,host,last,error}=useDashboard({api,auth,view,working,flash})
+const {schedule,refresh,saveBudget,cancelRefresh,clearDashboard,resetAttempts,nodes,refreshing,traffic,settings,health,host,last,error}=useDashboard({api,auth,view,working,flash})
 const insecure = !window.isSecureContext
 const enabled = computed(() => nodes.value.filter(n=>n.enabled))
 const online = computed(() => enabled.value.filter(n=>n.status==='online').length)
@@ -284,7 +284,7 @@ onUnmounted(()=>{
           </div>
         </section>
         <TrafficChart v-if="view==='overview'||view==='traffic'" :traffic="traffic" :size="size" :overview="view==='overview'" @details="view='traffic'"/>
-        <BudgetPanel v-if="view==='traffic'" :api="api" @saved="refresh()"/>
+        <BudgetPanel v-if="view==='traffic'" :data="traffic.budget" :save="saveBudget" :refreshing="refreshing" @refresh="refresh()"/>
         <section v-if="view==='traffic' && nodes.length" class="card chart media-usage">
           <h2>节点播放流量</h2>
           <div v-for="node in nodes" :key="node.id" class="line">

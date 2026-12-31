@@ -107,3 +107,23 @@ func TestRetiredBudgetDoesNotOverrideRoutes(t *testing.T) {
 		t.Fatal(result)
 	}
 }
+
+func TestTrafficLedgerSurvivesNodeRemoval(t *testing.T) {
+	s, _ := routingTest(t)
+	mustOK(t, s.writeTraffic(1, 10*1024*1024*1024, true))
+	read := func(today float64) {
+		t.Helper()
+		var out struct {
+			Month, Today float64
+			Budget       budgetState
+		}
+		mustOK(t, json.Unmarshal([]byte(request(t, s.traffic, "GET", "/api/traffic", "", 200)), &out))
+		if out.Month != 10 || out.Month != out.Budget.Used || out.Today != today {
+			t.Fatalf("%+v", out)
+		}
+	}
+	read(10)
+	_, err := s.db.Exec("DELETE FROM nodes WHERE id=1")
+	mustOK(t, err)
+	read(0)
+}

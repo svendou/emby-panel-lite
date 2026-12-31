@@ -1,5 +1,6 @@
 <script setup>
-import {viewZone} from '../viewZone'
+import {modes} from '../decisions'
+import {formatViewTime as date} from '../viewZone'
 import {ref,computed,onMounted} from 'vue'
 import PanelSelect from './PanelSelect.vue'
 import RouteModes from './RouteModes.vue'
@@ -7,8 +8,6 @@ import Icon from './Icon.vue'
 const props=defineProps({api:Function,nodes:Array})
 const rows=ref([]),filter=ref(0),pending=ref(false),error=ref(''),notice=ref(''),page=ref(0),more=ref(false)
 const names=computed(()=>new Map(props.nodes.map(n=>[n.id,n.name])))
-const date=t=>new Date(t*1000).toLocaleString('zh-CN',{hour12:false,timeZone:viewZone.value})
-const labels={auto:'自动分流',direct:'固定直连',vps:'固定 VPS'}
 async function load(next=page.value){
  pending.value=true
  error.value=notice.value=''
@@ -55,7 +54,7 @@ onMounted(()=>load())
         <summary class="env-row">
           <b>{{p.Alias||p.Network.slice(0,8)}}</b>
           <span>{{names.get(p.Node)}}</span><span>{{p.Devices}} 台设备</span><span>{{p.Groups}} 个分组</span>
-          <span>{{labels[p.Mode]}}</span><span>{{date(p.Last)}}</span><Icon name="down"/>
+          <span>{{modes[p.Mode]}}</span><span>{{date(p.Last)}}</span><Icon name="down"/>
         </summary>
         <form @submit.prevent="save(p)">
           <label>网络备注 · {{p.Network.slice(0,8)}}<input :disabled="pending" v-model="p.name" maxlength="32" placeholder="例如 家庭宽带"></label>
