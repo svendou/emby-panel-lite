@@ -587,15 +587,8 @@ func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bo
 		f := rt.facts(a, &st, t, rt.probing(a.key))
 		f.NetworkMode, f.Override = policy.NetworkMode, policy.Override
 		f.Retry = !(recent && (changed || stopped.completed)) && t.Before(retry.until) && (!a.QuickReplay || stopped.route == "direct" && stopped.key == a.key && retry.row == stopped.row)
-		decision := chooseRoute(f)
-		if decision.Reason == "default" && st.LastDirect == 0 && a.Verified == 0 {
-			var hint *coldHint
-			rt.outside(func() { hint, f.Cold = rt.coldStart(a, t) })
-			a.Cold = hint
-			// A different node can reserve bandwidth while the cold cohort loads.
-			f.Upload, f.Reserved = rt.upload.mbps(t), rt.reserved(t)
-			decision = chooseRoute(f)
-		}
+		decision := rt.chooseForGroup(a, &st, f, t)
+		a.Cold = decision.Reference
 		if decision.Reason == "retry" {
 			a.previous = retry
 			a.PreviousScore = &a.previous.score

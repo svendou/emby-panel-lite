@@ -102,7 +102,7 @@ async function run(){
       </form>
       <aside aria-live="polite">
         <p v-if="error" role="alert">{{error}}</p>
-        <DecisionView v-if="result" :decision="result"/>
+        <DecisionView v-if="result" :decision="result" :reference="source==='history'?initial?.decision?.Reference:undefined"/>
         <div v-else class="waiting"><Icon name="route"/><b>{{pending?'正在计算':'等待模拟'}}</b></div>
       </aside>
     </div>

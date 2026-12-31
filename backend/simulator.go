@@ -82,12 +82,17 @@ func (rt *router) simulateAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.describe(&st, now)
+		var policy decisionFacts
+		rt.networkPolicy(&policy, a.Node, a.Network)
+		override := rt.deviceMode(v.Node, device)
 		rt.mu.Lock()
-		probing := rt.probing(v.Key)
-		f = rt.facts(&a, &st, now, probing)
+		facts := rt.facts(&a, &st, now, rt.probing(v.Key))
+		facts.NetworkMode, facts.Override = policy.NetworkMode, override
+		facts.Replay, facts.Retry = v.Replay, v.Retry
+		decision := rt.chooseForGroup(&a, &st, facts, now)
 		rt.mu.Unlock()
-		rt.networkPolicy(&f, a.Node, a.Network)
-		f.Override = rt.deviceMode(v.Node, device)
+		jsonOut(w, decision)
+		return
 	}
 	if f.NetworkMode != "" && !validMode(f.NetworkMode) {
 		http.Error(w, "模拟设置无效", 400)

@@ -16,6 +16,7 @@ type decisionFacts struct {
 	Override                                                  string
 }
 type routeDecision struct {
+	Reference     *coldHint `json:",omitempty"`
 	Facts         decisionFacts
 	Route, Reason string
 	Steps         []string
@@ -129,4 +130,19 @@ func (st *policyState) prepare(slot int, t time.Time) {
 		st.ProbeAfter = 0
 	}
 	st.confirmWatches(t)
+}
+
+// Called under rt.mu. Both device simulations and live selection use the
+// same cold-start eligibility and refresh the load after reading SQLite.
+func (rt *router) chooseForGroup(a *attempt, st *policyState, f decisionFacts, t time.Time) routeDecision {
+	decision := chooseRoute(f)
+	if decision.Reason != "default" || st.LastDirect != 0 || a.Verified != 0 {
+		return decision
+	}
+	var hint *coldHint
+	rt.outside(func() { hint, f.Cold = rt.coldStart(a, t) })
+	f.Upload, f.Reserved = rt.upload.mbps(t), rt.reserved(t)
+	decision = chooseRoute(f)
+	decision.Reference = hint
+	return decision
 }

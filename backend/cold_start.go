@@ -24,11 +24,12 @@ type coldSample struct {
 type coldHint struct {
 	Scope                 string
 	Direct, Relay         int
-	DirectMean, RelayMean int
+	DirectMean, RelayMean float64
 }
 type cohort struct {
 	coldHint
-	devices, titles map[string]bool
+	directSum, relaySum int
+	devices, titles     map[string]bool
 }
 
 func (g *cohort) add(v coldSample) {
@@ -40,10 +41,10 @@ func (g *cohort) add(v coldSample) {
 	g.titles[v.Title] = true
 	if v.Route == "direct" {
 		g.Direct++
-		g.DirectMean += v.Score
+		g.directSum += v.Score
 	} else {
 		g.Relay++
-		g.RelayMean += v.Score
+		g.relaySum += v.Score
 	}
 }
 
@@ -100,9 +101,11 @@ func (rt *router) coldStart(a *attempt, t time.Time) (*coldHint, bool) {
 			continue
 		}
 		g.Scope = name
-		g.DirectMean /= g.Direct
-		g.RelayMean /= g.Relay
-		return &g.coldHint, g.DirectMean < 70 && g.RelayMean >= initialThreshold && g.RelayMean-g.DirectMean >= 20+i*5
+		g.DirectMean = float64(g.directSum) / float64(g.Direct)
+		g.RelayMean = float64(g.relaySum) / float64(g.Relay)
+		// Compare exact rational means. Rounding is strictly for display.
+		lead := g.relaySum*g.Direct - g.directSum*g.Relay
+		return &g.coldHint, g.directSum < 70*g.Direct && g.relaySum >= initialThreshold*g.Relay && lead >= (20+i*5)*g.Direct*g.Relay
 	}
 	return nil, false
 }

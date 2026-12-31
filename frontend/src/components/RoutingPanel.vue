@@ -23,7 +23,6 @@ const groups=computed(()=>props.decisions?[{title:'决策记录',rows:data.value
 const dialog=ref(null),target=ref(null)
 const phase={loading:'加载中',playing:'播放中',paused:'已暂停',silent:'上报中断',stopped:'已停止',stall:'疑似卡顿',failed:'失败'}
 const status={loading_stall:'疑似加载卡顿',insufficient:'信息不足',unknown:'加载中',pending:'等待选路',unrouted:'线路未确认',suspected_stall:'疑似卡顿',observe:'观察中',healthy:'达标',degraded:'降级',failed:'请求失败',short_play_ignored:'历史短播'}
-const scope={device:'同设备同网络的其他码率',network:'同网络',slot:'同节点同时段',node:'同节点'}
 function verdict(r,live){
   if(r.Isolated)return '疑似片源异常，暂不参与学习'
   if(r.Phase==='paused')return '已暂停，保留原线路'
@@ -131,7 +130,7 @@ onUnmounted(()=>{
               <Icon name="down"/>
             </summary>
             <div class="expanded">
-            <DecisionView v-if="r.Decision" :decision="r.Decision"/>
+            <DecisionView v-if="r.Decision" :decision="r.Decision" :reference="r.Cold"/>
             <p v-else-if="r.Route">{{reason[r.Reason]}}</p>
             <div class="decision-status">
               <b>{{status[r.Status]||'状态未知'}}</b>
@@ -179,7 +178,6 @@ onUnmounted(()=>{
                   <div v-if="r.ProbeAfter"><dt>允许试播</dt><dd>{{time(r.ProbeAfter)}}</dd></div>
                 </template>
               </dl>
-              <p v-if="r.Cold">冷启动 · {{scope[r.Cold.Scope]}} · 直连 {{r.Cold.DirectMean}} 分（{{r.Cold.Direct}} 次） · VPS {{r.Cold.RelayMean}} 分（{{r.Cold.Relay}} 次）</p>
             </details>
         <div class="record-actions">
           <button v-if="r.Decision" class="link" @click="$emit('simulate',{node:r.Node,decision:r.Decision,hour:r.Slot})">带入模拟器</button>

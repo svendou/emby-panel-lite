@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -145,4 +146,42 @@ func TestDecisionPrecedence(t *testing.T) {
 	check("source_issue")
 	f.Override = "direct"
 	check("manual")
+}
+
+func TestDeviceSimulationUsesExactColdMeans(t *testing.T) {
+	for _, scores := range [][]int{{61, 61, 61, 85, 85, 85}, {65, 65, 65, 85, 85, 85}, {65, 66, 66, 85, 85, 85}} {
+		s, r := routingTest(t)
+		now := time.Now()
+		a := attempt{summary: summary{Node: 1, Device: "d", Network: "home", Source: "src", Band: "high"}}
+		a.key = r.stateKey(&a)
+		st := policyState{Group: playbackGroup{Network: "home", Source: "src", Band: "high"}}
+		raw, _ := json.Marshal(st)
+		_, err := s.db.Exec("INSERT INTO route_state VALUES(?,1,'d',?,?)", a.key, now.Unix(), string(raw))
+		mustOK(t, err)
+		for i, v := range scores {
+			way := "direct"
+			if i >= 3 {
+				way = "vps"
+			}
+			row := coldSample{Node: 1, Device: "d", Network: "home", Source: "src", Title: fmt.Sprint(i % 3), Confidence: "high", Score: v, Route: way, Band: "low", Phase: "stopped", Seconds: 600, Status: "observe"}
+			if i >= 3 {
+				row.Status = "healthy"
+			}
+			raw, _ := json.Marshal(row)
+			_, err = s.db.Exec("INSERT INTO playback_attempts(node,device,at,summary) VALUES(1,'d',?,?)", now.Unix()-400, string(raw))
+			mustOK(t, err)
+		}
+		var d routeDecision
+		mustOK(t, json.Unmarshal([]byte(centerRequest(t, r.simulateAPI, "POST", "simulate", scenario{Node: 1, Key: a.key, Hour: slot(now)}, 200)), &d))
+		if len(r.active) != 0 || len(r.retry) != 0 || len(r.replays) != 0 {
+			t.Fatal("simulation side effects")
+		}
+		b, _ := r.pick(mediaContext{identity{Node: 1, Device: "d", Item: "i", Session: "a", network: "home"}, "high"}, "src", now)
+		if d.Reference == nil || b.Cold == nil || *b.Cold != *d.Reference || b.Route != d.Route || b.Reason != d.Reason || (d.Route == "vps") != (scores[1] <= 65) {
+			t.Fatal(scores, d, b.Reason)
+		}
+		if scores[1] == 66 && d.Reference.DirectMean != 197.0/3 {
+			t.Fatal("truncated mean")
+		}
+	}
 }
