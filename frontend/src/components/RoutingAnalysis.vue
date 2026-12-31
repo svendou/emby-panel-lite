@@ -1,4 +1,5 @@
 <script setup>
+import {viewZone,zoneLabel} from '../viewZone'
 import {computed,onMounted,ref} from 'vue'
 import PanelSelect from './PanelSelect.vue'
 import DecisionView from './DecisionView.vue'
@@ -23,7 +24,7 @@ function size(n){
  const i=n>=2**40?4:n>=2**30?3:n>=2**20?2:n>=1024?1:0
  return Number((n/1024**i).toFixed(1))+' '+['B','KB','MB','GB','TB'][i]
 }
-const date=t=>new Date(t*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})
+const date=t=>new Date(t*1000).toLocaleString('zh-CN',{timeZone:viewZone.value,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})
 const daily=computed(()=>data.value.Days[dateIndex.value])
 const series=computed(()=>['Direct','Relay'].map((key,i)=>{
  const points=data.value.Days.map((d,j)=>d[key].Scored?{x:100*j/6,y:100-d[key].Score/d[key].Scored}:null)
@@ -178,7 +179,7 @@ onMounted(()=>load())
         <button :disabled="pending||!data.More" @click="load(page+1)">下一页</button>
       </div>
       <details class="help"><summary>统计口径</summary>
-        <p>按北京时间统计近七个自然日已归档的智能分流播放。仅记录的短播不计入次数，临时评分不计入均分。中转流量只含归档前可关联到这些会话的媒体字节。</p>
+        <p>按{{zoneLabel}}统计近七个自然日已归档的智能分流播放。仅记录的短播不计入次数，临时评分不计入均分。中转流量只含归档前可关联到这些会话的媒体字节。</p>
         <p>改善率只比较相同条件下直连转 VPS 的已验证配对。提高至少 10 分并达标或完播算改善。60 秒内再次重播会撤销改善，计入未明显改善，不参与平均分差。证据不足、待确认和疑似片源异常不参与改善率。</p>
         <p>分组按未明显改善次数排序，可展开查看近 24 小时最近 10 条中转决策。搜索支持设备及网络备注、匿名编号和片源编号，仅筛选下方分组。</p>
       </details>

@@ -1,10 +1,11 @@
 <script setup>
+import {currentSlot,zoneLabel} from '../viewZone'
 import {ref,computed,watch} from 'vue'
 import Icon from './Icon.vue'
 const props=defineProps({api:Function,node:Number,group:Object})
 const emit=defineEmits(['simulate'])
 const open=ref(false),slots=ref([]),error=ref('')
-const chosen=ref(Math.floor(new Date(Date.now()+28800000).getUTCHours()/2))
+const chosen=ref(currentSlot()/2)
 const current=computed(()=>slots.value[chosen.value])
 watch([open,()=>props.group.Key],async ([visible,key],_,cleanup)=>{
  if(!visible)return
@@ -29,7 +30,7 @@ const status=p=>p.Risk?'高风险':p.Recovered?'已恢复':!p.Days?'暂无样本
       <p v-if="error" role="alert">{{error}}</p>
       <div v-else-if="!current" class="diag-loading"></div>
       <template v-else>
-        <div class="line"><b>近 30 天 · 北京时间</b><span>直连异常率</span></div>
+        <div class="line"><b>近 30 天 · {{zoneLabel}}</b><span>直连异常率</span></div>
         <div class="hours">
           <button v-for="(p,i) in slots" :key="i" :aria-pressed="chosen===i" :class="{risk:p.Risk}" :aria-label="p.Hour+' 至 '+(p.Hour+2)+' 时 '+status(p)" @click="chosen=i">
             <b>{{p.Days?p.Rate+'%':'—'}}</b><span>{{stamp(p.Hour)}} 时</span>

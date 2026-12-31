@@ -130,6 +130,7 @@ func (rt *router) profileGroups(p *deviceProfile, now time.Time) error {
 		if json.Unmarshal([]byte(raw), &st) != nil {
 			continue
 		}
+		st.useZone()
 		g.playbackGroup = st.Group
 		p.Groups = append(p.Groups, g)
 		states = append(states, st)

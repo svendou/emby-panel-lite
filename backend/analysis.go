@@ -96,7 +96,7 @@ func (rt *router) analyze(ctx context.Context, f resultFilter, now time.Time) (r
 	for i := range out.Days {
 		out.Days[i].Date = time.Unix((first+int64(i))*86400, 0).UTC().Format("2006-01-02")
 	}
-	args := []any{now.Unix() - 60, first*86400 - 28800, now.Unix()}
+	args := []any{now.Unix() - 60, dayStart(first), now.Unix()}
 	scope := resultScope
 	if f.node != 0 {
 		scope += " AND node=?"
@@ -108,7 +108,16 @@ func (rt *router) analyze(ctx context.Context, f resultFilter, now time.Time) (r
 		return out, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, scope+`SELECT (at+28800)/86400 AS day,route,reason,`+resultColumns+` FROM events GROUP BY day,route,reason`, args...)
+	// SQLite has no per-query IANA zone. Bind the actual local boundaries
+	// without changing the indexed time range or the group query arguments.
+	dailyArgs := append([]any(nil), args...)
+	for i := int64(1); i < 7; i++ {
+		dailyArgs = append(dailyArgs, dayStart(first+i))
+	}
+	rows, err := tx.QueryContext(ctx, scope+`SELECT CASE
+ WHEN at<? THEN 0 WHEN at<? THEN 1 WHEN at<? THEN 2
+ WHEN at<? THEN 3 WHEN at<? THEN 4 WHEN at<? THEN 5 ELSE 6 END AS day,
+ route,reason,`+resultColumns+` FROM events GROUP BY day,route,reason`, dailyArgs...)
 	if err != nil {
 		return out, err
 	}
@@ -120,7 +129,7 @@ func (rt *router) analyze(ctx context.Context, f resultFilter, now time.Time) (r
 		if err := rows.Scan(append([]any{&day, &route, &reason}, c.fields()...)...); err != nil {
 			return out, err
 		}
-		d := &out.Days[day-first]
+		d := &out.Days[day]
 		if route == "direct" {
 			d.Direct.add(c)
 			out.Direct.add(c)

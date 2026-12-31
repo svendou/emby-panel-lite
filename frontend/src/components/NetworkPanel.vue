@@ -1,4 +1,5 @@
 <script setup>
+import {viewZone} from '../viewZone'
 import {ref,computed,onMounted} from 'vue'
 import PanelSelect from './PanelSelect.vue'
 import RouteModes from './RouteModes.vue'
@@ -6,7 +7,7 @@ import Icon from './Icon.vue'
 const props=defineProps({api:Function,nodes:Array})
 const rows=ref([]),filter=ref(0),pending=ref(false),error=ref(''),notice=ref(''),page=ref(0),more=ref(false)
 const names=computed(()=>new Map(props.nodes.map(n=>[n.id,n.name])))
-const date=t=>new Date(t*1000).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})
+const date=t=>new Date(t*1000).toLocaleString('zh-CN',{hour12:false,timeZone:viewZone.value})
 const labels={auto:'自动分流',direct:'固定直连',vps:'固定 VPS'}
 async function load(next=page.value){
  pending.value=true

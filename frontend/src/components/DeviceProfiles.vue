@@ -1,4 +1,5 @@
 <script setup>
+import {viewZone} from '../viewZone'
 import {ref,computed,onMounted} from 'vue'
 import PanelSelect from './PanelSelect.vue'
 import RouteModes from './RouteModes.vue'
@@ -10,7 +11,7 @@ const emit=defineEmits(['simulate'])
 const filter=ref(0),page=ref(0),more=ref(false),rows=ref([]),pending=ref(false),error=ref(''),notice=ref('')
 const names=computed(()=>new Map(props.nodes.map(n=>[n.id,n.name])))
 const modes={auto:'自动分流',direct:'固定直连',vps:'固定 VPS'}
-const date=t=>new Date(t*1000).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})
+const date=t=>new Date(t*1000).toLocaleString('zh-CN',{hour12:false,timeZone:viewZone.value})
 const short=s=>s?.slice(0,6)||'未知'
 const label=g=>[g.NetworkAlias||(g.Network?'网络 '+short(g.Network):''),band[g.Band],g.Source?'源 '+short(g.Source):''].filter(Boolean).join(' · ')||'暂无分组信息'
 const score=v=>v.Count?v.Average+' 分 / '+v.Count+' 次':'—'

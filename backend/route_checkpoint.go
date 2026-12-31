@@ -37,6 +37,7 @@ type savedProbe struct {
 	Until                 int64
 }
 type routeCheckpoint struct {
+	Zone    string
 	Lines   []savedLine
 	Retries []savedRetry
 	Stops   []savedStop
@@ -64,7 +65,7 @@ func (rt *router) checkpoint(t time.Time) error {
 	groups := map[int64]*routeCheckpoint{}
 	group := func(id int64) *routeCheckpoint {
 		if groups[id] == nil {
-			groups[id] = new(routeCheckpoint)
+			groups[id] = &routeCheckpoint{Zone: zoneKey()}
 		}
 		return groups[id]
 	}
@@ -140,6 +141,15 @@ func (rt *router) restoreCheckpoint(t time.Time) error {
 		}
 		var g routeCheckpoint
 		if json.Unmarshal(raw, &g) == nil {
+			if g.Zone != zoneKey() {
+				// Preserve retry and replay windows but never train a different time slot.
+				for i := range g.Retries {
+					g.Retries[i].Evidence.Paired = false
+				}
+				for i := range g.Stops {
+					g.Stops[i].Evidence.Paired = false
+				}
+			}
 			groups[id] = g
 		}
 	}

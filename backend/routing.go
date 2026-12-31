@@ -36,8 +36,6 @@ func (s strategy) learningMode() strategy {
 	return ""
 }
 
-var viewZone = time.FixedZone("UTC+8", 8*3600)
-
 // A request keeps its node's epoch until its final upstream callback.
 // retired is accessed under router.mu, alongside the learning state.
 type routeEpoch struct{ retired bool }
@@ -173,8 +171,8 @@ func (rt *router) source(u *url.URL) string {
 	host := sourceHost(u.Hostname())
 	return rt.hash(host, mediaPort(u))
 }
-func slot(t time.Time) int       { return t.In(viewZone).Hour() / 2 * 2 }
-func localDay(t time.Time) int64 { return (t.Unix() + 28800) / 86400 }
+func slot(t time.Time) int { return t.In(viewZone).Hour() / 2 * 2 }
+
 func (a *attempt) override() overrideKey {
 	return overrideKey{a.Node, a.Device, a.id.Item, a.Source, a.Band, a.Network}
 }
@@ -433,6 +431,7 @@ func (rt *router) reportTo(a *attempt, id identity, e observation, t time.Time) 
 }
 
 type policyState struct {
+	Zone                                     string `json:",omitempty"`
 	borrowed                                 *tolerance
 	period                                   *periodStats
 	Group                                    playbackGroup
@@ -456,6 +455,7 @@ func (rt *router) load(k string) policyState {
 	if rt.db.QueryRow("SELECT state FROM route_state WHERE k=?", k).Scan(&data) == nil {
 		json.Unmarshal([]byte(data), &st)
 	}
+	st.useZone()
 	return st
 }
 func (rt *router) stateKey(a *attempt) string {
@@ -464,7 +464,7 @@ func (rt *router) stateKey(a *attempt) string {
 
 // Transient outages cross clock boundaries. Long-term risk stays per slot.
 func (a *attempt) historyKey() string {
-	return fmt.Sprintf("%s/%d", a.key, a.Slot)
+	return fmt.Sprintf("%s/%d", periodKey(a.key), a.Slot)
 }
 func (rt *router) pick(m mediaContext, source string, t time.Time) (*attempt, bool) {
 	order := rt.order(m.Node)

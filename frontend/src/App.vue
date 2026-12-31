@@ -321,6 +321,7 @@ onUnmounted(()=>{
               <div><dt>数据库</dt><dd>SQLite</dd></div>
               <div><dt>面板版本</dt><dd>{{health.version}}</dd></div>
               <div><dt>节点数量</dt><dd>{{nodes.length}}</dd></div>
+              <div><dt>分流时区</dt><dd>{{health.viewZone||'Asia/Shanghai'}}</dd></div>
             </dl>
             <RoutingPanel storage :api="api"/>
             <p>导出节点和面板设置为 JSON，不含账号密码。完整迁移请使用脚本备份数据库，并单独保存凭据密钥。</p>

@@ -1,4 +1,5 @@
 import {ref} from 'vue'
+import {setViewZone} from './viewZone'
 
 export function useDashboard({api,auth,view,working,flash}) {
   const nodes = ref([])
@@ -51,6 +52,7 @@ export function useDashboard({api,auth,view,working,flash}) {
       traffic.value=t
       settings.value=s
       health.value=h
+      setViewZone(h.viewZone)
       if (initial || view.value!=='settings') host.value=s.publicHost
       last.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})
       error.value=''

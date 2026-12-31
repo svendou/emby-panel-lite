@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -197,13 +198,14 @@ func (rt *router) clean(ctx context.Context) error {
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
+	today := localDay(time.Now())
 	for _, q := range []string{
 		"DELETE FROM traffic_hourly WHERE day<date('now')",
 		"DELETE FROM traffic_daily WHERE day<date('now','-179 days')",
 		"DELETE FROM playback_attempts WHERE at<=unixepoch('now','-1 day')",
-		"DELETE FROM route_results WHERE at<((unixepoch('now')+28800)/86400-6)*86400-28800",
+		"DELETE FROM route_results WHERE at<" + strconv.FormatInt(dayStart(today-6), 10),
 		"DELETE FROM playback_usage WHERE at<=unixepoch('now','-1 day')",
-		"DELETE FROM route_days WHERE day<(unixepoch('now')+28800)/86400-179",
+		"DELETE FROM route_days WHERE day<" + strconv.FormatInt(today-179, 10),
 		"DELETE FROM route_state WHERE updated<unixepoch('now','-180 days')",
 	} {
 		parts, cond, _ := strings.Cut(q, " WHERE ")
@@ -225,12 +227,7 @@ func (rt *router) clean(ctx context.Context) error {
 	return nil
 }
 func nextClean(t time.Time) time.Time {
-	t = t.In(viewZone)
-	next := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, viewZone)
-	if !next.After(t) {
-		next = next.AddDate(0, 0, 1)
-	}
-	return next
+	return time.Unix(dayStart(localDay(t)+1), 0).In(viewZone)
 }
 func (rt *router) run(ctx context.Context) {
 	ticker := time.NewTicker(15 * time.Second)

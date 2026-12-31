@@ -1,4 +1,5 @@
 <script setup>
+import {viewZone,zoneLabel} from '../viewZone'
 import {ref,watch,computed,onMounted,onUnmounted} from 'vue'
 import Icon from './Icon.vue'
 import {mediaRoute,useHistory} from '../history'
@@ -37,7 +38,7 @@ function verdict(r,live){
   if(r.Score<0)return ''
   return r.Recommendation==='vps'?'建议 VPS':'建议直连'
 }
-const time=n=>n?new Date(n*1000).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'}):'等待首次清理'
+const time=n=>n?new Date(n*1000).toLocaleString('zh-CN',{hour12:false,timeZone:viewZone.value}):'等待首次清理'
 const slot=h=>h+'–'+(h+2)+' 时'
 const fmt=n=>n?n.toFixed(1)+' 秒':'—'
 const mb=n=>(n/1048576).toFixed(1)+' MB'
@@ -93,7 +94,7 @@ onUnmounted(()=>{
       <div class="diag-toolbar">
         <RoutingToolbar v-if="nodes.length" :key="[nodes.length,selected].join('-')" :nodes="nodes" :selected="selected" :pending="pending" @select="refresh($event,[0])" @clear="confirmClear"/>
         <span v-else>未启用智能分流</span>
-        <span class="slot">北京时间 · {{slot(data.slot)}}</span>
+        <span class="slot" :title="viewZone">{{zoneLabel}} · {{slot(data.slot)}}</span>
       </div>
       <p v-if="data.failure||data.pressure" role="alert">统计存储异常，请在设置中检查 SQLite。</p>
       <div v-if="!nodes.length" class="diag-center">
@@ -204,7 +205,7 @@ onUnmounted(()=>{
   </section>
 </template>
 <style scoped>
-.slot {font-size:13px;text-align:right;white-space:nowrap}
+.slot {font-size:13px;text-align:right;overflow-wrap:anywhere}
 .decision-status {display:flex;gap:10px 18px;flex-wrap:wrap;align-items:center;margin:10px 0;font-size:14px}
 .decision-status span {color:var(--muted)}
 .measurements {padding:8px 0;border:0}

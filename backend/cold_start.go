@@ -13,6 +13,7 @@ type storedPlay struct {
 
 // Skip the decision tree and diagnostics when building comparison cohorts.
 type coldSample struct {
+	At                                                                     int64
 	Node                                                                   int64
 	Device, Title, Source, Confidence, Route, Network, Band, Phase, Status string
 	Isolated, LogOnly, Provisional, Completed                              bool
@@ -81,6 +82,9 @@ func (rt *router) coldStart(a *attempt, t time.Time) (*coldHint, bool) {
 		}
 		if v.Network == a.Network {
 			groups[1].add(v)
+		}
+		if v.At > 0 {
+			v.Slot = slot(time.Unix(v.At, 0))
 		}
 		if v.Slot == a.Slot {
 			groups[2].add(v)

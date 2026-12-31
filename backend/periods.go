@@ -25,6 +25,7 @@ type periodData map[int64]evidenceDay
 type dayParts [12]periodData
 
 func readPeriods(db dayReader, key string, day int64) (dayParts, error) {
+	key = periodKey(key)
 	var out dayParts
 	rows, err := db.Query(`SELECT k,day,total,failed FROM route_days WHERE k>=? AND k<? AND day BETWEEN ? AND ?`, key+"/", key+"0", day-29, day)
 	if err != nil {
@@ -142,6 +143,7 @@ func (rt *router) periodAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "读取时段数据失败", 500)
 		return
 	}
+	st.useZone()
 	var list [12]periodStats
 	for i := range list {
 		list[i] = parts.evaluate(i*2, day, st.Recovered[i])

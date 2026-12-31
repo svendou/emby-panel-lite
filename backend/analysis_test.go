@@ -53,7 +53,7 @@ func TestAnalysisSwitch(t *testing.T) {
 func TestAnalysisWindowAndGroups(t *testing.T) {
 	s, rt := routingTest(t)
 	now := time.Now()
-	first := (localDay(now)-6)*86400 - 28800
+	first := dayStart(localDay(now) - 6)
 	tx, err := s.db.Begin()
 	mustOK(t, err)
 	defer tx.Rollback()

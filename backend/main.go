@@ -149,6 +149,10 @@ func main() {
 	}
 
 	db.SetMaxOpenConns(8)
+	viewZone, err = routingZone(os.Getenv("VIEW_TIME_ZONE"))
+	if err != nil {
+		log.Fatal("Invalid VIEW_TIME_ZONE. Use an IANA name such as Asia/Shanghai, or UTC.")
+	}
 	s.smart, err = newRouter(db)
 	if err != nil {
 		log.Fatal(err)

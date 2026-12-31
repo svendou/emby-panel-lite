@@ -1,4 +1,5 @@
 <script setup>
+import {currentSlot,zoneLabel} from '../viewZone'
 import {computed,ref,watch} from 'vue'
 import DecisionView from './DecisionView.vue'
 import PanelSelect from './PanelSelect.vue'
@@ -9,11 +10,10 @@ const initial=props.preset
 const sources=[...(initial?.decision?[{value:'history',label:'历史决策条件'}]:[]),...(initial?.group?[{value:'device',label:'设备画像 · '+initial.name}]:[]),{value:'manual',label:'自定义参数'}]
 const times=Array.from({length:12},(_,i)=>({value:2*i,label:2*i+' 至 '+(2*i+2)+' 时'}))
 const source=ref(initial?.group?'device':initial?.decision?'history':'manual')
-const nowSlot=()=>Math.floor(new Date(Date.now()+8*3600000).getUTCHours()/2)*2
 function values(seed){
   const f=seed?.decision?.Facts
   const stats=(s,avg)=>({average:s?.Average??avg,count:s?.Count??5,bad:s?.Bad??0})
-  return {networkMode:'auto',node:seed?.node||props.nodes[0]?.id,hour:seed?.hour??nowSlot(),threshold:f?.Threshold??seed?.group?.Threshold??85,
+  return {networkMode:'auto',node:seed?.node||props.nodes[0]?.id,hour:seed?.hour??currentSlot(),threshold:f?.Threshold??seed?.group?.Threshold??85,
     target:f?.Target??seed?.group?.Target??35,direct:stats(f?.Direct??seed?.group?.Direct,75),relay:stats(f?.Relay??seed?.group?.Relay,92),
     replay:!!f?.Replay,retry:!!f?.Retry,risk:!!f?.Risk,blocked:!!f?.Blocked,both:!!f?.Both,isolated:!!f?.Isolated}
 }
@@ -70,8 +70,8 @@ async function run(){
             <div class="field-title">智能节点
               <PanelSelect label="智能节点" v-model="model.node" :disabled="source!=='manual'" :options="nodes.map(n=>({value:n.id,label:n.name}))"/>
             </div>
-            <div v-if="device" class="field-title">北京时间
-              <PanelSelect label="北京时间" v-model="model.hour" :options="times"/>
+            <div v-if="device" class="field-title">{{zoneLabel}}
+              <PanelSelect :label="zoneLabel" v-model="model.hour" :options="times"/>
             </div>
             <label v-else>个人达标线<input type="number" required min="60" max="92" v-model.number="model.threshold"></label>
           </div>

@@ -141,6 +141,7 @@ article.row:hover {background:#ffffff03}
   .network .connected.access,.network .connected~.storage {grid-column:auto}
   .network:not(:has(.connected)) .storage {display:grid;grid-template-columns:1fr auto;align-items:center}
   .network:not(:has(.connected)) .storage dl {display:grid;grid-column:1/-1;grid-template-columns:1.15fr 1fr 1fr;gap:32px}
+  .network:not(:has(.connected)) .storage dl:first-of-type {grid-template-columns:repeat(2,minmax(0,1fr));row-gap:12px}
   .network:not(:has(.connected)) .storage button {grid-column:2;grid-row:1}
   .network:not(:has(.connected)) .storage p {grid-column:1/-1}
 }
