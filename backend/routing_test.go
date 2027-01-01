@@ -40,7 +40,7 @@ func TestRoutingExternal(t *testing.T) {
 	var err error
 	s.smart, err = newRouter(s.db)
 	mustOK(t, err)
-	_, err = s.db.Exec("UPDATE node_entries SET full_proxy=0,policy='schedule'")
+	_, err = s.db.Exec("UPDATE node_entries SET full_proxy=0,policy=''")
 	mustOK(t, err)
 	info := request(t, s.fixtureMedia, "POST", "https://nabcdef1.example.test/Items/7/PlaybackInfo?DeviceId=secretDevice", "{}", 200)
 	var data struct {
@@ -61,7 +61,7 @@ func TestRoutingExternal(t *testing.T) {
 		request(t, s.fixtureMedia, "POST", "https://nabcdef1.example.test/Sessions/Playing"+action, `{"DeviceId":"secretDevice","ItemId":"7","PlaySessionId":"a","Failed":true}`, 204)
 	}
 	getMedia(t, s, link, "bytes=0-4095", 302)
-	setRelayAllDay(t, s)
+	enableRelayEntry(t, s)
 	if w := getMedia(t, s, link, "bytes=0-4095", 206); w.Body.String() != "via VPS" {
 		t.Fatal(w.Body)
 	}
@@ -220,7 +220,7 @@ func TestTrafficRetention(t *testing.T) {
 	done := make(chan bool)
 	go func() {
 		for range 100 {
-			s.recordTraffic(1, 10, true)
+			s.recordEntryTraffic(1, 10, true, forceDirect)
 		}
 		close(done)
 	}()

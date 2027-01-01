@@ -32,15 +32,18 @@ func (s *Server) reconcilePortProxies() {
 		}
 		return
 	}
-	rows, err := s.db.Query(`SELECT id,public_port FROM nodes WHERE ingress='port' AND enabled=1`)
+	rows, err := s.db.Query(`SELECT id,public_port,relay_port FROM nodes JOIN node_entries ON node_id=id WHERE ingress='port' AND enabled=1`)
 	if err != nil {
 		return
 	}
 	desired := map[int]int64{}
 	for rows.Next() {
 		var id int64
-		var port int
-		if rows.Scan(&id, &port) == nil {
+		var port, relay int
+		if rows.Scan(&id, &port, &relay) == nil {
+			if relay > 0 {
+				desired[relay] = id
+			}
 			desired[port] = id
 		}
 	}
@@ -72,7 +75,7 @@ func (s *Server) startPort(ln net.Listener, port int, id int64) {
 }
 func (s *Server) startPortLocked(ln net.Listener, port int, id int64) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.proxyForNode(w, r, id, strings.TrimPrefix(r.URL.Path, "/"))
+		s.proxyEntry(w, r, id, strings.TrimPrefix(r.URL.Path, "/"), port)
 	})
 	addr := fmt.Sprintf("0.0.0.0:%d", port)
 	srv := &http.Server{Addr: addr, Handler: s.enforceProtocol(handler, addr, false), ReadHeaderTimeout: 12 * time.Second, IdleTimeout: 2 * time.Minute}

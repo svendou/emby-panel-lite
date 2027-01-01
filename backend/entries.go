@@ -18,16 +18,12 @@ import (
 	"strings"
 )
 
-const nodeQuery = `SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at,short_id,secret IS NOT NULL,full_proxy,media_bytes,coalesce(node_domain,''),CASE WHEN policy<>'' THEN policy WHEN full_proxy THEN 'vps' ELSE 'direct' END,schedule
+const nodeQuery = `SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at,short_id,secret IS NOT NULL,full_proxy,media_bytes,coalesce(node_domain,''),CASE WHEN policy<>'' THEN policy WHEN full_proxy THEN 'vps' ELSE 'direct' END,relay_domain,relay_port,direct_bytes,relay_bytes
 FROM nodes JOIN node_entries ON node_id=id`
 
 func scanNode(row interface{ Scan(...any) error }) (Node, error) {
 	var n Node
-	var raw string
-	err := row.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &n.Enabled, &n.Updated, &n.ShortID, &n.HasCredentials, &n.FullProxy, &n.MediaBytes, &n.NodeDomain, &n.Strategy, &raw)
-	if err == nil {
-		n.Schedule, err = decodeSchedule(raw)
-	}
+	err := row.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &n.Enabled, &n.Updated, &n.ShortID, &n.HasCredentials, &n.FullProxy, &n.MediaBytes, &n.NodeDomain, &n.Strategy, &n.RelayDomain, &n.RelayPort, &n.DirectBytes, &n.RelayBytes)
 	return n, err
 }
 
@@ -45,7 +41,7 @@ func migrateEntries(db *sql.DB) error {
 		return err
 	}
 	// Existing installations keep their redirect behaviour until the owner opts in.
-	for name, definition := range map[string]string{"schedule": "TEXT NOT NULL DEFAULT '[]'", "full_proxy": "INTEGER NOT NULL DEFAULT 0", "media_bytes": "INTEGER NOT NULL DEFAULT 0", "node_domain": "TEXT NOT NULL DEFAULT ''", "policy": "TEXT NOT NULL DEFAULT ''"} {
+	for name, definition := range map[string]string{"relay_domain": "TEXT NOT NULL DEFAULT ''", "relay_port": "INTEGER NOT NULL DEFAULT 0", "direct_bytes": "INTEGER NOT NULL DEFAULT 0", "relay_bytes": "INTEGER NOT NULL DEFAULT 0", "schedule": "TEXT NOT NULL DEFAULT '[]'", "full_proxy": "INTEGER NOT NULL DEFAULT 0", "media_bytes": "INTEGER NOT NULL DEFAULT 0", "node_domain": "TEXT NOT NULL DEFAULT ''", "policy": "TEXT NOT NULL DEFAULT ''"} {
 		var present bool
 		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('node_entries') WHERE name=?)", name).Scan(&present); err != nil {
 			return err
@@ -56,13 +52,14 @@ func migrateEntries(db *sql.DB) error {
 			}
 		}
 	}
-	// Do not carry learned routes into a manual timetable.
-	if _, err = tx.Exec("UPDATE node_entries SET policy='schedule',schedule='[]',full_proxy=0 WHERE policy='smart'"); err != nil {
+	// A former automatic endpoint retains its address as a direct entry.
+	if _, err = tx.Exec("UPDATE node_entries SET policy='',full_proxy=0 WHERE policy IN ('schedule','smart','suggest')"); err != nil {
 		return err
 	}
-	// Preserve the former observation-only mode's direct routing on upgrade.
-	// Old score columns, if present, are inert and need no table rebuild.
-	if _, err = tx.Exec("UPDATE node_entries SET policy='',full_proxy=0 WHERE policy='suggest'"); err != nil {
+	if _, err = tx.Exec("UPDATE node_entries SET schedule='[]' WHERE schedule<>'[]'"); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_relay_domain ON node_entries(relay_domain) WHERE relay_domain<>''"); err != nil {
 		return err
 	}
 	if _, err = tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_node_entries_domain ON node_entries(node_domain) WHERE node_domain <> ''"); err != nil {
@@ -185,7 +182,8 @@ type nodeInput struct {
 	Enabled     bool
 	Credentials *credentials
 	Strategy    strategy
-	Schedule    *relaySchedule
+	RelayDomain string
+	RelayPort   int
 	FullProxy   *bool
 	NodeDomain  string
 }
@@ -231,19 +229,11 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		}
 	}
 	if !in.Strategy.valid() {
-		http.Error(w, "无效的分流配置", 400)
+		http.Error(w, "无效的播放入口类型", 400)
 		return
 	}
-	plan := old.Schedule
-	if plan == nil {
-		plan = relaySchedule{}
-	}
-	if in.Schedule != nil {
-		plan = *in.Schedule
-	}
-	scheduleJSON, err := plan.encode()
-	if err != nil {
-		http.Error(w, err.Error(), 400)
+	if err := in.validatePair(); err != nil {
+		jsonErr(w, 400, err)
 		return
 	}
 	if in.Ingress == "root" && (strings.TrimSpace(in.NodeDomain) == "" || !s.domain()) {
@@ -254,16 +244,12 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		http.Error(w, "此模式需要完整节点域名", 409)
 		return
 	}
-	listener, code, err := s.preparePort(&in, old)
+	listeners, code, err := s.preparePorts(&in, old)
 	if err != nil {
 		jsonErr(w, code, err)
 		return
 	}
-	defer func() {
-		if listener != nil {
-			listener.Close()
-		}
-	}()
+	defer listeners.close()
 	slug := old.ShortID
 	if id == 0 {
 		slug = "n" + strings.ToLower(rand.Text()[:7])
@@ -273,13 +259,18 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		jsonErr(w, 409, err)
 		return
 	}
+	relay, err := s.chooseDomain(old, in.RelayDomain)
+	if err != nil {
+		jsonErr(w, 409, err)
+		return
+	}
 	var report func(string)
-	if key := r.Header.Get("X-Node-Task"); key != "" && len(key) <= 64 && old.NodeDomain != host {
+	if key := r.Header.Get("X-Node-Task"); key != "" && len(key) <= 64 && (old.NodeDomain != host || old.RelayDomain != relay) {
 		defer s.access.nodeProgress.Store(nil)
 		report = func(stage string) { s.access.nodeProgress.Store(&domainProgress{key, stage}) }
 		report("正在等待托管服务")
 	}
-	undo, err := s.changeDomain(old.NodeDomain, host, report)
+	undo, err := s.changeDomains(old, host, relay, report)
 	if err != nil {
 		jsonErr(w, 409, err)
 		return
@@ -289,7 +280,7 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 			undo()
 		}
 	}()
-	changed := old.ID != 0 && (old.TargetURL != in.TargetURL || old.Strategy != in.Strategy)
+	changed := old.ID != 0 && (old.TargetURL != in.TargetURL || old.Strategy != in.Strategy || old.NodeDomain != host || old.RelayDomain != relay || old.PublicPort != in.PublicPort || old.RelayPort != in.RelayPort || old.Ingress != in.Ingress)
 	var release func(bool)
 	if changed {
 		release = s.smart.guardChange(id)
@@ -321,9 +312,11 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		http.Error(w, "保存失败，请检查端口是否冲突", 409)
 		return
 	}
-	if _, err = tx.Exec("UPDATE node_entries SET node_domain=? WHERE node_id=?", host, id); err == nil {
-		err = writeStrategy(tx, id, in.Strategy, string(scheduleJSON))
+	policy := ""
+	if in.Strategy == dualEntry {
+		policy = string(dualEntry)
 	}
+	_, err = tx.Exec("UPDATE node_entries SET node_domain=?,relay_domain=?,relay_port=?,policy=?,full_proxy=? WHERE node_id=?", host, relay, in.RelayPort, policy, in.Strategy == forceRelay, id)
 	if err != nil {
 		http.Error(w, "无法保存节点入口", 409)
 		return
@@ -341,9 +334,8 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 	if changed {
 		release(true)
 	}
-	if listener != nil && n.Enabled {
-		s.startPort(listener, n.PublicPort, id)
-		listener = nil
+	if n.Enabled {
+		listeners.start(s, id)
 	}
 	s.reconcilePortProxies()
 	if n.Enabled {
@@ -359,7 +351,7 @@ func (s *Server) reservePort(id int64, port int) (net.Listener, int, error) {
 		return nil, 400, errors.New("请使用 1 到 65535 之间的端口，避开面板和网关端口")
 	}
 	var name string
-	err := s.db.QueryRow("SELECT name FROM nodes WHERE ingress='port' AND public_port=? AND id<>? LIMIT 1", port, id).Scan(&name)
+	err := s.db.QueryRow("SELECT name FROM nodes LEFT JOIN node_entries ON node_id=id WHERE ingress='port' AND ? IN (public_port,relay_port) AND id<>? LIMIT 1", port, id).Scan(&name)
 	if err == nil {
 		return nil, 409, fmt.Errorf("端口 %d 已分配给「%s」，请更换端口", port, name)
 	}
@@ -404,11 +396,57 @@ func (s *Server) saveCredentials(tx *sql.Tx, id int64, slug string, c *credentia
 	return nil
 }
 
-func (s *Server) preparePort(in *nodeInput, old Node) (net.Listener, int, error) {
+func (in nodeInput) validatePair() error {
+	if in.Strategy != dualEntry {
+		if in.RelayPort != 0 || in.RelayDomain != "" {
+			return errors.New("请确认入口类型")
+		}
+		return nil
+	}
+	if in.Ingress == "port" {
+		if in.RelayDomain != "" || in.RelayPort == 0 || in.RelayPort == in.PublicPort {
+			return errors.New("直连和 VPS 请填写两个不同的端口")
+		}
+	} else if in.RelayPort != 0 || strings.TrimSpace(in.RelayDomain) == "" || strings.EqualFold(strings.TrimSpace(in.NodeDomain), strings.TrimSpace(in.RelayDomain)) {
+		return errors.New("直连和 VPS 请填写两个不同的域名")
+	}
+	return nil
+}
+
+type heldPorts map[int]net.Listener
+
+func (h heldPorts) close() {
+	for _, ln := range h {
+		ln.Close()
+	}
+}
+func (h heldPorts) start(s *Server, id int64) {
+	for p, ln := range h {
+		s.startPort(ln, p, id)
+		delete(h, p)
+	}
+}
+
+func (s *Server) preparePorts(in *nodeInput, old Node) (heldPorts, int, error) {
 	if in.Ingress != "port" {
 		in.PublicPort, _ = strconv.Atoi(s.proxyPort())
-	} else if old.Ingress != "port" || old.PublicPort != in.PublicPort {
-		return s.reservePort(old.ID, in.PublicPort)
+		return nil, 0, nil
 	}
-	return nil, 0, nil
+	h := heldPorts{}
+	ports := []int{in.PublicPort}
+	if in.RelayPort != 0 {
+		ports = append(ports, in.RelayPort)
+	}
+	for _, p := range ports {
+		if p > 0 && old.Ingress == "port" && (p == old.PublicPort || p == old.RelayPort) {
+			continue
+		}
+		ln, code, err := s.reservePort(old.ID, p)
+		if err != nil {
+			h.close()
+			return nil, code, err
+		}
+		h[p] = ln
+	}
+	return h, 0, nil
 }

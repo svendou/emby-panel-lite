@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -126,7 +127,9 @@ func TestMigrationRefreshAndProxy(t *testing.T) {
 	r.Header.Set("Range", "bytes=0-1")
 	r.Header.Set("Cookie", "other=yes; relay_session=not-for-emby")
 	w := httptest.NewRecorder()
-	s.proxyForNode(w, r, 1, "emby/test")
+	_, err := s.db.Exec("UPDATE node_entries SET node_domain='nabcdef1.example.test'")
+	mustOK(t, err)
+	s.proxyEntry(w, r.WithContext(context.WithValue(r.Context(), verifiedHostKey{}, "nabcdef1.example.test")), 1, "emby/test", 0)
 	if w.Code != 206 || w.Body.String() != "ok" {
 		t.Fatal(w.Code)
 	}

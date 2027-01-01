@@ -11,19 +11,23 @@ import (
 	"time"
 )
 
-func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, rest string) {
-	s.proxyAt(w, r, id, rest, time.Now())
-}
-
-func (s *Server) proxyAt(w http.ResponseWriter, r *http.Request, id int64, rest string, arrived time.Time) {
+// Recheck the verified host or bound listener against the same snapshot
+// as the target. Never let an untrusted Host header select the relay.
+func (s *Server) proxyEntry(w http.ResponseWriter, r *http.Request, id int64, rest string, port int) {
+	host := verifiedNodeHost(r)
+	if (host == "") == (port == 0) {
+		http.NotFound(w, r)
+		return
+	}
 	var target string
 	var enabled int
 	var full bool
-	var policy strategy
-	var rawSchedule string
-
 	epoch, err := s.smart.capturePolicy(id, func() (bool, error) {
-		err := s.db.QueryRow(`SELECT target_url,enabled,coalesce(full_proxy,0),coalesce(policy,''),coalesce(schedule,'[]') FROM nodes LEFT JOIN node_entries ON node_id=id WHERE id=?`, id).Scan(&target, &enabled, &full, &policy, &rawSchedule)
+		err := s.db.QueryRow(`SELECT target_url,enabled,full_proxy OR (policy='dual' AND
+		((?2<>'' AND relay_domain=?2) OR (?3>0 AND relay_port=?3)))
+		FROM nodes JOIN node_entries ON node_id=id WHERE id=?1 AND
+		((?2<>'' AND ?2 IN (node_domain,relay_domain)) OR
+		 (?3>0 AND ingress='port' AND ?3 IN (public_port,relay_port)))`, id, host, port).Scan(&target, &enabled, &full)
 		return enabled != 0, err
 	})
 	if err != nil {
@@ -43,17 +47,7 @@ func (s *Server) proxyAt(w http.ResponseWriter, r *http.Request, id int64, rest 
 	play := newPlayback(s, id, upstream, rest, r)
 	play.epoch = epoch
 	play.mode = forceDirect
-	if policy == scheduled {
-		plan, err := decodeSchedule(rawSchedule)
-		if err != nil {
-			http.Error(w, "invalid schedule", 500)
-			return
-		}
-		// Honor existing signed playlist links across the end boundary. open
-		// below still checks node binding and expiry.
-		full = plan.relayAt(arrived) || play.ticket != ""
-		play.mode = scheduled
-	} else if full {
+	if full {
 		play.mode = forceRelay
 	}
 	if play.ticket != "" && (!full || !play.open(r)) {
@@ -211,7 +205,7 @@ func (s *Server) proxyAt(w http.ResponseWriter, r *http.Request, id int64, rest 
 			counted.relay.concurrent.Add(-1)
 		}
 		if counted.bytes > 0 {
-			s.recordTraffic(id, counted.bytes, play.stream && play.success)
+			s.recordEntryTraffic(id, counted.bytes, play.stream && play.success, play.mode)
 		}
 	}()
 	proxy.ServeHTTP(counted, r)

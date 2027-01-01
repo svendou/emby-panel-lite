@@ -158,7 +158,7 @@ func (s *Server) traffic(w http.ResponseWriter, r *http.Request) {
 
 func bytesToGB(bytes int64) float64 { return float64(bytes) / (1024 * 1024 * 1024) }
 
-func (s *Server) recordTraffic(nodeID, bytes int64, media bool) {
+func (s *Server) recordEntryTraffic(nodeID, bytes int64, media bool, mode strategy) {
 	if bytes <= 0 {
 		return
 	}
@@ -166,14 +166,14 @@ func (s *Server) recordTraffic(nodeID, bytes int64, media bool) {
 		h := &s.smart.health
 		h.traffic.Lock()
 		defer h.traffic.Unlock()
-		h.trafficError.Store(s.writeTraffic(nodeID, bytes, media) != nil)
+		h.trafficError.Store(s.writeEntryTraffic(nodeID, bytes, media, mode) != nil)
 		return
 	}
-	if err := s.writeTraffic(nodeID, bytes, media); err != nil {
+	if err := s.writeEntryTraffic(nodeID, bytes, media, mode); err != nil {
 		log.Printf("traffic node=%d: write failed", nodeID)
 	}
 }
-func (s *Server) writeTraffic(nodeID, bytes int64, media bool) error {
+func (s *Server) writeEntryTraffic(nodeID, bytes int64, media bool, mode strategy) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -185,15 +185,23 @@ func (s *Server) writeTraffic(nodeID, bytes int64, media bool) error {
 	if _, err = tx.Exec(`UPDATE nodes SET traffic_gb=traffic_gb+?,updated_at=CURRENT_TIMESTAMP WHERE id=?`, bytesToGB(bytes), nodeID); err != nil {
 		return err
 	}
-	// Record the cost once even when the events table spills into daily aggregates.
-	if _, err = tx.Exec(`INSERT INTO traffic_month SELECT strftime('%Y-%m','now'),? FROM nodes WHERE id=?
- ON CONFLICT(month) DO UPDATE SET bytes=bytes+excluded.bytes`, bytes, nodeID); err != nil {
+	// Only verified streams reach settlement. A node can be removed while
+	// the response is in flight. Its bytes still count towards the monthly bill.
+	if _, err = tx.Exec(`INSERT INTO traffic_month VALUES(strftime('%Y-%m','now'),?)
+ ON CONFLICT(month) DO UPDATE SET bytes=bytes+excluded.bytes`, bytes); err != nil {
 		return err
 	}
+	var direct, relay, video int64
+	if mode == forceRelay {
+		relay = bytes
+	} else {
+		direct = bytes
+	}
 	if media {
-		if _, err = tx.Exec("UPDATE node_entries SET media_bytes=media_bytes+? WHERE node_id=?", bytes, nodeID); err != nil {
-			return err
-		}
+		video = bytes
+	}
+	if _, err = tx.Exec("UPDATE node_entries SET media_bytes=media_bytes+?,direct_bytes=direct_bytes+?,relay_bytes=relay_bytes+? WHERE node_id=?", video, direct, relay, nodeID); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

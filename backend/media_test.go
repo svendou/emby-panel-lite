@@ -34,7 +34,7 @@ func mediaPanel(t *testing.T, h http.HandlerFunc, external http.HandlerFunc) *Se
 	_, err := s.db.Exec("INSERT INTO nodes(name,target_url) VALUES('first',?),('second',?)", ts.URL, ts.URL)
 	mustOK(t, err)
 	mustOK(t, migrate(s.db))
-	_, err = s.db.Exec("UPDATE node_entries SET full_proxy=1,short_id='nabcdef'||node_id")
+	_, err = s.db.Exec("UPDATE node_entries SET full_proxy=1,short_id='nabcdef'||node_id,node_domain='nabcdef'||node_id||'.example.test'")
 	mustOK(t, err)
 	c := exampleRoutes()
 	s.access.active.Store(&c)
@@ -70,7 +70,7 @@ func (s *Server) fixtureMedia(w http.ResponseWriter, r *http.Request) {
 		id = 2
 	}
 	r = r.WithContext(context.WithValue(r.Context(), verifiedHostKey{}, host))
-	s.proxyForNode(w, r, id, strings.TrimPrefix(r.URL.Path, "/"))
+	s.proxyEntry(w, r, id, strings.TrimPrefix(r.URL.Path, "/"), 0)
 }
 
 func getMedia(t *testing.T, s *Server, link, span string, status int) *httptest.ResponseRecorder {

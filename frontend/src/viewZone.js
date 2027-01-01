@@ -43,15 +43,3 @@ export const zoneLabel=computed(()=>{
   const parts=new Intl.DateTimeFormat('zh-CN',{timeZone,timeZoneName:'long'}).formatToParts(new Date(Date.now()+clockDelta))
   return parts.find(p=>p.type==='timeZoneName')?.value||timeZone
 })
-
-export function viewClock(){
-  const now=Date.now()+clockDelta
-  const offset=offsetAt(now/1000)
-  let date=new Date(now+(offset??0)*1000)
-  if(offset==null&&supported.value){
-    const parts=new Intl.DateTimeFormat('en-GB',{timeZone:viewZone.value,year:'numeric',month:'numeric',day:'numeric',hour:'numeric',minute:'numeric',hourCycle:'h23'}).formatToParts(date)
-    const f=Object.fromEntries(parts.map(p=>[p.type,Number(p.value)]))
-    date=new Date(Date.UTC(f.year,f.month-1,f.day,f.hour,f.minute))
-  }
-  return {day:date.getUTCDay()||7,minute:date.getUTCHours()*60+date.getUTCMinutes()}
-}

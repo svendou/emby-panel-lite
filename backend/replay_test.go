@@ -117,7 +117,7 @@ func TestReplayViaMediaProxy(t *testing.T) {
 		}
 		http.Redirect(w, r, "https://cdn.example.org/movie", 302)
 	}, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(206) })
-	enableSchedule(t, s)
+	enableDirectEntry(t, s)
 	base := "https://nabcdef1.example.test/"
 	url := base + "Videos/42/stream?X-Emby-Device-Id=d&X-Emby-Client=SenPlayer&PlaySessionId="
 	getMedia(t, s, url+"first", "bytes=0-4095", 302)
@@ -126,7 +126,7 @@ func TestReplayViaMediaProxy(t *testing.T) {
 	}
 	getMedia(t, s, url+"second", "bytes=0-4095", 302)
 	raw := request(t, s.smart.usageAPI, "GET", "/api/usage", "", 200)
-	for _, want := range []string{`"Mode":"schedule"`, `"Route":"direct"`, `"Client":"SenPlayer"`} {
+	for _, want := range []string{`"Mode":"direct"`, `"Route":"direct"`, `"Client":"SenPlayer"`} {
 		if !strings.Contains(raw, want) {
 			t.Fatal(raw)
 		}

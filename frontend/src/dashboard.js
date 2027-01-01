@@ -29,7 +29,7 @@ export function useDashboard({api,auth,view,working,flash}) {
   }
   function schedule(){
     clearTimeout(pollTimer)
-    if (!auth.value || !['overview','nodes','traffic','routing'].includes(view.value)) return
+    if (!auth.value || !['overview','nodes','traffic'].includes(view.value)) return
     const pending=nodes.value.some(n=>n.enabled && n.status==='checking')
     const fast=pending && attempts<9
     if (!pending) attempts=0

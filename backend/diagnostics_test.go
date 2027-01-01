@@ -289,7 +289,7 @@ func TestSenPlayerClient(t *testing.T) {
 	}
 }
 
-func TestSchedulePlaybackClientHistory(t *testing.T) {
+func TestDirectPlaybackClientHistory(t *testing.T) {
 	for _, tc := range []struct{ name, header, query, client string }{
 		{"senplayer-header", "SenPlayer/1.0 iOS", "", "SenPlayer"},
 		{"senplayer-query", "AVPlayer", "&X-Emby-Client=SenPlayer", "SenPlayer"},
@@ -304,7 +304,7 @@ func TestSchedulePlaybackClientHistory(t *testing.T) {
 				}
 				http.Redirect(w, r, "https://cdn.example.org/file", 302)
 			}, nil)
-			enableSchedule(t, s)
+			enableDirectEntry(t, s)
 			base := "https://nabcdef1.example.test/"
 			stream := httptest.NewRequest("GET", base+"Videos/42/stream?PlaySessionId=secret-play&DeviceId=secret-phone"+tc.query, nil)
 			stream.Header.Set("User-Agent", tc.header)
@@ -322,7 +322,7 @@ func TestSchedulePlaybackClientHistory(t *testing.T) {
 				var v struct{ Items []usageRow }
 				mustOK(t, json.Unmarshal([]byte(raw), &v))
 				rows := v.Items
-				if strings.Contains(raw, "secret-") || len(rows) != 1 || rows[0].Mode != scheduled || rows[0].Client != tc.client || rows[0].Route != "direct" || (rows[0].State == usagePlaying) != live {
+				if strings.Contains(raw, "secret-") || len(rows) != 1 || rows[0].Mode != forceDirect || rows[0].Client != tc.client || rows[0].Route != "direct" || (rows[0].State == usagePlaying) != live {
 					t.Fatal(raw)
 				}
 			}

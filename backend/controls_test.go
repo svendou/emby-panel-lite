@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -31,11 +32,15 @@ func TestMeterAndBudgetAPI(t *testing.T) {
 	centerRequest(t, rt.budgetAPI, "PUT", "", b, 400)
 	centerRequest(t, rt.budgetAPI, "PUT", "budget", map[string]any{"Enabled": true}, 400)
 	centerRequest(t, rt.budgetAPI, "PUT", "budget", b, 200)
-	mustOK(t, s.writeTraffic(1, 1<<30, true))
-	mustOK(t, s.writeTraffic(123, 1<<30, true))
+	mustOK(t, s.writeEntryTraffic(1, 1<<30, true, forceDirect))
+	w := httptest.NewRecorder()
+	s.proxyEntry(w, httptest.NewRequest("GET", "/", nil), 123, "", 58444)
+	if w.Code != 404 {
+		t.Fatal("unknown node should not incur charges")
+	}
 	_, err := s.db.Exec("UPDATE traffic_size SET n=200000")
 	mustOK(t, err)
-	mustOK(t, s.writeTraffic(1, 1<<30, false))
+	mustOK(t, s.writeEntryTraffic(1, 1<<30, false, forceDirect))
 	mustOK(t, migrateRouting(s.db))
 	var got budgetState
 	mustOK(t, json.Unmarshal([]byte(request(t, rt.budgetAPI, "GET", "/", "", 200)), &got))

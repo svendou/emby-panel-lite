@@ -20,6 +20,7 @@ import (
 type strategy string
 
 const (
+	dualEntry   strategy = "dual"
 	forceRelay  strategy = "vps"
 	forceDirect strategy = "direct"
 	smart       strategy = "smart"
@@ -27,7 +28,7 @@ const (
 )
 
 func (s strategy) valid() bool {
-	return s == forceRelay || s == forceDirect || s == scheduled
+	return s == forceRelay || s == forceDirect || s == dualEntry
 }
 
 // A request keeps its node's epoch until its final upstream callback.

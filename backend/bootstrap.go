@@ -56,7 +56,7 @@ func (s *Server) bootstrapCommand(args []string) error {
 				return err
 			}
 		}
-		if _, err := s.db.Exec("BEGIN; DELETE FROM access_state; UPDATE node_entries SET node_domain=''; COMMIT"); err != nil {
+		if _, err := s.db.Exec("BEGIN; " + clearDomainAccess + "; COMMIT"); err != nil {
 			return err
 		}
 		for _, suffix := range []string{"request", "result", "local"} {

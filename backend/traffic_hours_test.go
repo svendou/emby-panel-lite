@@ -117,7 +117,7 @@ func TestRetiredBudgetDoesNotOverrideRoutes(t *testing.T) {
 	_, err := s.db.Exec("ALTER TABLE route_budget ADD COLUMN enabled INTEGER;ALTER TABLE route_budget ADD COLUMN price REAL;UPDATE route_budget SET quota=1,enabled=1,price=0.1")
 	mustOK(t, err)
 	mustOK(t, migrateRouting(s.db))
-	mustOK(t, s.writeTraffic(1, 2<<30, true))
+	mustOK(t, s.writeEntryTraffic(1, 2<<30, true, forceDirect))
 	b, err := loadBudget(s.db, time.Now())
 	mustOK(t, err)
 	if b.Quota != 1 || b.Used != 2 {
@@ -144,7 +144,7 @@ func TestRetiredBudgetDoesNotOverrideRoutes(t *testing.T) {
 
 func TestTrafficLedgerSurvivesNodeRemoval(t *testing.T) {
 	s, _ := routingTest(t)
-	mustOK(t, s.writeTraffic(1, 10*1024*1024*1024, true))
+	mustOK(t, s.writeEntryTraffic(1, 10*1024*1024*1024, true, forceDirect))
 	read := func(today float64) {
 		t.Helper()
 		var out struct {

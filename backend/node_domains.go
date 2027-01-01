@@ -28,13 +28,12 @@ func (s *Server) routeNodeHost(w http.ResponseWriter, r *http.Request, c routeCo
 	if !loopback(r) || r.Header.Get("X-Forwarded-Proto") != "https" || !c.allowsNode(host) {
 		return false
 	}
-	arrived := time.Now()
 	var id int64
-	if s.db.QueryRow("SELECT node_id FROM node_entries WHERE node_domain=? AND node_domain<>''", host).Scan(&id) != nil {
+	if s.db.QueryRow("SELECT node_id FROM node_entries WHERE node_domain=?1 OR relay_domain=?1", host).Scan(&id) != nil {
 		return false
 	}
 	req := r.WithContext(context.WithValue(r.Context(), verifiedHostKey{}, host))
-	s.proxyAt(w, req, id, strings.TrimPrefix(r.URL.Path, "/"), arrived)
+	s.proxyEntry(w, req, id, strings.TrimPrefix(r.URL.Path, "/"), 0)
 	return true
 }
 
@@ -48,7 +47,7 @@ func (s *Server) chooseDomain(old Node, input string) (string, error) {
 		return "", errors.New("请输入完整节点域名，不含协议、端口或路径，且不能与面板域名相同")
 	}
 	var taken bool
-	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM node_entries WHERE node_domain=? AND node_id<>?)", host, old.ID).Scan(&taken); err != nil {
+	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM node_entries WHERE (node_domain=?1 OR relay_domain=?1) AND node_id<>?2)", host, old.ID).Scan(&taken); err != nil {
 		return "", err
 	}
 	if taken {
@@ -69,6 +68,36 @@ func (s *Server) domainProgress(w http.ResponseWriter, r *http.Request) {
 		stage = p.stage
 	}
 	jsonOut(w, map[string]string{"stage": stage})
+}
+
+// Compare sets so promoting an existing address never replaces its certificate.
+func (s *Server) changeDomains(old Node, host, relay string, report func(string)) (func(), error) {
+	var undo []func()
+	rollback := func() {
+		for i := len(undo) - 1; i >= 0; i-- {
+			undo[i]()
+		}
+	}
+	var changes [][2]string
+	for _, h := range []string{host, relay} {
+		if h != "" && h != old.NodeDomain && h != old.RelayDomain {
+			changes = append(changes, [2]string{"", h})
+		}
+	}
+	for _, h := range []string{old.NodeDomain, old.RelayDomain} {
+		if h != "" && h != host && h != relay {
+			changes = append(changes, [2]string{h, ""})
+		}
+	}
+	for _, change := range changes {
+		revert, err := s.changeDomain(change[0], change[1], report)
+		if err != nil {
+			rollback()
+			return nil, err
+		}
+		undo = append(undo, revert)
+	}
+	return rollback, nil
 }
 
 // Serialize with access switches and node edits. No SQLite transaction is held during ACME.

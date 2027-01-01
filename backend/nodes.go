@@ -13,25 +13,29 @@ import (
 )
 
 type Node struct {
-	Schedule       relaySchedule `json:"schedule"`
-	Strategy       strategy      `json:"strategy"`
-	FullProxy      bool          `json:"fullProxy"`
-	MediaBytes     int64         `json:"mediaBytes"`
-	ShortID        string        `json:"shortId"`
-	HasCredentials bool          `json:"hasCredentials"`
-	ID             int64         `json:"id"`
-	Name           string        `json:"name"`
-	TargetURL      string        `json:"targetUrl"`
-	PublicURL      string        `json:"publicUrl"`
-	PublicPort     int           `json:"publicPort"`
-	Ingress        string        `json:"ingress"`
-	Status         string        `json:"status"`
-	Latency        int           `json:"latency"`
-	Traffic        float64       `json:"traffic"`
-	Mode           string        `json:"mode"`
-	NodeDomain     string        `json:"nodeDomain"`
-	Updated        string        `json:"updated"`
-	Enabled        bool          `json:"enabled"`
+	RelayDomain    string   `json:"relayDomain"`
+	RelayPort      int      `json:"relayPort"`
+	RelayURL       string   `json:"relayUrl"`
+	DirectBytes    int64    `json:"directBytes"`
+	RelayBytes     int64    `json:"relayBytes"`
+	Strategy       strategy `json:"strategy"`
+	FullProxy      bool     `json:"fullProxy"`
+	MediaBytes     int64    `json:"mediaBytes"`
+	ShortID        string   `json:"shortId"`
+	HasCredentials bool     `json:"hasCredentials"`
+	ID             int64    `json:"id"`
+	Name           string   `json:"name"`
+	TargetURL      string   `json:"targetUrl"`
+	PublicURL      string   `json:"publicUrl"`
+	PublicPort     int      `json:"publicPort"`
+	Ingress        string   `json:"ingress"`
+	Status         string   `json:"status"`
+	Latency        int      `json:"latency"`
+	Traffic        float64  `json:"traffic"`
+	Mode           string   `json:"mode"`
+	NodeDomain     string   `json:"nodeDomain"`
+	Updated        string   `json:"updated"`
+	Enabled        bool     `json:"enabled"`
 }
 
 func modeFor(ingress string) string {
@@ -40,19 +44,26 @@ func modeFor(ingress string) string {
 
 func (s *Server) nodeShape(n Node) Node {
 	n.Mode = "待配置入口"
-	n.PublicURL = ""
+	n.PublicURL, n.RelayURL = "", ""
 	if n.Ingress == "path" {
 		n.Ingress = "root"
 	}
 	if c := s.access.active.Load(); c != nil && c.allowsNode(n.NodeDomain) {
 		n.Mode = "独立域名"
 		n.PublicURL = "https://" + n.NodeDomain
+		if c.allowsNode(n.RelayDomain) {
+			n.RelayURL = "https://" + n.RelayDomain
+		}
 	} else if n.Ingress == "port" && !s.localOnly() {
 		n.Mode = "独立端口"
 		base, err := url.Parse(s.publicBase())
 		if err == nil {
 			base.Host = net.JoinHostPort(base.Hostname(), strconv.Itoa(n.PublicPort))
 			n.PublicURL = strings.TrimRight(base.String(), "/")
+			if n.RelayPort > 0 {
+				base.Host = net.JoinHostPort(base.Hostname(), strconv.Itoa(n.RelayPort))
+				n.RelayURL = strings.TrimRight(base.String(), "/")
+			}
 		} else {
 			n.PublicURL = fmt.Sprintf("%s:%d", s.publicBase(), n.PublicPort)
 		}
@@ -131,29 +142,25 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 	defer s.writeMu.Unlock()
 	switch r.Method {
 	case http.MethodPost:
-		if action == "strategy" {
-			s.saveStrategy(w, r, id)
-			return
-		}
 		if action != "toggle" {
 			jsonErr(w, http.StatusNotFound, errors.New("unknown node action"))
 			return
 		}
-		var enabled, publicPort int
-		var status, ingress string
-		if err := s.db.QueryRow(`SELECT enabled,status,public_port,ingress FROM nodes WHERE id=?`, id).Scan(&enabled, &status, &publicPort, &ingress); err != nil {
+		n, err := scanNode(s.db.QueryRow(nodeQuery+" WHERE id=?", id))
+		if err != nil {
 			jsonErr(w, 404, errors.New("node not found"))
 			return
 		}
-		nextEnabled := enabled == 0
-		var listener net.Listener
-		if nextEnabled && ingress == "port" && !s.localOnly() {
+		nextEnabled := !n.Enabled
+		var listeners heldPorts
+		if nextEnabled && n.Ingress == "port" && !s.localOnly() {
 			var code int
-			listener, code, err = s.reservePort(id, publicPort)
+			listeners, code, err = s.preparePorts(&nodeInput{Ingress: "port", PublicPort: n.PublicPort, RelayPort: n.RelayPort}, Node{ID: id})
 			if err != nil {
 				jsonErr(w, code, err)
 				return
 			}
+			defer listeners.close()
 		}
 		nextStatus := "offline"
 		if nextEnabled {
@@ -162,28 +169,23 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 		release := s.smart.guardChange(id)
 		defer release(false)
 		if _, err := s.db.Exec(`UPDATE nodes SET status=?,enabled=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`, nextStatus, boolInt(nextEnabled), id); err != nil {
-			if listener != nil {
-				listener.Close()
-			}
 			jsonErr(w, 500, err)
 			return
 		}
 		release(true)
 		if nextEnabled {
-			if listener != nil {
-				s.startPort(listener, publicPort, id)
-			}
+			listeners.start(s, id)
 			s.life.task(func() { s.checkNode(id) })
 		}
 		s.reconcilePortProxies()
 		jsonOut(w, map[string]any{"status": nextStatus, "enabled": nextEnabled})
 	case http.MethodDelete:
-		var host string
-		if err := s.db.QueryRow("SELECT node_domain FROM node_entries WHERE node_id=?", id).Scan(&host); err != nil {
+		n, err := scanNode(s.db.QueryRow(nodeQuery+" WHERE id=?", id))
+		if err != nil {
 			http.Error(w, "节点不存在，请刷新", 404)
 			return
 		}
-		undo, err := s.changeDomain(host, "", nil)
+		undo, err := s.changeDomains(n, "", "", nil)
 		if err != nil {
 			jsonErr(w, 409, err)
 			return

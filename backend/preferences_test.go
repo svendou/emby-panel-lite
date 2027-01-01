@@ -32,7 +32,7 @@ func TestFormerStrategiesMigrate(t *testing.T) {
 	_, err = s.db.Exec("UPDATE node_entries SET policy='smart' WHERE node_id=2; UPDATE node_entries SET full_proxy=1 WHERE node_id=3")
 	mustOK(t, err)
 	mustOK(t, migrate(s.db))
-	for i, want := range []strategy{forceDirect, scheduled, forceRelay} {
+	for i, want := range []strategy{forceDirect, forceDirect, forceRelay} {
 		got, err := scanNode(s.db.QueryRow(nodeQuery+" WHERE id=?", i+1))
 		mustOK(t, err)
 		if got.Strategy != want {

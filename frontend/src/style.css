@@ -100,10 +100,10 @@ nav [aria-current] {color:var(--gold);background:#efd5a714;border-color:#efd5a72
 .panel-title {padding:15px 22px}
 .row {
   display:grid;align-items:center;
-  grid-template-columns:minmax(98px,.9fr) minmax(230px,2.25fr) minmax(85px,.72fr) minmax(86px,.7fr) 85px 252px;
+  grid-template-columns:minmax(98px,.9fr) minmax(325px,3fr) minmax(86px,.7fr) 85px 252px;
   gap:16px;padding:13px 22px;border-top:1px solid var(--line);
 }
-.compact .row {grid-template-columns:minmax(110px,1fr) minmax(230px,1.65fr) minmax(92px,1fr) minmax(100px,.8fr) 92px 152px}
+.compact .row {grid-template-columns:minmax(110px,1fr) minmax(325px,2.65fr) minmax(100px,.8fr) 92px 152px}
 .row>*,.pair>*,.settings>*,fieldset,form {min-width:0}
 .columns {color:var(--muted);background:#ffffff03;padding-block:14px;font-size:13px}
 .columns:first-child {border:none}
@@ -116,8 +116,21 @@ article.row:hover {background:#ffffff03}
 .urls {display:grid;gap:1px;font-size:14px;min-width:0}
 .copy-line {gap:6px;min-width:0}
 .copy-line code {min-width:0;font-size:14px;color:var(--ink)}
-.play-mode {font-size:14px;white-space:nowrap}
-.play-mode.schedule {color:var(--gold)}
+.endpoint,.entry-fields label {display:grid;grid-template-columns:76px minmax(0,1fr) auto;align-items:center;gap:8px}
+.endpoint code {overflow-wrap:anywhere}
+.endpoint + .endpoint {border-top:1px solid var(--line)}
+.endpoint .icon {height:40px;width:40px}
+.endpoint span,.entry-fields label span,.entry-totals span {font-size:14px;font-weight:600}
+.endpoint .direct,.entry-fields .direct,.entry-totals .direct {color:var(--green)}
+.endpoint .vps,.entry-fields .vps,.entry-totals .vps {color:var(--gold)}
+.entry-fields label {grid-template-columns:76px minmax(0,1fr)}
+.entry-fields label+label {margin-top:10px}
+.entry-fields legend span {margin-left:6px;color:var(--muted);font-size:14px;font-weight:400}
+.entry-totals {display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px clamp(24px,5vw,76px);align-items:center;border-bottom:1px solid var(--line);padding-bottom:14px}
+.entry-totals h3 {overflow-wrap:anywhere}
+.entry-totals div {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.media-usage p {color:var(--muted);line-height:1.6}
+.segments input:checked+span.direct {color:var(--green);border-color:#7ddcbb59;background:#7ddcbb14}
 .usage {font-size:14px;overflow-wrap:anywhere}
 .usage span {display:none}
 .badge {font-size:13px;gap:7px}
@@ -203,11 +216,11 @@ dd code {white-space:pre-wrap}
   .site-nav,.workspace {width:calc(100% - 36px)}
   .site-nav {gap:15px}
   .columns {display:none}
-  .row,.compact .row {grid-template-columns:minmax(0,1fr) auto auto auto;gap:10px 20px}
+  .row,.compact .row {grid-template-columns:minmax(0,1fr) auto auto;gap:10px 20px}
   .identity {display:flex;gap:12px;align-items:center;flex-wrap:wrap}
   .urls {grid-column:1/-1;grid-row:2}
   .row-actions {grid-row:3;grid-column:1/-1;justify-content:start;margin-left:-8px;gap:6px}
-  .state {grid-column:4;display:flex;align-items:center}
+  .state {grid-column:3;display:flex;align-items:center}
   .usage span {display:inline;color:var(--muted);margin-right:6px}
   .ledger:not(.compact) article:first-of-type {border-top:0}
 }
@@ -236,7 +249,10 @@ dd code {white-space:pre-wrap}
   .row,.compact .row {grid-template-columns:minmax(0,1fr) auto;gap:9px}
   .state {grid-row:1;grid-column:2;display:grid;justify-items:end}
   .identity {display:grid;gap:4px}
-  .play-mode {grid-row:3;grid-column:2;justify-self:end}
+  .entry-totals {grid-template-columns:1fr}
+  .endpoint {grid-template-columns:68px minmax(0,1fr) 44px;gap:5px;padding-block:4px}
+  .endpoint .icon {width:44px;height:44px}
+  .entry-fields label {grid-template-columns:68px minmax(0,1fr)}
   .usage {grid-row:3;grid-column:1}
   .row-actions {grid-row:4;justify-content:space-between;margin:0;border-top:1px solid var(--line);padding-top:7px;gap:0}
   .row-actions button {padding-inline:6px;min-height:44px}
@@ -283,6 +299,3 @@ dd code {white-space:pre-wrap}
 @media(prefers-reduced-motion:reduce) {
   *,*::before,*::after {animation:none!important;transition:none!important;scroll-behavior:auto!important}
 }
-
-.segments.strategy {display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
-@media(max-width:380px){.segments.strategy span{font-size:13px;white-space:nowrap}.segments.strategy svg{display:none}}

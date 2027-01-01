@@ -185,7 +185,7 @@ func TestPlaybackHistoryPages(t *testing.T) {
 }
 
 func TestUsageModes(t *testing.T) {
-	for _, mode := range []strategy{scheduled, forceRelay, forceDirect} {
+	for _, mode := range []strategy{forceRelay, forceDirect} {
 		t.Run(string(mode), func(t *testing.T) {
 			s := mediaPanel(t, func(w http.ResponseWriter, r *http.Request) {
 				if strings.Contains(r.URL.Path, "Sessions") {
@@ -194,12 +194,8 @@ func TestUsageModes(t *testing.T) {
 				}
 				http.Redirect(w, r, "https://cdn.example.org/v?token=secret", 302)
 			}, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(206); fmt.Fprint(w, "media") })
-			enableSchedule(t, s)
-			policy := ""
-			if mode == scheduled {
-				policy = string(scheduled)
-			}
-			_, err := s.db.Exec("UPDATE node_entries SET policy=?,full_proxy=?", policy, mode == forceRelay)
+			enableDirectEntry(t, s)
+			_, err := s.db.Exec("UPDATE node_entries SET full_proxy=?", mode == forceRelay)
 			mustOK(t, err)
 			base := "https://nabcdef1.example.test/"
 			status := 302
@@ -271,7 +267,7 @@ func TestProgressWithoutExternalRoute(t *testing.T) {
 
 func TestUsageFailure(t *testing.T) {
 	s := mediaPanel(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(403) }, nil)
-	enableSchedule(t, s)
+	enableDirectEntry(t, s)
 	_, err := s.db.Exec(`CREATE TRIGGER reset_node_usage AFTER UPDATE OF target_url ON nodes BEGIN DELETE FROM playback_usage WHERE node=old.id; END;`)
 	mustOK(t, err)
 	mustOK(t, migrateRouting(s.db))

@@ -1,6 +1,6 @@
 <h1 align="center">Emby Panel Lite</h1>
 
-<p align="center">Manage multiple Emby endpoints and schedule VPS relay by weekday and time.</p>
+<p align="center">Give one Emby server a direct address and a VPS relay address. Switch in your player when needed.</p>
 
 <p align="center"><a href="./README.md">English</a> | <a href="./README.zh-CN.md">简体中文</a></p>
 
@@ -8,7 +8,7 @@
 
 ## Highlights
 
-- Choose a domain or port for each node and select direct, full proxy or scheduled routing.
+- Configure either or both addresses on one node. Both use the same upstream and Emby account.
 - Review clients, playback modes, media routes and status for the last 24 hours in **使用记录** (Usage).
 - Managed Nginx sites can serve HTTP/3 alongside TCP when QUIC is available.
 - View [traffic trends](./docs/images/traffic.png) in Beijing time (UTC+8). Today opens first with five-minute intervals. Switch to hourly totals or daily totals for the last seven days.
@@ -31,7 +31,7 @@ Direct mode lets the player follow an upstream redirect to the media source. Whe
 
 ## Usage example
 
-For weekday evenings, select Monday through Friday and enter 18:30 to 23:00. Relay starts at 18:30 and ends at 23:00. A Friday window from 22:00 to 01:00 also covers the first hour of Saturday.
+Save `direct.example.com` and `vps.example.com` in the player. Start with the direct address. If playback buffers, stop, select the VPS address and reopen the title. Some players merge entries with the same Emby server ID. In that case, edit the saved address. Changing the route does not reduce the source bitrate.
 
 ## Quick install
 
@@ -46,12 +46,11 @@ Choose **服务管理 → 安装** (Service management → Install). For managed
 ## Quick start
 
 1. Open **添加节点** (Add node) and enter a name and upstream Emby URL.
-2. For managed domains, point the node’s A record to the VPS and enter the full hostname, such as `de.tv.example.com`. In IP mode, use a dedicated port.
-3. Select **时段分流** (Scheduled routing) under **播放方式**. Click **添加时段**, choose weekdays, enter start and end times for VPS relay, and save.
-4. Open **时段分流** to inspect the weekly timeline. Click **编辑时段** to add or remove windows. Each day supports multiple non-overlapping windows.
-5. Copy the address from **客户端配置** into your player. Verify the media route in **使用记录**.
+2. For managed domains, point both A records to the VPS and enter the full hostnames under **直连** and **VPS 中转**. In IP mode, choose distinct ports. Leave either field blank for a single entry.
+3. Save the node. Open **客户端配置**, select each address and copy it into your player. Use the same Emby account for both.
+4. Check the actual media route in **使用记录**. The **流量** page counts gateway response bytes by entry starting at upgrade. Downloads straight from a CDN are invisible to the gateway. Earlier totals remain on the node.
 
-As of v0.21.22, former smart nodes start with an empty schedule and default to direct mode. Fixed routes stay unchanged. Scheduled nodes relay only during configured windows. Scores, network preferences and replays within 60 seconds no longer change routes. The gateway checks each new request. Existing transfers and valid relay links can continue. Cached direct URLs may bypass the gateway.
+**Upgrading to v0.21.23** removes scheduled routing and clears saved windows. Scheduled and former smart entries keep their addresses and become direct. Fixed direct and VPS entries retain their modes. Add the second address manually. No automatic switching occurs.
 
 ## HTTP/3 and QUIC
 
@@ -67,15 +66,15 @@ curl --http3-only -I https://panel.example.com/
 
 Screenshots use simulated data.
 
-![Weekly schedule](./docs/images/diagnostics.png)
+![Direct and VPS addresses](./docs/images/diagnostics.png)
 
-![Set VPS windows for one node](./docs/images/editor.png)
+![Copy and check the VPS address](./docs/images/editor.png)
 
-![Add a node with a full hostname](./docs/images/add.png)
+![Configure both hostnames on one node](./docs/images/add.png)
 
 ## Operations
 
-- The default time zone is Beijing time. Set `VIEW_TIME_ZONE` to an IANA time zone or `UTC`. Restart and check **设置 → 数据存储**. Schedules follow local wall time in the selected zone. [Routing design in Chinese](./docs/smart-routing-design.md)
+- Playback history defaults to Beijing time. Set `VIEW_TIME_ZONE` to an IANA time zone or `UTC` and restart. [Entry design and version history in Chinese](./docs/smart-routing-design.md)
 - The monthly traffic card and allowance share one UTC ledger. Deleting a node keeps its monthly usage in the ledger. Trends count completed requests on retained nodes. Legacy hourly totals are shown at hourly resolution. Older UTC day-only amounts are reported separately. Refreshing totals preserves unsaved allowance edits.
 - For a custom HTTPS reverse proxy, preserve the original `Host` including any nonstandard port, set `X-Forwarded-Proto` to `https` and overwrite `X-Real-IP` with the client IP.
 - Back up data and configuration before updating. In-place upgrades from versions earlier than v0.14.0 are unsupported.

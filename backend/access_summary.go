@@ -53,8 +53,15 @@ func accessSummary(dir string, compact bool) (string, error) {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "管理面板: %s\n", terminalText(s.displayPanel()))
-	query := `SELECT id,name,enabled,ingress,public_port,short_id,node_domain
-              FROM nodes JOIN node_entries ON node_id=id ORDER BY enabled DESC,id DESC`
+	var dual bool
+	if err = db.QueryRow("SELECT count(*)=2 FROM pragma_table_info('node_entries') WHERE name IN ('relay_domain','relay_port')").Scan(&dual); err != nil {
+		return "", err
+	}
+	extra := ", '', 0"
+	if dual {
+		extra = ",relay_domain,relay_port"
+	}
+	query := `SELECT id,name,enabled,ingress,public_port,short_id,node_domain` + extra + ` FROM nodes JOIN node_entries ON node_id=id ORDER BY enabled DESC,id DESC`
 	if compact {
 		query += " LIMIT 5"
 	}
@@ -66,7 +73,7 @@ func accessSummary(dir string, compact bool) (string, error) {
 	var nodes []Node
 	for rows.Next() {
 		var n Node
-		if err = rows.Scan(&n.ID, &n.Name, &n.Enabled, &n.Ingress, &n.PublicPort, &n.ShortID, &n.NodeDomain); err != nil {
+		if err = rows.Scan(&n.ID, &n.Name, &n.Enabled, &n.Ingress, &n.PublicPort, &n.ShortID, &n.NodeDomain, &n.RelayDomain, &n.RelayPort); err != nil {
 			return "", err
 		}
 		nodes = append(nodes, n)
@@ -86,7 +93,12 @@ func accessSummary(dir string, compact bool) (string, error) {
 		if !n.Enabled {
 			name += "（已暂停）"
 		}
-		addr := s.nodeShape(n).PublicURL
+		n = s.nodeShape(n)
+		if n.RelayURL != "" {
+			fmt.Fprintf(&b, "  %s  直连 %s  VPS %s\n", name, terminalText(n.PublicURL), terminalText(n.RelayURL))
+			continue
+		}
+		addr := n.PublicURL
 		if addr == "" {
 			addr = "待配置入口"
 		}

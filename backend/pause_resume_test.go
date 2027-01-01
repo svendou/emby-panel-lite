@@ -232,7 +232,7 @@ func TestPauseResumeCachedHTTP(t *testing.T) {
 	var err error
 	s.smart, err = newRouter(s.db)
 	mustOK(t, err)
-	_, err = s.db.Exec("UPDATE node_entries SET full_proxy=0,policy='schedule' WHERE node_id=1")
+	_, err = s.db.Exec("UPDATE node_entries SET full_proxy=0,policy='' WHERE node_id=1")
 	mustOK(t, err)
 	const base = "https://nabcdef1.example.test/"
 	const playing = base + "Sessions/Playing"
@@ -242,13 +242,13 @@ func TestPauseResumeCachedHTTP(t *testing.T) {
 	request(t, s.fixtureMedia, "POST", playing+"/Progress", fields+"true}", 204)
 	request(t, s.fixtureMedia, "POST", playing+"/Progress?reject=1", fields+"false}", 403)
 	var state string
-	mustOK(t, s.db.QueryRow("SELECT state FROM playback_usage WHERE mode='schedule' AND client='SenPlayer'").Scan(&state))
+	mustOK(t, s.db.QueryRow("SELECT state FROM playback_usage WHERE mode='direct' AND client='SenPlayer'").Scan(&state))
 	if state != usagePaused {
 		t.Fatal("rejected report consumed a pause")
 	}
 	request(t, s.fixtureMedia, "POST", playing+"/Progress", fields+"false}", 204)
 	if len(s.smart.active) != 0 {
-		t.Fatal("scheduled playback started learning")
+		t.Fatal("direct playback started learning")
 	}
 	var count int
 	mustOK(t, s.db.QueryRow("SELECT count(*) FROM playback_usage WHERE state='playing' AND route='direct'").Scan(&count))

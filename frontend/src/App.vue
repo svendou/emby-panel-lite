@@ -1,11 +1,10 @@
 <script setup>
-import {playback} from './playback'
+import {endpoints,playback} from './playback'
 import TrafficChart from './components/TrafficChart.vue'
 import BudgetPanel from './components/BudgetPanel.vue'
 import {useDashboard} from './dashboard'
 import {useApi} from './api'
 import StorageSummary from './components/StorageSummary.vue'
-import SchedulePage from './components/SchedulePage.vue'
 import {computed, nextTick, onMounted, onUnmounted, ref, watch} from 'vue'
 import NodeDialog from './components/NodeDialog.vue'
 import CertificatePanel from './components/CertificatePanel.vue'
@@ -15,8 +14,8 @@ import UsagePanel from './components/UsagePanel.vue'
 import DiagnosticsWorkspace from './components/DiagnosticsWorkspace.vue'
 import Icon from './components/Icon.vue'
 
-const nav = {overview:'总览',nodes:'节点',routing:'时段分流',traffic:'流量',usage:'使用记录',diagnostics:'实时诊断',account:'账号管理',settings:'设置'}
-const headings = {overview:'服务总览',nodes:'线路节点',routing:'时段分流',traffic:'流量统计',usage:'使用记录',diagnostics:'实时诊断',account:'账号管理',settings:'运行设置'}
+const nav = {overview:'总览',nodes:'节点',traffic:'流量',usage:'使用记录',diagnostics:'实时诊断',account:'账号管理',settings:'设置'}
+const headings = {overview:'服务总览',nodes:'线路节点',traffic:'流量统计',usage:'使用记录',diagnostics:'实时诊断',account:'账号管理',settings:'运行设置'}
 const view = ref('overview')
 const auth = ref(null)
 const login = ref({username:'',password:''})
@@ -178,10 +177,9 @@ watch(view,()=>{
   window.scrollTo(0,0)
   account.value={username:username.value,password:'',confirm:''}
   host.value=settings.value.publicHost
-  if(view.value==='routing')refresh()
   schedule()
 })
-function resume(){if(!document.hidden && auth.value && !modal.value && !working.value && ['nodes','overview','traffic','routing'].includes(view.value)) refresh()}
+function resume(){if(!document.hidden && auth.value && !modal.value && !working.value && ['nodes','overview','traffic'].includes(view.value)) refresh()}
 onMounted(async()=>{
   document.addEventListener('visibilitychange',resume)
   try{await enter((await api('/api/auth/me')).username)}
@@ -239,7 +237,7 @@ onUnmounted(()=>{
       <template v-if="last">
         <UsagePanel v-if="view==='usage'" :api="api" :nodes="nodes"/>
         <DiagnosticsWorkspace v-if="view==='diagnostics'" :api="api" :nodes="nodes"/>
-        <SchedulePage v-if="view==='routing'" :nodes="nodes" @configure="open('strategy',$event)" @manage="open('edit')"/>
+
         <div v-if="view==='overview' && settings.certificateWarning" class="line" role="alert">
           <span>{{settings.certificateWarning}}</span>
           <button class="soft" @click="view='settings'">检查证书</button>
@@ -255,20 +253,20 @@ onUnmounted(()=>{
         <section v-if="view==='nodes'||view==='overview'" class="card ledger" :class="{compact:view==='overview'}">
           <div v-if="view==='overview'" class="line panel-title"><h2>节点状态</h2><button class="link" @click="view='nodes'">管理节点<Icon name="arrow"/></button></div>
           <div class="row columns" v-if="visible.length" aria-hidden="true">
-            <span>节点</span><span>客户端地址</span><span>播放方式</span><span>累计流量</span><span>上游状态</span><span>操作</span>
+            <span>节点</span><span>播放入口</span><span>累计流量</span><span>上游状态</span><span>操作</span>
           </div>
           <article class="row" v-for="node in visible" :key="node.id">
             <div class="identity">
               <button class="name" :title="'编辑 '+node.name" @click="open('edit',node)">{{node.name}}</button>
             </div>
             <div class="urls" v-if="node.publicUrl">
-              <div class="copy-line">
-                <code>{{node.publicUrl}}</code>
-                <button class="icon" title="复制地址" :aria-label="'复制地址 '+node.name" @click="copy(node.publicUrl).then(flash)"><Icon name="copy"/></button>
+              <div class="endpoint" v-for="item in endpoints(node)" :key="item.mode">
+                <span :class="item.mode">{{ playback[item.mode] }}</span>
+                <code>{{item.url}}</code>
+                <button class="icon" :title="'复制'+playback[item.mode]+'地址'" :aria-label="'复制'+node.name+playback[item.mode]+'地址'" @click="copy(item.url,playback[item.mode]+'地址').then(flash)"><Icon name="copy"/></button>
               </div>
             </div>
             <button class="link urls" v-else @click="open('edit',node)">待配置入口</button>
-            <div class="play-mode" :class="node.strategy">{{playback[node.strategy]||(node.fullProxy===false?'普通代理':'全程代理')}}</div>
             <div class="usage"><span>累计流量</span>{{size(node.traffic)}}</div>
             <div class="state">
               <span :class="['badge',status(node)]"><i class="dot"></i>{{labels[status(node)]}}</span>
@@ -288,6 +286,17 @@ onUnmounted(()=>{
         </section>
         <TrafficChart v-if="view==='overview'||view==='traffic'" :traffic="traffic" :size="size" :overview="view==='overview'" @details="view='traffic'"/>
         <BudgetPanel v-if="view==='traffic'" :data="traffic.budget" :save="saveBudget" :refreshing="refreshing" @refresh="refresh()"/>
+        <section v-if="view==='traffic' && nodes.length" class="card chart media-usage">
+          <h2>入口累计流量</h2>
+          <div v-for="node in nodes" :key="node.id" class="entry-totals">
+            <h3>{{node.name}}</h3>
+            <div v-for="mode in ['direct','vps']" :key="mode">
+              <span :class="mode">{{playback[mode]}}</span>
+              <b>{{size((mode==='direct'?node.directBytes:node.relayBytes)/1073741824)}}</b>
+            </div>
+          </div>
+          <p>从升级后开始按入口统计网关发送的流量。播放器从外部地址直接下载的流量不计入。</p>
+        </section>
         <section v-if="view==='traffic' && nodes.length" class="card chart media-usage">
           <h2>节点播放流量</h2>
           <div v-for="node in nodes" :key="node.id" class="line">
@@ -324,7 +333,7 @@ onUnmounted(()=>{
               <div><dt>数据库</dt><dd>SQLite</dd></div>
               <div><dt>面板版本</dt><dd>{{health.version}}</dd></div>
               <div><dt>节点数量</dt><dd>{{nodes.length}}</dd></div>
-              <div><dt>分流时区</dt><dd>{{health.viewZone||'Asia/Shanghai'}}</dd></div>
+              <div><dt>记录时区</dt><dd>{{health.viewZone||'Asia/Shanghai'}}</dd></div>
             </dl>
             <StorageSummary :api="api"/>
             <p>导出节点和面板设置为 JSON，不含账号密码。完整迁移请使用脚本备份数据库，并单独保存凭据密钥。</p>

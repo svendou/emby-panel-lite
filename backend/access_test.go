@@ -105,12 +105,15 @@ func TestDiscovery(t *testing.T) {
 	mustOK(t, err)
 	c := exampleRoutes()
 	s.access.active.Store(&c)
+	mustOK(t, migrate(s.db))
+	_, err = s.db.Exec("UPDATE node_entries SET node_domain='de.moyun.example.test'")
+	mustOK(t, err)
 	for _, p := range []string{"emby/System/Info/Public", "system/info/public", "Emby/System/Info"} {
 		req := httptest.NewRequest("GET", "http://untrusted.test/"+p, nil)
 		req.Header.Set("Origin", "https://panel.example.test")
 		req.Header.Set("If-None-Match", "stale")
 		w := httptest.NewRecorder()
-		s.proxyForNode(w, req.WithContext(context.WithValue(req.Context(), verifiedHostKey{}, "de.moyun.example.test")), 1, p)
+		s.proxyEntry(w, req.WithContext(context.WithValue(req.Context(), verifiedHostKey{}, "de.moyun.example.test")), 1, p, 0)
 		body := w.Body.String()
 		if w.Code != 200 || strings.Count(body, "https://de.moyun.example.test") != 4 || !strings.Contains(body, "9999999999999999999") || w.Header().Get("ETag") != "" {
 			t.Fatal(body)

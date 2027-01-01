@@ -52,6 +52,8 @@ type accessManager struct {
 	probe        func(*trial) (time.Time, error)
 }
 
+const clearDomainAccess = `DELETE FROM access_state; UPDATE node_entries SET node_domain='',relay_domain='',policy=CASE WHEN policy='dual' AND relay_port=0 THEN '' ELSE policy END`
+
 func (s *Server) domain() bool      { return s.access.active.Load() != nil }
 func (s *Server) configuring() bool { return s.domain() || s.access.pending.Load() != nil }
 func (s *Server) loadAccess() error {
@@ -483,7 +485,7 @@ func (s *Server) switchAccess(target *routeConfig) error {
 			return rollback(err)
 		}
 		defer tx.Rollback()
-		if _, err := tx.Exec("DELETE FROM access_state; UPDATE node_entries SET node_domain=''"); err != nil {
+		if _, err := tx.Exec(clearDomainAccess); err != nil {
 			return rollback(err)
 		}
 		if old.Mode == "managed" {
