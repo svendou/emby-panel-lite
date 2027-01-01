@@ -192,7 +192,7 @@ choose_install_access() {
     printf 'VPS 公网 IPv4 [%s]: ' "$PUBLIC_HOST"; read -r input_ip || return 1
     PUBLIC_HOST="${input_ip:-$PUBLIC_HOST}"
     [[ "$PUBLIC_HOST" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { say "请输入有效的 IPv4 地址"; return 1; }
-    say "请确认面板域名的 A 记录指向 $PUBLIC_HOST，公网 TCP 80、443 可达。"
+    say "请确认面板域名的 A 记录指向 $PUBLIC_HOST，公网 TCP 80、443 可达。使用 HTTP/3 时还需放行 UDP 443。"
     printf '允许缺少依赖时安装 Nginx 和 Certbot？[y/N] '; read -r ans || return 1
     case "$ans" in y|Y|yes) INSTALL_PACKAGES=yes ;; esac
     say "启用托管将启动 Nginx、创建独立站点，并在需要时申请及续期证书。"
@@ -296,6 +296,9 @@ update_service() {
   fi
   download_binary
   if systemctl restart "$APP_NAME.service" && sleep 2 && systemctl is-active --quiet "$APP_NAME.service"; then
+    if [ -s /var/lib/emby-panel-lite-gateway/owner.json ]; then
+      "$BINARY" --gateway-http3 || { say "面板已更新，托管网关检查失败。请检查 Nginx 站点与 UDP 443。"; return 1; }
+    fi
     say "更新成功，当前版本 $("$BINARY" --version)"
     show_urls
     return 0

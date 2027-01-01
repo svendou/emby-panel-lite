@@ -13,24 +13,25 @@ import (
 )
 
 type Node struct {
-	Strategy       strategy `json:"strategy"`
-	FullProxy      bool     `json:"fullProxy"`
-	MediaBytes     int64    `json:"mediaBytes"`
-	ShortID        string   `json:"shortId"`
-	HasCredentials bool     `json:"hasCredentials"`
-	ID             int64    `json:"id"`
-	Name           string   `json:"name"`
-	TargetURL      string   `json:"targetUrl"`
-	PublicURL      string   `json:"publicUrl"`
-	PublicPort     int      `json:"publicPort"`
-	Ingress        string   `json:"ingress"`
-	Status         string   `json:"status"`
-	Latency        int      `json:"latency"`
-	Traffic        float64  `json:"traffic"`
-	Mode           string   `json:"mode"`
-	NodeDomain     string   `json:"nodeDomain"`
-	Updated        string   `json:"updated"`
-	Enabled        bool     `json:"enabled"`
+	Schedule       relaySchedule `json:"schedule"`
+	Strategy       strategy      `json:"strategy"`
+	FullProxy      bool          `json:"fullProxy"`
+	MediaBytes     int64         `json:"mediaBytes"`
+	ShortID        string        `json:"shortId"`
+	HasCredentials bool          `json:"hasCredentials"`
+	ID             int64         `json:"id"`
+	Name           string        `json:"name"`
+	TargetURL      string        `json:"targetUrl"`
+	PublicURL      string        `json:"publicUrl"`
+	PublicPort     int           `json:"publicPort"`
+	Ingress        string        `json:"ingress"`
+	Status         string        `json:"status"`
+	Latency        int           `json:"latency"`
+	Traffic        float64       `json:"traffic"`
+	Mode           string        `json:"mode"`
+	NodeDomain     string        `json:"nodeDomain"`
+	Updated        string        `json:"updated"`
+	Enabled        bool          `json:"enabled"`
 }
 
 func modeFor(ingress string) string {
@@ -130,6 +131,10 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 	defer s.writeMu.Unlock()
 	switch r.Method {
 	case http.MethodPost:
+		if action == "strategy" {
+			s.saveStrategy(w, r, id)
+			return
+		}
 		if action != "toggle" {
 			jsonErr(w, http.StatusNotFound, errors.New("unknown node action"))
 			return

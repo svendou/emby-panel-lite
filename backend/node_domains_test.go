@@ -158,6 +158,7 @@ func TestNodeGateway(t *testing.T) {
 	g.roots = testChainWithAuthority(t, dir, c, authorityCA)
 	conf, err := nginxConfig(c, "58442", "58443", dir, true)
 	mustOK(t, err)
+	conf = withQUIC(conf)
 	mustOK(t, g.write(c, conf, true))
 	var renewed []string
 	var fail, conflict, invalid bool
@@ -212,7 +213,7 @@ func TestNodeGateway(t *testing.T) {
 	mustOK(t, change("add-node", two))
 	_, combined, err := g.owned()
 	mustOK(t, err)
-	if strings.Count(string(combined), "proxy_pass http://127.0.0.1:58442;") != 1 ||
+	if strings.Count(string(combined), quicListen) != 3 || strings.Count(string(combined), "reuseport") != 1 || strings.Count(string(combined), "proxy_pass http://127.0.0.1:58442;") != 1 ||
 		strings.Count(string(combined), "proxy_pass http://127.0.0.1:58443;") != 2 ||
 		!strings.Contains(string(combined), "server_name "+two+";") {
 		t.Fatal("bad node routing")

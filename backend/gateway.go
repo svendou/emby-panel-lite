@@ -94,6 +94,12 @@ func gatewayMain(action string) error {
 			err = errors.Join(err, writePrivate(renewReport, raw))
 		}
 		return err
+	case "--gateway-http3":
+		msg, err := g.enableHTTP3()
+		if msg != "" {
+			fmt.Println(msg)
+		}
+		return err
 	case "--gateway-remove":
 		return g.remove(nil)
 	}
@@ -470,8 +476,9 @@ func (g *gateway) configure(c routeConfig, apply, install bool) (msg string, err
 	if err = os.MkdirAll(filepath.Dir(g.state), 0755); err != nil {
 		return "", err
 	}
+	tcpReady := false
 	defer func() {
-		if err != nil {
+		if err != nil && !tcpReady {
 			err = errors.Join(err, g.remove(&c))
 		}
 	}()
@@ -506,7 +513,12 @@ func (g *gateway) configure(c routeConfig, apply, install bool) (msg string, err
 	if err = g.reload(true); err != nil {
 		return "", err
 	}
-	return msg, nil
+	tcpReady = true
+	quic, upgradeErr := g.enableHTTP3()
+	if upgradeErr != nil {
+		return "", upgradeErr
+	}
+	return msg + "。" + quic, nil
 }
 func (g *gateway) renew() error {
 	owner, body, err := g.owned()

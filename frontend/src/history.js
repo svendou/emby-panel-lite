@@ -29,12 +29,7 @@ export function useHistory(api,path,field){
     pending.value=true
     try{
       const endpoint=url(node,stack)
-      let result=await (action?action(endpoint):api(endpoint))
-      if(node && result.smartNodes && !result.smartNodes.some(n=>n.id===node)){
-        node=0
-        stack=[0]
-        result=await api(url(node,stack))
-      }
+      const result=await (action?action(endpoint):api(endpoint))
       if(closed)return
       pages.value=stack
       filter.value=node

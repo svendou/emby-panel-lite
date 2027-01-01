@@ -49,7 +49,7 @@ func main() {
 		case "--version", "version":
 			fmt.Println(version)
 			return
-		case "--gateway-helper", "--gateway-renew", "--gateway-remove":
+		case "--gateway-helper", "--gateway-renew", "--gateway-remove", "--gateway-http3":
 			if err := gatewayMain(os.Args[1]); err != nil {
 				log.Fatal(err)
 			}
@@ -157,9 +157,6 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := s.smart.restoreCheckpoint(time.Now()); err != nil {
-		log.Printf("short-term routing restore failed: %T", err)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	s.life.task(func() { s.smart.run(ctx) })
@@ -173,14 +170,8 @@ func main() {
 	panelMux.HandleFunc("/api/nodes/refresh", s.refreshNodes)
 	panelMux.HandleFunc("/api/nodes/domain-progress", s.domainProgress)
 	panelMux.HandleFunc("/api/nodes/", s.nodeAction)
-	panelMux.HandleFunc("/api/routing", s.smart.api)
-	panelMux.HandleFunc("/api/routing/quality", s.smart.qualityAPI)
-	panelMux.HandleFunc("/api/routing/analysis", s.smart.analysisAPI)
+	panelMux.HandleFunc("/api/storage", s.smart.storageAPI)
 	panelMux.HandleFunc("/api/routing/budget", s.smart.budgetAPI)
-	panelMux.HandleFunc("/api/routing/networks", s.smart.networkAPI)
-	panelMux.HandleFunc("/api/routing/periods", s.smart.periodAPI)
-	panelMux.HandleFunc("/api/routing/devices", s.smart.deviceAPI)
-	panelMux.HandleFunc("/api/routing/simulate", s.smart.simulateAPI)
 	panelMux.HandleFunc("/api/usage", s.smart.usageAPI)
 	panelMux.HandleFunc("/api/traffic", s.traffic)
 	panelMux.HandleFunc("/api/diagnostics", s.diagnostics.api)
@@ -215,12 +206,7 @@ func main() {
 	<-ctx.Done()
 	stop()
 	if !s.life.drain(6*time.Second, 5*time.Second) {
-		log.Print("service drain timed out; saving available routing state")
-	}
-	saveCtx, cancelSave := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelSave()
-	if err := s.smart.checkpoint(saveCtx, time.Now()); err != nil {
-		log.Printf("short-term routing checkpoint failed: %T", err)
+		log.Print("service drain timed out")
 	}
 }
 

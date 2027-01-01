@@ -40,38 +40,36 @@ func TestRoutingExternal(t *testing.T) {
 	var err error
 	s.smart, err = newRouter(s.db)
 	mustOK(t, err)
-	_, err = s.db.Exec("UPDATE node_entries SET full_proxy=0,policy='smart'")
+	_, err = s.db.Exec("UPDATE node_entries SET full_proxy=0,policy='schedule'")
 	mustOK(t, err)
 	info := request(t, s.fixtureMedia, "POST", "https://nabcdef1.example.test/Items/7/PlaybackInfo?DeviceId=secretDevice", "{}", 200)
 	var data struct {
 		MediaSources []struct{ DirectStreamUrl string }
 	}
 	mustOK(t, json.Unmarshal([]byte(info), &data))
-	link := data.MediaSources[0].DirectStreamUrl
+	if !strings.Contains(data.MediaSources[0].DirectStreamUrl, "bj-01.example.org") {
+		t.Fatal("direct playbackinfo rewritten")
+	}
+	link := "https://nabcdef1.example.test/Videos/7/stream?DeviceId=secretDevice&PlaySessionId=a"
 	for range 3 {
 		w := getMedia(t, s, link, "bytes=0-4095", 302)
 		if !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
 			t.Fatal("cache")
 		}
 	}
-	if len(s.smart.active) != 1 || s.smart.active[0].Band != "high" || s.smart.active[0].q.duration != 2000 || s.smart.active[0].TargetMbps != 80 {
-		t.Fatal("Range aggregation", s.smart.active)
-	}
 	for _, action := range []string{"", "/Stopped"} {
 		request(t, s.fixtureMedia, "POST", "https://nabcdef1.example.test/Sessions/Playing"+action, `{"DeviceId":"secretDevice","ItemId":"7","PlaySessionId":"a","Failed":true}`, 204)
 	}
-	if len(s.smart.active) != 0 {
-		t.Fatal("stale lock")
-	}
-	body := request(t, s.smart.api, "GET", "/api/routing", "", 200)
-	if strings.Contains(body, "private") || strings.Contains(body, "secretDevice") || !strings.Contains(body, "failed") {
-		t.Fatal(body)
-	}
+	getMedia(t, s, link, "bytes=0-4095", 302)
+	setRelayAllDay(t, s)
 	if w := getMedia(t, s, link, "bytes=0-4095", 206); w.Body.String() != "via VPS" {
 		t.Fatal(w.Body)
 	}
-	getMedia(t, s, "https://nabcdef1.example.test/Videos/8/stream?DeviceId=secretDevice&PlaySessionId=b", "", 302)
+	if len(s.smart.active) != 0 {
+		t.Fatal("automatic routing is retired")
+	}
 }
+
 func TestRouteWindows(t *testing.T) {
 	_, rt := routingTest(t)
 	now := time.Date(2026, 12, 27, 20, 0, 0, 0, viewZone)

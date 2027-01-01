@@ -4,7 +4,8 @@ import TrafficChart from './components/TrafficChart.vue'
 import BudgetPanel from './components/BudgetPanel.vue'
 import {useDashboard} from './dashboard'
 import {useApi} from './api'
-import RoutingPanel from "./components/RoutingPanel.vue"
+import StorageSummary from './components/StorageSummary.vue'
+import SchedulePage from './components/SchedulePage.vue'
 import {computed, nextTick, onMounted, onUnmounted, ref, watch} from 'vue'
 import NodeDialog from './components/NodeDialog.vue'
 import CertificatePanel from './components/CertificatePanel.vue'
@@ -14,8 +15,8 @@ import UsagePanel from './components/UsagePanel.vue'
 import DiagnosticsWorkspace from './components/DiagnosticsWorkspace.vue'
 import Icon from './components/Icon.vue'
 
-const nav = {overview:'总览',nodes:'节点',routing:'智能分流',traffic:'流量',usage:'使用记录',diagnostics:'实时诊断',account:'账号管理',settings:'设置'}
-const headings = {overview:'服务总览',nodes:'线路节点',routing:'智能分流',traffic:'流量统计',usage:'使用记录',diagnostics:'实时诊断',account:'账号管理',settings:'运行设置'}
+const nav = {overview:'总览',nodes:'节点',routing:'时段分流',traffic:'流量',usage:'使用记录',diagnostics:'实时诊断',account:'账号管理',settings:'设置'}
+const headings = {overview:'服务总览',nodes:'线路节点',routing:'时段分流',traffic:'流量统计',usage:'使用记录',diagnostics:'实时诊断',account:'账号管理',settings:'运行设置'}
 const view = ref('overview')
 const auth = ref(null)
 const login = ref({username:'',password:''})
@@ -177,9 +178,10 @@ watch(view,()=>{
   window.scrollTo(0,0)
   account.value={username:username.value,password:'',confirm:''}
   host.value=settings.value.publicHost
+  if(view.value==='routing')refresh()
   schedule()
 })
-function resume(){if(!document.hidden && auth.value && !modal.value && !working.value && ['nodes','overview','traffic'].includes(view.value)) refresh()}
+function resume(){if(!document.hidden && auth.value && !modal.value && !working.value && ['nodes','overview','traffic','routing'].includes(view.value)) refresh()}
 onMounted(async()=>{
   document.addEventListener('visibilitychange',resume)
   try{await enter((await api('/api/auth/me')).username)}
@@ -236,7 +238,8 @@ onUnmounted(()=>{
       <div v-if="error" role="alert" class="line">{{error}}<button class="soft" @click="refresh(false,true)">重新加载</button></div>
       <template v-if="last">
         <UsagePanel v-if="view==='usage'" :api="api" :nodes="nodes"/>
-        <DiagnosticsWorkspace v-if="view==='diagnostics' || view==='routing'" :routing="view==='routing'" :api="api" :nodes="nodes" @manage="view='nodes'"/>
+        <DiagnosticsWorkspace v-if="view==='diagnostics'" :api="api" :nodes="nodes"/>
+        <SchedulePage v-if="view==='routing'" :nodes="nodes" @configure="open('strategy',$event)" @manage="open('edit')"/>
         <div v-if="view==='overview' && settings.certificateWarning" class="line" role="alert">
           <span>{{settings.certificateWarning}}</span>
           <button class="soft" @click="view='settings'">检查证书</button>
@@ -323,7 +326,7 @@ onUnmounted(()=>{
               <div><dt>节点数量</dt><dd>{{nodes.length}}</dd></div>
               <div><dt>分流时区</dt><dd>{{health.viewZone||'Asia/Shanghai'}}</dd></div>
             </dl>
-            <RoutingPanel storage :api="api"/>
+            <StorageSummary :api="api"/>
             <p>导出节点和面板设置为 JSON，不含账号密码。完整迁移请使用脚本备份数据库，并单独保存凭据密钥。</p>
             <button class="soft" @click="backup"><Icon name="download"/>导出配置</button>
           </article>

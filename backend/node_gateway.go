@@ -102,7 +102,11 @@ func (g *gateway) nodeSite(req gatewayRequest) (err error) {
 			writeTLSHost(&b, h, g.nodeDir(h), port)
 		}
 		changed = true
-		if e := g.write(owner.Config, b.String(), owner.Local, hosts...); e != nil {
+		site := b.String()
+		if strings.Contains(base, quicListen) {
+			site = base + addQUICListeners(strings.TrimPrefix(site, base), false)
+		}
+		if e := g.write(owner.Config, site, owner.Local, hosts...); e != nil {
 			return e
 		}
 		return g.reload(true)

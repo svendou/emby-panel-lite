@@ -27,13 +27,7 @@ const (
 )
 
 func (s strategy) valid() bool {
-	return s == forceRelay || s == forceDirect || s == smart
-}
-func (s strategy) learningMode() strategy {
-	if s == smart {
-		return s
-	}
-	return ""
+	return s == forceRelay || s == forceDirect || s == scheduled
 }
 
 // A request keeps its node's epoch until its final upstream callback.

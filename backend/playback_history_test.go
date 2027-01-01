@@ -185,7 +185,7 @@ func TestPlaybackHistoryPages(t *testing.T) {
 }
 
 func TestUsageModes(t *testing.T) {
-	for _, mode := range []strategy{smart, forceRelay, forceDirect} {
+	for _, mode := range []strategy{scheduled, forceRelay, forceDirect} {
 		t.Run(string(mode), func(t *testing.T) {
 			s := mediaPanel(t, func(w http.ResponseWriter, r *http.Request) {
 				if strings.Contains(r.URL.Path, "Sessions") {
@@ -194,8 +194,12 @@ func TestUsageModes(t *testing.T) {
 				}
 				http.Redirect(w, r, "https://cdn.example.org/v?token=secret", 302)
 			}, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(206); fmt.Fprint(w, "media") })
-			enableSmartRouting(t, s)
-			_, err := s.db.Exec("UPDATE node_entries SET policy=?,full_proxy=?", mode.learningMode(), mode == forceRelay)
+			enableSchedule(t, s)
+			policy := ""
+			if mode == scheduled {
+				policy = string(scheduled)
+			}
+			_, err := s.db.Exec("UPDATE node_entries SET policy=?,full_proxy=?", policy, mode == forceRelay)
 			mustOK(t, err)
 			base := "https://nabcdef1.example.test/"
 			status := 302
@@ -217,7 +221,7 @@ func TestUsageModes(t *testing.T) {
 			if len(data.Items) != 1 || data.Items[0].Mode != mode || data.Items[0].State != "stopped" || (data.Items[0].Route == "vps") != (mode == forceRelay) || strings.Contains(body, "private") || strings.Contains(body, "secret") {
 				t.Fatal(body)
 			}
-			if mode != smart && len(s.smart.active) != 0 {
+			if len(s.smart.active) != 0 {
 				t.Fatal("non-smart learning")
 			}
 		})
@@ -267,7 +271,7 @@ func TestProgressWithoutExternalRoute(t *testing.T) {
 
 func TestUsageFailure(t *testing.T) {
 	s := mediaPanel(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(403) }, nil)
-	enableSmartRouting(t, s)
+	enableSchedule(t, s)
 	_, err := s.db.Exec(`CREATE TRIGGER reset_node_usage AFTER UPDATE OF target_url ON nodes BEGIN DELETE FROM playback_usage WHERE node=old.id; END;`)
 	mustOK(t, err)
 	mustOK(t, migrateRouting(s.db))

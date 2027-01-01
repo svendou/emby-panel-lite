@@ -12,13 +12,18 @@ import (
 )
 
 func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, rest string) {
+	s.proxyAt(w, r, id, rest, time.Now())
+}
+
+func (s *Server) proxyAt(w http.ResponseWriter, r *http.Request, id int64, rest string, arrived time.Time) {
 	var target string
 	var enabled int
 	var full bool
 	var policy strategy
+	var rawSchedule string
 
 	epoch, err := s.smart.capturePolicy(id, func() (bool, error) {
-		err := s.db.QueryRow(`SELECT target_url,enabled,coalesce(full_proxy,0),coalesce(policy,'') FROM nodes LEFT JOIN node_entries ON node_id=id WHERE id=?`, id).Scan(&target, &enabled, &full, &policy)
+		err := s.db.QueryRow(`SELECT target_url,enabled,coalesce(full_proxy,0),coalesce(policy,''),coalesce(schedule,'[]') FROM nodes LEFT JOIN node_entries ON node_id=id WHERE id=?`, id).Scan(&target, &enabled, &full, &policy, &rawSchedule)
 		return enabled != 0, err
 	})
 	if err != nil {
@@ -38,22 +43,22 @@ func (s *Server) proxyForNode(w http.ResponseWriter, r *http.Request, id int64, 
 	play := newPlayback(s, id, upstream, rest, r)
 	play.epoch = epoch
 	play.mode = forceDirect
-	if full {
+	if policy == scheduled {
+		plan, err := decodeSchedule(rawSchedule)
+		if err != nil {
+			http.Error(w, "invalid schedule", 500)
+			return
+		}
+		// Honor existing signed playlist links across the end boundary. open
+		// below still checks node binding and expiry.
+		full = plan.relayAt(arrived) || play.ticket != ""
+		play.mode = scheduled
+	} else if full {
 		play.mode = forceRelay
-	}
-	if epoch != nil && policy == smart {
-		play.mode = smart
-		s.smart.attach(id, rest, play, r)
-		full = true
 	}
 	if play.ticket != "" && (!full || !play.open(r)) {
 		http.Error(w, "invalid or expired media link", http.StatusForbidden)
 		return
-	}
-	if play.routing != nil {
-		play.routing.network = s.smart.networkKey(s.clientIP(r))
-	} else if play.mode == smart && strings.HasPrefix(mediaPath(rest), "sessions/playing") {
-		play.reportNetwork = s.smart.networkKey(s.clientIP(r))
 	}
 	observed := s.diagnostics.observe(id, full, rest, play, r, s.smart)
 	requestPath := "/"

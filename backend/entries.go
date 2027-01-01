@@ -18,12 +18,16 @@ import (
 	"strings"
 )
 
-const nodeQuery = `SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at,short_id,secret IS NOT NULL,full_proxy,media_bytes,coalesce(node_domain,''),CASE WHEN policy<>'' THEN policy WHEN full_proxy THEN 'vps' ELSE 'direct' END
+const nodeQuery = `SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at,short_id,secret IS NOT NULL,full_proxy,media_bytes,coalesce(node_domain,''),CASE WHEN policy<>'' THEN policy WHEN full_proxy THEN 'vps' ELSE 'direct' END,schedule
 FROM nodes JOIN node_entries ON node_id=id`
 
 func scanNode(row interface{ Scan(...any) error }) (Node, error) {
 	var n Node
-	err := row.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &n.Enabled, &n.Updated, &n.ShortID, &n.HasCredentials, &n.FullProxy, &n.MediaBytes, &n.NodeDomain, &n.Strategy)
+	var raw string
+	err := row.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &n.Enabled, &n.Updated, &n.ShortID, &n.HasCredentials, &n.FullProxy, &n.MediaBytes, &n.NodeDomain, &n.Strategy, &raw)
+	if err == nil {
+		n.Schedule, err = decodeSchedule(raw)
+	}
 	return n, err
 }
 
@@ -41,7 +45,7 @@ func migrateEntries(db *sql.DB) error {
 		return err
 	}
 	// Existing installations keep their redirect behaviour until the owner opts in.
-	for name, definition := range map[string]string{"full_proxy": "INTEGER NOT NULL DEFAULT 0", "media_bytes": "INTEGER NOT NULL DEFAULT 0", "node_domain": "TEXT NOT NULL DEFAULT ''", "policy": "TEXT NOT NULL DEFAULT ''"} {
+	for name, definition := range map[string]string{"schedule": "TEXT NOT NULL DEFAULT '[]'", "full_proxy": "INTEGER NOT NULL DEFAULT 0", "media_bytes": "INTEGER NOT NULL DEFAULT 0", "node_domain": "TEXT NOT NULL DEFAULT ''", "policy": "TEXT NOT NULL DEFAULT ''"} {
 		var present bool
 		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('node_entries') WHERE name=?)", name).Scan(&present); err != nil {
 			return err
@@ -51,6 +55,10 @@ func migrateEntries(db *sql.DB) error {
 				return err
 			}
 		}
+	}
+	// Do not carry learned routes into a manual timetable.
+	if _, err = tx.Exec("UPDATE node_entries SET policy='schedule',schedule='[]',full_proxy=0 WHERE policy='smart'"); err != nil {
+		return err
 	}
 	// Preserve the former observation-only mode's direct routing on upgrade.
 	// Old score columns, if present, are inert and need no table rebuild.
@@ -177,6 +185,7 @@ type nodeInput struct {
 	Enabled     bool
 	Credentials *credentials
 	Strategy    strategy
+	Schedule    *relaySchedule
 	FullProxy   *bool
 	NodeDomain  string
 }
@@ -223,6 +232,18 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 	}
 	if !in.Strategy.valid() {
 		http.Error(w, "无效的分流配置", 400)
+		return
+	}
+	plan := old.Schedule
+	if plan == nil {
+		plan = relaySchedule{}
+	}
+	if in.Schedule != nil {
+		plan = *in.Schedule
+	}
+	scheduleJSON, err := plan.encode()
+	if err != nil {
+		http.Error(w, err.Error(), 400)
 		return
 	}
 	if in.Ingress == "root" && (strings.TrimSpace(in.NodeDomain) == "" || !s.domain()) {
@@ -300,8 +321,10 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		http.Error(w, "保存失败，请检查端口是否冲突", 409)
 		return
 	}
-	policy := in.Strategy.learningMode()
-	if _, err = tx.Exec("UPDATE node_entries SET full_proxy=?,node_domain=?,policy=? WHERE node_id=?", in.Strategy == forceRelay, host, policy, id); err != nil {
+	if _, err = tx.Exec("UPDATE node_entries SET node_domain=? WHERE node_id=?", host, id); err == nil {
+		err = writeStrategy(tx, id, in.Strategy, string(scheduleJSON))
+	}
+	if err != nil {
 		http.Error(w, "无法保存节点入口", 409)
 		return
 	}

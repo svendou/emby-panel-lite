@@ -33,7 +33,7 @@ onMounted(()=>load())
         <span data-label="首次记录">{{date(r.At)}}</span>
         <b data-label="节点">{{r.Name}}</b>
         <span data-label="客户端">{{r.Client||'未知'}}</span>
-        <span data-label="播放方式">{{playback[r.Mode]}}</span>
+        <span data-label="播放方式">{{playback[r.Mode]||(r.Mode==='smart'?'历史自动分流':'未知')}}</span>
         <span data-label="媒体线路" :class="mediaRoute(r.Route).tone">{{mediaRoute(r.Route).label}}</span>
         <span data-label="状态" :class="{offline:r.State==='failed'}">{{state[r.State]}}</span>
         <span data-label="最近活动">{{date(r.Last)}}</span>

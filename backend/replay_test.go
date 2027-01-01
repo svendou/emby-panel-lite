@@ -117,16 +117,16 @@ func TestReplayViaMediaProxy(t *testing.T) {
 		}
 		http.Redirect(w, r, "https://cdn.example.org/movie", 302)
 	}, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(206) })
-	enableSmartRouting(t, s)
+	enableSchedule(t, s)
 	base := "https://nabcdef1.example.test/"
 	url := base + "Videos/42/stream?X-Emby-Device-Id=d&X-Emby-Client=SenPlayer&PlaySessionId="
 	getMedia(t, s, url+"first", "bytes=0-4095", 302)
 	for _, suffix := range []string{"", "/Stopped"} {
 		request(t, s.fixtureMedia, "POST", base+"Sessions/Playing"+suffix, `{"PlaySessionId":"first","DeviceId":"d","ItemId":"42"}`, 204)
 	}
-	getMedia(t, s, url+"second", "bytes=0-4095", 206)
-	raw := request(t, s.smart.api, "GET", "/api/routing", "", 200)
-	for _, want := range []string{`"QuickReplay":true`, `"Route":"vps"`, `"Client":"SenPlayer"`, `"Status":"insufficient"`} {
+	getMedia(t, s, url+"second", "bytes=0-4095", 302)
+	raw := request(t, s.smart.usageAPI, "GET", "/api/usage", "", 200)
+	for _, want := range []string{`"Mode":"schedule"`, `"Route":"direct"`, `"Client":"SenPlayer"`} {
 		if !strings.Contains(raw, want) {
 			t.Fatal(raw)
 		}

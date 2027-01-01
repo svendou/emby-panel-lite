@@ -410,6 +410,9 @@ func (s *Server) prepareAccess(t *trial, action string, install bool, ip string)
 		a.ready = true
 		a.expires = expires
 		a.report = "面板 HTTPS 入口验证通过，请在新面板登录并确认切换"
+		if t.Mode == "managed" && msg != "" {
+			a.report += "。" + msg
+		}
 		time.AfterFunc(time.Until(t.Deadline), func() {
 			a.mu.Lock()
 			defer a.mu.Unlock()

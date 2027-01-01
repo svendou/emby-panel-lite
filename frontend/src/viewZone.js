@@ -44,11 +44,14 @@ export const zoneLabel=computed(()=>{
   return parts.find(p=>p.type==='timeZoneName')?.value||timeZone
 })
 
-export function currentSlot(){
+export function viewClock(){
   const now=Date.now()+clockDelta
   const offset=offsetAt(now/1000)
-  if(offset!=null)return Math.floor(new Date(now+offset*1000).getUTCHours()/2)*2
-  const timeZone=supported.value?viewZone.value:'UTC'
-  const hour=new Intl.DateTimeFormat('en-GB',{hour:'2-digit',hourCycle:'h23',timeZone}).format(new Date(now))
-  return Math.floor(Number(hour)/2)*2
+  let date=new Date(now+(offset??0)*1000)
+  if(offset==null&&supported.value){
+    const parts=new Intl.DateTimeFormat('en-GB',{timeZone:viewZone.value,year:'numeric',month:'numeric',day:'numeric',hour:'numeric',minute:'numeric',hourCycle:'h23'}).formatToParts(date)
+    const f=Object.fromEntries(parts.map(p=>[p.type,Number(p.value)]))
+    date=new Date(Date.UTC(f.year,f.month-1,f.day,f.hour,f.minute))
+  }
+  return {day:date.getUTCDay()||7,minute:date.getUTCHours()*60+date.getUTCMinutes()}
 }

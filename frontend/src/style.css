@@ -117,7 +117,7 @@ article.row:hover {background:#ffffff03}
 .copy-line {gap:6px;min-width:0}
 .copy-line code {min-width:0;font-size:14px;color:var(--ink)}
 .play-mode {font-size:14px;white-space:nowrap}
-.play-mode.smart {color:var(--gold)}
+.play-mode.schedule {color:var(--gold)}
 .usage {font-size:14px;overflow-wrap:anywhere}
 .usage span {display:none}
 .badge {font-size:13px;gap:7px}

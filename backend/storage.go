@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -275,4 +276,20 @@ func (rt *router) run(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// Expose storage health separately from the retired scoring dashboard.
+func (rt *router) storageAPI(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != "GET" {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	size, used, err := databaseSize(rt.db)
+	var n int
+	if err != nil || rt.db.QueryRow("SELECT n FROM traffic_size WHERE id=1").Scan(&n) != nil {
+		http.Error(w, "读取存储状态失败", 500)
+		return
+	}
+	jsonOut(w, map[string]any{"size": size, "used": used, "events": n, "last": rt.health.Last.Load(), "next": rt.health.Next.Load(), "pressure": used >= 256<<20, "failure": rt.health.Failed.Load() || rt.health.trafficError.Load() || rt.health.usageError.Load()})
 }

@@ -28,12 +28,13 @@ func (s *Server) routeNodeHost(w http.ResponseWriter, r *http.Request, c routeCo
 	if !loopback(r) || r.Header.Get("X-Forwarded-Proto") != "https" || !c.allowsNode(host) {
 		return false
 	}
+	arrived := time.Now()
 	var id int64
 	if s.db.QueryRow("SELECT node_id FROM node_entries WHERE node_domain=? AND node_domain<>''", host).Scan(&id) != nil {
 		return false
 	}
 	req := r.WithContext(context.WithValue(r.Context(), verifiedHostKey{}, host))
-	s.proxyForNode(w, req, id, strings.TrimPrefix(r.URL.Path, "/"))
+	s.proxyAt(w, req, id, strings.TrimPrefix(r.URL.Path, "/"), arrived)
 	return true
 }
 

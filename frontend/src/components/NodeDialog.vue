@@ -1,4 +1,6 @@
 <script setup>
+import ScheduleEditor from './ScheduleEditor.vue'
+import {scheduleError} from '../schedule'
 import {playback} from '../playback'
 import {computed, onMounted, onUnmounted, ref} from 'vue'
 import Icon from './Icon.vue'
@@ -7,11 +9,15 @@ const props = defineProps(['kind','node','nodes','settings','api','copy','insecu
 const emit = defineEmits(['close','saved'])
 const dialog = ref()
 const n = props.node
+const rules=ref((n?.schedule||[]).map(r=>({...r,days:[...r.days]})))
 const form = ref({name:n?.name || '', targetUrl:n?.targetUrl || '',
   strategy:playback[n?.strategy] ? n.strategy : n?.fullProxy === false ? 'direct' : 'vps', port:n?.ingress==='port'?String(n.publicPort):''})
 const nodeDomain=ref(n?.nodeDomain || '')
 const domain=computed(()=>nodeDomain.value.trim().toLowerCase())
+const savedRules=computed(()=>form.value.strategy==='schedule'?rules.value:(n?.schedule||[]))
 const conflict = computed(()=>{
+  const issue=form.value.strategy==='schedule'&&scheduleError(rules.value)
+  if(issue)return issue
   const port=Number(form.value.port)
   const others=props.nodes.filter(item=>item.id!==n?.id)
   if(!viaDomain && props.kind==='edit'){
@@ -35,7 +41,7 @@ const conflict = computed(()=>{
   return ''
 })
 const viaDomain=props.settings.accessMode && props.settings.accessMode!=='direct'
-const title = props.kind === 'client' ? '客户端配置' : props.kind === 'delete' ? '删除节点' : n ? '编辑节点' : '添加节点'
+const title = props.kind==='strategy'?'设置分流':props.kind === 'client' ? '客户端配置' : props.kind === 'delete' ? '删除节点' : n ? '编辑节点' : '添加节点'
 const endpoint = n ? '/api/nodes/' + n.id : '/api/nodes'
 const entry = computed(() => {
   try {
@@ -133,6 +139,11 @@ async function submit() {
       return
     }
     if(conflict.value)return
+    if(props.kind==='strategy'){
+      const result=await props.api(endpoint+'/strategy','POST',{strategy:form.value.strategy,schedule:savedRules.value})
+      emit('saved',result.node)
+      return
+    }
     const {name,targetUrl,port} = form.value
     const ingress=viaDomain ? 'root' : 'port'
     if (!name.trim()) throw Error('请填写节点名称')
@@ -142,7 +153,7 @@ async function submit() {
       throw Error('上游须使用 HTTPS，地址中不能包含账号或查询参数')
     const shared = Number(props.settings.proxyPort)
     const publicPort = ingress === 'port' ? Number(port) : shared
-    const data = {name:name.trim(), targetUrl:targetUrl.trim(), ingress, publicPort, strategy:form.value.strategy, enabled:n?.enabled ?? true}
+    const data = {name:name.trim(), targetUrl:targetUrl.trim(), ingress, publicPort, strategy:form.value.strategy, schedule:savedRules.value, enabled:n?.enabled ?? true}
     if(viaDomain){
       if(!domain.value)throw Error('请填写完整节点域名')
       data.nodeDomain=domain.value
@@ -194,13 +205,15 @@ async function submit() {
       <form v-else @submit.prevent="submit" novalidate autocomplete="off">
         <p v-if="kind === 'delete'">确定删除「{{ n.name }}」？该节点的入口、账号密码和流量记录将一起删除，无法恢复。</p>
         <fieldset v-else class="node-fields" :disabled="busy">
+          <h3 v-if="kind==='strategy'">{{n.name}}</h3>
+          <template v-else>
           <label>节点名称<input v-model="form.name" autofocus maxlength="100" placeholder="例如：星河影院" required></label>
           <label>上游 Emby 地址<input type="url" v-model="form.targetUrl" placeholder="https://media.example.com:443" required autocapitalize="off" spellcheck="false"></label>
           <label v-if="viaDomain">节点域名
             <input v-model="nodeDomain" type="text" required maxlength="253" placeholder="de.tv.example.com" autocapitalize="off" spellcheck="false" :aria-invalid="!!conflict" :aria-describedby="conflict?'entry-error':undefined">
           </label>
           <label v-else>独立端口<input v-model="form.port" inputmode="numeric" type="text" maxlength="5" placeholder="例如 58444" :aria-invalid="!!conflict" :aria-describedby="conflict?'entry-error':undefined"></label>
-          <p v-if="conflict" id="entry-error" role="alert">{{conflict}}</p>
+          </template>
           <fieldset><legend>播放方式</legend>
             <div class="segments strategy">
               <label v-for="(title,key) in playback" :key="key">
@@ -209,7 +222,9 @@ async function submit() {
               </label>
             </div>
           </fieldset>
-          <div class="credentials">
+          <ScheduleEditor v-if="form.strategy==='schedule'" v-model="rules"/>
+          <p v-if="conflict" id="entry-error" role="alert">{{conflict}}</p>
+          <div v-if="kind!=='strategy'" class="credentials">
             <div class="line"><h3>Emby 账号 <span>选填</span></h3>
               <template v-if="n?.hasCredentials">
                 <button type="button" class="link" @click="replace=!replace;remove=false;hideSecret()">{{ replace ? '取消替换' : '替换凭据' }}</button>

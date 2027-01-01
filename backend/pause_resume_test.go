@@ -232,7 +232,7 @@ func TestPauseResumeCachedHTTP(t *testing.T) {
 	var err error
 	s.smart, err = newRouter(s.db)
 	mustOK(t, err)
-	_, err = s.db.Exec("UPDATE node_entries SET full_proxy=0,policy='smart' WHERE node_id=1")
+	_, err = s.db.Exec("UPDATE node_entries SET full_proxy=0,policy='schedule' WHERE node_id=1")
 	mustOK(t, err)
 	const base = "https://nabcdef1.example.test/"
 	const playing = base + "Sessions/Playing"
@@ -240,22 +240,15 @@ func TestPauseResumeCachedHTTP(t *testing.T) {
 	getMedia(t, s, base+"Videos/42/stream?PlaySessionId=private-session&DeviceId=private-phone&X-Emby-Client=SenPlayer", "bytes=0-4095", 302)
 	request(t, s.fixtureMedia, "POST", playing, fields+"false}", 204)
 	request(t, s.fixtureMedia, "POST", playing+"/Progress", fields+"true}", 204)
-	original := s.smart.active[0]
-	mustOK(t, s.smart.checkpoint(context.Background(), time.Now()))
-	s.smart, err = newRouter(s.db)
-	mustOK(t, err)
-	mustOK(t, s.smart.restoreCheckpoint(time.Now()))
 	request(t, s.fixtureMedia, "POST", playing+"/Progress?reject=1", fields+"false}", 403)
-	if len(s.smart.pauses) != 1 || len(s.smart.active) != 0 {
+	var state string
+	mustOK(t, s.db.QueryRow("SELECT state FROM playback_usage WHERE mode='schedule' AND client='SenPlayer'").Scan(&state))
+	if state != usagePaused {
 		t.Fatal("rejected report consumed a pause")
 	}
 	request(t, s.fixtureMedia, "POST", playing+"/Progress", fields+"false}", 204)
-	if len(s.smart.active) != 1 {
-		t.Fatal("play not resumed")
-	}
-	a := s.smart.active[0]
-	if a.Route != "direct" || a.q.paused || !a.q.started.Equal(original.q.started) || a.key != original.key || a.Client != "SenPlayer" {
-		t.Fatal(a.summary)
+	if len(s.smart.active) != 0 {
+		t.Fatal("scheduled playback started learning")
 	}
 	var count int
 	mustOK(t, s.db.QueryRow("SELECT count(*) FROM playback_usage WHERE state='playing' AND route='direct'").Scan(&count))

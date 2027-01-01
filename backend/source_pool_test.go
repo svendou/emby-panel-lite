@@ -25,7 +25,7 @@ func TestSourcePoolUpstreamIsolation(t *testing.T) {
 	_, err := s.db.Exec("INSERT INTO nodes(name,target_url) VALUES('second','https://two.test')")
 	mustOK(t, err)
 	mustOK(t, migrate(s.db))
-	_, err = s.db.Exec("UPDATE node_entries SET policy='smart' WHERE node_id=2")
+	_, err = s.db.Exec("UPDATE node_entries SET policy='smart' WHERE node_id IN (1,2)")
 	mustOK(t, err)
 	now := time.Now().Truncate(time.Second)
 	start := now.Add(-time.Minute * 10)

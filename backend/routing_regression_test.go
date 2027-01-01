@@ -66,14 +66,15 @@ func fillBusyHistory(t *testing.T, s *Server, node int64) {
 func TestRoutingIsolation(t *testing.T) {
 	s, rt := routingTest(t)
 	body := fmt.Sprintf(`{"name":"quiet","targetUrl":"https://example.org","ingress":"port","publicPort":%s,"strategy":"smart","thresholds":{"Low":75,"Medium":85,"High":92}}`, freePort(t))
-	request(t, s.nodes, "POST", "/api/nodes", body, 200)
+	request(t, s.nodes, "POST", "/api/nodes", body, 400)
+	request(t, s.nodes, "POST", "/api/nodes", strings.Replace(body, `"smart"`, `"schedule"`, 1), 200)
 	node, err := scanNode(s.db.QueryRow(nodeQuery + " WHERE id=2"))
 	mustOK(t, err)
 	assertNodeControls(t, s)
-	if node.Strategy != smart {
+	if node.Strategy != scheduled {
 		t.Fatal(node)
 	}
-	_, err = s.db.Exec(`UPDATE nodes SET enabled=1 WHERE id=2; INSERT INTO playback_attempts(node,device,at,summary) VALUES(2,'quiet',unixepoch(),'{"Node":2}');`)
+	_, err = s.db.Exec(`UPDATE nodes SET enabled=1 WHERE id=2; UPDATE node_entries SET policy='smart' WHERE node_id=2; INSERT INTO playback_attempts(node,device,at,summary) VALUES(2,'quiet',unixepoch(),'{"Node":2}');`)
 	mustOK(t, err)
 	fillBusyHistory(t, s, 1)
 	query := func() string { return request(t, rt.api, "GET", "/api/routing?node=2", "", 200) }
@@ -166,7 +167,7 @@ func TestSmartNodeScope(t *testing.T) {
 	}
 }
 
-func TestDelayedSmartCallbacksAfterPause(t *testing.T) {
+func TestDelayedScheduleCallbacksAfterPause(t *testing.T) {
 	cases := []struct {
 		path, method, body string
 		status             int
@@ -180,7 +181,7 @@ func TestDelayedSmartCallbacksAfterPause(t *testing.T) {
 		t.Run(tc.path, func(t *testing.T) {
 			var s *Server
 			s = mediaPanel(t, func(w http.ResponseWriter, r *http.Request) {
-				// Hold the upstream response until the original smart configuration is gone.
+				// Hold the upstream response until the original schedule configuration is gone.
 				req := httptest.NewRequest("POST", "/api/nodes/1/toggle", nil)
 				result := httptest.NewRecorder()
 				s.nodeAction(result, req)
@@ -201,7 +202,7 @@ func TestDelayedSmartCallbacksAfterPause(t *testing.T) {
 			var err error
 			s.smart, err = newRouter(s.db)
 			mustOK(t, err)
-			_, err = s.db.Exec("UPDATE node_entries SET policy='smart',full_proxy=0")
+			_, err = s.db.Exec("UPDATE node_entries SET policy='schedule',full_proxy=0")
 			mustOK(t, err)
 			link := "https://nabcdef1.example.test/" + tc.path + "?DeviceId=device&PlaySessionId=a&ItemId=8"
 			request(t, s.fixtureMedia, tc.method, link, tc.body, tc.status)
@@ -269,32 +270,41 @@ func TestMissingProgressIsNotDelay(t *testing.T) {
 		}
 	}
 }
-func enableSmartRouting(t *testing.T, s *Server) {
+func enableSchedule(t *testing.T, s *Server) {
 	t.Helper()
 	var err error
 	s.smart, err = newRouter(s.db)
 	mustOK(t, err)
-	_, err = s.db.Exec("UPDATE node_entries SET policy='smart',full_proxy=0")
+	_, err = s.db.Exec("UPDATE node_entries SET policy='schedule',full_proxy=0")
 	mustOK(t, err)
 }
 func TestSameOriginPlaylistRoutingAndHEAD(t *testing.T) {
 	s := mediaPanel(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		fmt.Fprintln(w, "#EXTM3U\n#EXTINF:10,\nhttps://cdn.example.org/one.ts")
-	}, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(403) })
-	enableSmartRouting(t, s)
+	}, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(206); fmt.Fprint(w, "segment") })
+	enableSchedule(t, s)
 	list := request(t, s.fixtureMedia, "GET", "https://nabcdef1.example.test/Videos/7/master.m3u8?DeviceId=device&PlaySessionId=one", "", 200)
 	link := strings.Split(list, "\n")[2]
-	request(t, s.fixtureMedia, "HEAD", link, "", 403)
-	getMedia(t, s, link, "bytes=0-1", 403)
+	if link != "https://cdn.example.org/one.ts" {
+		t.Fatal("direct playlist was rewritten")
+	}
+	setRelayAllDay(t, s)
+	list = request(t, s.fixtureMedia, "GET", "https://nabcdef1.example.test/Videos/7/master.m3u8?DeviceId=device&PlaySessionId=two", "", 200)
+	link = strings.Split(list, "\n")[2]
+	if strings.Contains(link, "cdn.example.org") {
+		t.Fatal("VPS playlist exposed origin")
+	}
+	request(t, s.fixtureMedia, "HEAD", link, "", 206)
+	getMedia(t, s, link, "bytes=0-1", 206)
+	_, err := s.db.Exec("UPDATE node_entries SET schedule='[]'")
+	mustOK(t, err)
+	if result := getMedia(t, s, link, "", 206); result.Body.String() != "segment" {
+		t.Fatal("valid segment lost across boundary")
+	}
+	getMedia(t, s, link+"invalid", "", 403)
 	if len(s.smart.active) != 0 {
-		t.Fatal("HEAD polluted learning")
-	}
-	if w := getMedia(t, s, link, "", 302); w.Header().Get("Location") != "https://cdn.example.org/one.ts" {
-		t.Fatal("lost external segment")
-	}
-	if len(s.smart.active) != 1 || s.smart.active[0].Route != "direct" {
-		t.Fatal("lost segment routing")
+		t.Fatal("playlist polluted learning")
 	}
 }
 
@@ -405,15 +415,16 @@ func TestProbeRangesBeforeManifestRewrite(t *testing.T) {
 		}
 		http.Redirect(w, r, "https://cdn.example.org/master.m3u8", 302)
 	}, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(403) })
-	enableSmartRouting(t, s)
+	enableSchedule(t, s)
+	setRelayAllDay(t, s)
 	link := "https://nabcdef1.example.test/Videos/7/master.m3u8?DeviceId=d&PlaySessionId=id"
 	getMedia(t, s, link, "bytes=0-1", 403)
 	if len(s.smart.active) != 0 {
 		t.Fatal("manifest probe learned")
 	}
-	getMedia(t, s, link, "bytes=-1048576", 302)
-	if len(s.smart.active) != 1 {
-		t.Fatal("lost suffix range")
+	getMedia(t, s, link, "bytes=-1048576", 403)
+	if len(s.smart.active) != 0 {
+		t.Fatal("unexpected learning")
 	}
 }
 
