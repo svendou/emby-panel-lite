@@ -102,3 +102,11 @@ curl --http3-only -I https://panel.example.com/
 4. 在「客户端配置」复制 CF 播放地址到播放器。保存原有直连和 VPS 地址供切换。
 
 Cloudflare 对普通 CDN 传输视频有使用限制：[说明](https://developers.cloudflare.com/fundamentals/reference/policies-compliances/delivering-videos-with-cloudflare/)。
+
+### CF 维护与三网检测
+
+从侧边栏进入「CF 维护」编辑公共 CNAME 来源。启用的来源会出现在节点编辑下拉框并参与检测。在已有 CF 播放节点上可以手动检测，或指定一个节点并保存 5、15、30、60 分钟的间隔。默认关闭定时检测。
+
+给面板进程配置 `CF_17CE_USERNAME` 和 `CF_17CE_TOKEN` 后，可以使用 [17CE API](https://www.17ce.com/api) 从大陆电信、联通、移动发起 HTTPS 测试。额度由 17CE 账户决定。面板显示成功次数、TCP 连接耗时和首字节时间。也可打开 [ITDOG](https://www.itdog.cn/http/)，使用面板显示的检测 URL，并在「指定解析」里填写候选 CNAME。
+
+节点选「智能选择」后，以覆盖三网、成功率和首字节时间挑选候选。候选连续两轮胜出才应用。要自动更新 DNS，配置 `CF_DNS_ZONE_ID` 和具备该 Zone DNS 编辑权限的 `CF_DNS_API_TOKEN`，并先把节点的播放域名配置成已有的 DNS-only CNAME，内容与面板显示的配置目标一致。缺少 DNS 凭据时仍会显示推荐。

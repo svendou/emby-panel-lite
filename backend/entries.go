@@ -18,12 +18,12 @@ import (
 	"strings"
 )
 
-const nodeQuery = `SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at,short_id,secret IS NOT NULL,full_proxy,media_bytes,coalesce(node_domain,''),CASE WHEN policy<>'' THEN policy WHEN full_proxy THEN 'vps' ELSE 'direct' END,relay_domain,relay_port,direct_bytes,relay_bytes,cf_domain,cf_preferred_domain,cf_bytes
+const nodeQuery = `SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at,short_id,secret IS NOT NULL,full_proxy,media_bytes,coalesce(node_domain,''),CASE WHEN policy<>'' THEN policy WHEN full_proxy THEN 'vps' ELSE 'direct' END,relay_domain,relay_port,direct_bytes,relay_bytes,cf_domain,cf_preferred_domain,cf_bytes,cf_smart
 FROM nodes JOIN node_entries ON node_id=id`
 
 func scanNode(row interface{ Scan(...any) error }) (Node, error) {
 	var n Node
-	err := row.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &n.Enabled, &n.Updated, &n.ShortID, &n.HasCredentials, &n.FullProxy, &n.MediaBytes, &n.NodeDomain, &n.Strategy, &n.RelayDomain, &n.RelayPort, &n.DirectBytes, &n.RelayBytes, &n.CFDomain, &n.CFPreferredDomain, &n.CFBytes)
+	err := row.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &n.Enabled, &n.Updated, &n.ShortID, &n.HasCredentials, &n.FullProxy, &n.MediaBytes, &n.NodeDomain, &n.Strategy, &n.RelayDomain, &n.RelayPort, &n.DirectBytes, &n.RelayBytes, &n.CFDomain, &n.CFPreferredDomain, &n.CFBytes, &n.CFSmart)
 	return n, err
 }
 
@@ -41,7 +41,7 @@ func migrateEntries(db *sql.DB) error {
 		return err
 	}
 	// Existing installations keep their redirect behaviour until the owner opts in.
-	for name, definition := range map[string]string{"cf_domain": "TEXT NOT NULL DEFAULT ''", "cf_preferred_domain": "TEXT NOT NULL DEFAULT ''", "cf_bytes": "INTEGER NOT NULL DEFAULT 0", "relay_domain": "TEXT NOT NULL DEFAULT ''", "relay_port": "INTEGER NOT NULL DEFAULT 0", "direct_bytes": "INTEGER NOT NULL DEFAULT 0", "relay_bytes": "INTEGER NOT NULL DEFAULT 0", "schedule": "TEXT NOT NULL DEFAULT '[]'", "full_proxy": "INTEGER NOT NULL DEFAULT 0", "media_bytes": "INTEGER NOT NULL DEFAULT 0", "node_domain": "TEXT NOT NULL DEFAULT ''", "policy": "TEXT NOT NULL DEFAULT ''"} {
+	for name, definition := range map[string]string{"cf_smart": "INTEGER NOT NULL DEFAULT 0", "cf_domain": "TEXT NOT NULL DEFAULT ''", "cf_preferred_domain": "TEXT NOT NULL DEFAULT ''", "cf_bytes": "INTEGER NOT NULL DEFAULT 0", "relay_domain": "TEXT NOT NULL DEFAULT ''", "relay_port": "INTEGER NOT NULL DEFAULT 0", "direct_bytes": "INTEGER NOT NULL DEFAULT 0", "relay_bytes": "INTEGER NOT NULL DEFAULT 0", "schedule": "TEXT NOT NULL DEFAULT '[]'", "full_proxy": "INTEGER NOT NULL DEFAULT 0", "media_bytes": "INTEGER NOT NULL DEFAULT 0", "node_domain": "TEXT NOT NULL DEFAULT ''", "policy": "TEXT NOT NULL DEFAULT ''"} {
 		var present bool
 		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('node_entries') WHERE name=?)", name).Scan(&present); err != nil {
 			return err
@@ -66,6 +66,11 @@ func migrateEntries(db *sql.DB) error {
 		return err
 	}
 	if _, err = tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_cf_domain ON node_entries(cf_domain) WHERE cf_domain <> ''"); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS cf_reports (node_id INTEGER PRIMARY KEY, report TEXT NOT NULL);
+	CREATE TRIGGER IF NOT EXISTS remove_cf_report AFTER DELETE ON nodes
+	BEGIN DELETE FROM cf_reports WHERE node_id=old.id; END;`); err != nil {
 		return err
 	}
 	// Older databases may contain duplicate paused ports. Keep them editable while preventing new collisions.
@@ -180,6 +185,7 @@ func (s *Server) showCredentials(w http.ResponseWriter, r *http.Request, id int6
 const defaultCFPreferredDomain = "emby.cloudflare.182682.xyz"
 
 type nodeInput struct {
+	CFSmart           *bool
 	CFDomain          *string
 	CFPreferredDomain *string
 	Name              string
@@ -244,14 +250,19 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	cfDomain, cfPreferred := old.CFDomain, old.CFPreferredDomain
+	cfSmart := old.CFSmart
+	if in.CFSmart != nil {
+		cfSmart = *in.CFSmart
+	}
 	if in.CFDomain != nil {
 		cfDomain = strings.ToLower(strings.TrimSpace(*in.CFDomain))
 	}
-	if in.CFPreferredDomain != nil {
+	if in.CFPreferredDomain != nil && !(old.CFSmart && cfSmart && cfDomain == old.CFDomain) {
 		cfPreferred = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(*in.CFPreferredDomain), "."))
 	}
 	if cfDomain == "" {
 		cfPreferred = ""
+		cfSmart = false
 	} else {
 		if cfPreferred == "" {
 			cfPreferred = defaultCFPreferredDomain
@@ -350,10 +361,16 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 	if in.Strategy == dualEntry {
 		policy = string(dualEntry)
 	}
-	_, err = tx.Exec("UPDATE node_entries SET node_domain=?,relay_domain=?,relay_port=?,policy=?,full_proxy=?,cf_domain=?,cf_preferred_domain=? WHERE node_id=?", host, relay, in.RelayPort, policy, in.Strategy == forceRelay, cfDomain, cfPreferred, id)
+	_, err = tx.Exec("UPDATE node_entries SET node_domain=?,relay_domain=?,relay_port=?,policy=?,full_proxy=?,cf_domain=?,cf_preferred_domain=?,cf_smart=? WHERE node_id=?", host, relay, in.RelayPort, policy, in.Strategy == forceRelay, cfDomain, cfPreferred, cfSmart, id)
 	if err != nil {
 		http.Error(w, "无法保存节点入口", 409)
 		return
+	}
+	if old.ID != 0 && (old.CFDomain != cfDomain || old.TargetURL != in.TargetURL || old.CFSmart != cfSmart) {
+		if _, err = tx.Exec("DELETE FROM cf_reports WHERE node_id=?", id); err != nil {
+			jsonErr(w, 500, errors.New("无法清理旧检测记录"))
+			return
+		}
 	}
 	if err = s.saveCredentials(tx, id, slug, in.Credentials); err != nil {
 		jsonErr(w, 500, err)

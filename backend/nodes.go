@@ -13,6 +13,7 @@ import (
 )
 
 type Node struct {
+	CFSmart           bool     `json:"cfSmart"`
 	CFDomain          string   `json:"cfDomain"`
 	CFPreferredDomain string   `json:"cfPreferredDomain"`
 	CFURL             string   `json:"cfUrl"`

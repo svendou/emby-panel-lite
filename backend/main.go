@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -25,6 +26,8 @@ var webFS embed.FS
 var version = "dev"
 
 type Server struct {
+	cfRunning   atomic.Bool
+	cfContext   context.Context
 	life        serviceLife
 	smart       *router
 	diagnostics playbackDiagnostics
@@ -160,6 +163,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	s.life.task(func() { s.smart.run(ctx) })
+	s.cfContext = ctx
+	s.life.task(func() { s.cfLoop(ctx) })
 	panelMux := http.NewServeMux()
 	panelMux.HandleFunc("/api/health", s.health)
 	panelMux.HandleFunc("/api/login", s.login)
@@ -176,6 +181,7 @@ func main() {
 	panelMux.HandleFunc("/api/traffic", s.traffic)
 	panelMux.HandleFunc("/api/diagnostics", s.diagnostics.api)
 	panelMux.HandleFunc("/api/settings", s.settings)
+	panelMux.HandleFunc("/api/cf", s.cfAPI)
 	panelMux.HandleFunc("/api/certificate", s.certificateAPI)
 	panelMux.HandleFunc("/api/access", s.accessAPI)
 	panelMux.HandleFunc("/api/security", s.securityAPI)

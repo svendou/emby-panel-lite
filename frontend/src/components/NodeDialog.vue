@@ -11,22 +11,14 @@ const viaDomain=props.settings.accessMode && props.settings.accessMode!=='direct
 const primary=viaDomain?n?.nodeDomain:n?.ingress==='port'?n.publicPort:''
 const secondary=viaDomain?n?.relayDomain:n?.relayPort
 const relayOnly=isRelayOnly(n)
-const cfSources=[
-  {host:'emby.cloudflare.182682.xyz',name:'微测网（默认）',detail:'电信、联通、移动，约每 15 分钟更新。'},
-  {host:'saas.sin.fan',name:'sin.fan',detail:'社区维护，可作为备用线路试播。'},
-  {host:'cf.090227.xyz',name:'090227',detail:'社区维护，提供多个线路候选。'},
-  {host:'cf.877774.xyz',name:'秋名山',detail:'提供三网自适应解析。'},
-  {host:'emby.cf.cname.vvhan.com',name:'韩小韩',detail:'来源公布约每 15 分钟更新。最近一次检查未解析到地址。'},
-  {host:'speed.marisalnc.com',name:'Marisa',detail:'微测网目录标注约每 3 分钟更新。'},
-  {host:'freeyx.cloudflare88.eu.org',name:'FreeYX',detail:'社区维护。最近一次检查未解析到地址。'},
-  {host:'bestcf.top',name:'VPS789',detail:'最近一次检查指向域名到期页面。'},
-]
-const defaultCFSource=cfSources[0].host
+const cfSources=ref([])
+const defaultCFSource='emby.cloudflare.182682.xyz'
 const savedCFSource=n?.cfPreferredDomain||defaultCFSource
-const cfSource=ref(cfSources.some(item=>item.host===savedCFSource)?savedCFSource:'custom')
-const customCFSource=ref(cfSource.value==='custom'?savedCFSource:'')
-const cfTarget=computed(()=>cfSource.value==='custom'?customCFSource.value.trim().toLowerCase().replace(/\.$/,''):cfSource.value)
-const cfDetail=computed(()=>cfSources.find(item=>item.host===cfSource.value)?.detail)
+const cfSource=ref(n?.cfSmart?'smart':'custom')
+const customCFSource=ref(savedCFSource)
+const cfTarget=computed(()=>cfSource.value==='smart'?savedCFSource:
+  cfSource.value==='custom'?customCFSource.value.trim().toLowerCase().replace(/\.$/,''):cfSource.value)
+const cfDetail=computed(()=>cfSources.value.find(item=>item.host===cfSource.value)?.note)
 const form=ref({name:n?.name||'',targetUrl:n?.targetUrl||'',
   direct:String(relayOnly?'':primary||''),vps:String((relayOnly?primary:secondary)||''),cf:n?.cfDomain||''})
 const fields=viaDomain?['direct','vps','cf']:['direct','vps']
@@ -129,7 +121,17 @@ const secret = ref({username:'',password:''})
 const replace = ref(!n?.hasCredentials)
 const remove = ref(false)
 let timer
-onMounted(() => dialog.value.showModal())
+onMounted(async () => {
+  dialog.value.showModal()
+  if(!viaDomain || props.kind!=='edit')return
+  const initial=cfSource.value
+  try{
+    const result=await props.api('/api/cf')
+    cfSources.value=result.config.sources.filter(item=>item.enabled)
+    if(initial==='custom' && cfSource.value===initial && customCFSource.value===savedCFSource &&
+      cfSources.value.some(item=>item.host===savedCFSource))cfSource.value=savedCFSource
+  }catch(e){error.value=e.message}
+})
 onUnmounted(() => {stopProgress();clearTimeout(timer); secret.value = {}})
 function close() {
   if (!busy.value) dialog.value.close()
@@ -178,7 +180,8 @@ async function submit() {
       data.nodeDomain=direct||vps
       data.relayDomain=direct?vps:''
       data.cfDomain=cf
-      data.cfPreferredDomain=cf?cfTarget.value:''
+      if(cfSource.value!=='smart' || cf!==n?.cfDomain)data.cfPreferredDomain=cf?cfTarget.value:''
+      data.cfSmart=!!cf && cfSource.value==='smart'
     }else{
       data.publicPort=Number(direct||vps)
       data.relayPort=direct?Number(vps):0
@@ -255,6 +258,7 @@ async function submit() {
             <legend>CF 优选来源</legend>
             <label>公共 CNAME
               <select v-model="cfSource" class="cf-select">
+                <option value="smart">智能选择 · 按三网检测结果推荐</option>
                 <option v-for="source in cfSources" :key="source.host" :value="source.host">{{source.name}} · {{source.host}}</option>
                 <option value="custom">手动输入域名</option>
               </select>
@@ -262,7 +266,8 @@ async function submit() {
             <label v-if="cfSource==='custom'">自定义 CNAME 目标
               <input v-model="customCFSource" maxlength="253" inputmode="url" placeholder="bestcf.example.com" autocapitalize="off" spellcheck="false">
             </label>
-            <p v-if="cfDetail">{{cfDetail}}</p>
+            <p v-if="cfSource==='smart'">智能选择使用「CF 维护」的检测结果。当前配置目标为 {{cfTarget}}。</p>
+            <p v-else-if="cfDetail">{{cfDetail}}</p>
             <p>将 CF 播放域名接入 Cloudflare for SaaS，再把它的 DNS CNAME 指向所选目标。</p>
           </fieldset>
           <p v-if="conflict" id="entry-error" role="alert">{{conflict}}</p>

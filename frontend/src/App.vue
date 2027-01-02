@@ -14,9 +14,10 @@ import SecurityPanel from './components/SecurityPanel.vue'
 import UsagePanel from './components/UsagePanel.vue'
 import DiagnosticsWorkspace from './components/DiagnosticsWorkspace.vue'
 import Icon from './components/Icon.vue'
+import CFMaintenance from './components/CFMaintenance.vue'
 
-const nav = {overview:'总览',nodes:'节点',traffic:'流量',usage:'使用记录',diagnostics:'实时诊断',account:'账号管理',settings:'设置'}
-const headings = {overview:'服务总览',nodes:'线路节点',traffic:'流量统计',usage:'使用记录',diagnostics:'实时诊断',account:'账号管理',settings:'运行设置'}
+const nav = {overview:'总览',nodes:'节点',cf:'CF 维护',traffic:'流量',usage:'使用记录',diagnostics:'实时诊断',account:'账号管理',settings:'设置'}
+const headings = {overview:'服务总览',nodes:'线路节点',cf:'CF 维护',traffic:'流量统计',usage:'使用记录',diagnostics:'实时诊断',account:'账号管理',settings:'运行设置'}
 const view = ref('overview')
 const auth = ref(null)
 const login = ref({username:'',password:''})
@@ -238,6 +239,7 @@ onUnmounted(()=>{
       <template v-if="last">
         <UsagePanel v-if="view==='usage'" :api="api" :nodes="nodes"/>
         <DiagnosticsWorkspace v-if="view==='diagnostics'" :api="api" :nodes="nodes"/>
+        <CFMaintenance v-if="view==='cf'" :api="api" :nodes="nodes"/>
 
         <div v-if="view==='overview' && settings.certificateWarning" class="line" role="alert">
           <span>{{settings.certificateWarning}}</span>

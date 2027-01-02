@@ -52,7 +52,7 @@ type accessManager struct {
 	probe        func(*trial) (time.Time, error)
 }
 
-const clearDomainAccess = `DELETE FROM access_state; UPDATE node_entries SET node_domain='',relay_domain='',cf_domain='',cf_preferred_domain='',policy=CASE WHEN policy='dual' AND relay_port=0 THEN '' ELSE policy END`
+const clearDomainAccess = `DELETE FROM access_state; UPDATE node_entries SET node_domain='',relay_domain='',cf_domain='',cf_preferred_domain='',cf_smart=0,policy=CASE WHEN policy='dual' AND relay_port=0 THEN '' ELSE policy END; DELETE FROM cf_reports`
 
 func (s *Server) domain() bool      { return s.access.active.Load() != nil }
 func (s *Server) configuring() bool { return s.domain() || s.access.pending.Load() != nil }
