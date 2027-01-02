@@ -26,7 +26,7 @@ func testPanel(t *testing.T) *Server {
 	if err := migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	return &Server{db: db, dataDir: dir, client: &http.Client{Timeout: time.Second}, portServers: map[int]*http.Server{}, sessions: map[string]time.Time{}}
+	return &Server{db: db, dataDir: dir, client: &http.Client{Timeout: time.Second}, portServers: map[int]*portServer{}, sessions: map[string]time.Time{}}
 }
 
 func request(t *testing.T, fn http.HandlerFunc, method, path, body string, status int) string {

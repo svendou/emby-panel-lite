@@ -1,7 +1,8 @@
 <script setup>
+import {size} from '../trafficUnits'
 import {computed,ref,watch} from 'vue'
 import Icon from './Icon.vue'
-const props=defineProps({data:Object,save:Function,refreshing:Boolean})
+const props=defineProps({data:Object,partial:Boolean,save:Function,refreshing:Boolean})
 defineEmits(['refresh'])
 const preset=ref(0),custom=ref(''),pending=ref(false),error=ref(''),saved=ref(false)
 const presets=[0,500,1000,1500,2000]
@@ -42,27 +43,27 @@ async function submit(){
         </button>
       </header>
       <div v-if="data" class="reading">
-        <strong>{{format(data.Used)}} GB</strong><span class="slash">/</span>
-        <span v-if="data.Quota">{{quotaText(data.Quota)}} GB</span>
+        <strong>{{size(data.Used,partial)}}</strong><span class="slash">/</span>
+        <span v-if="data.Quota">{{quotaText(data.Quota)}} GiB</span>
         <span v-else class="infinity" aria-label="不限流量">∞</span>
       </div>
       <div v-else class="reading">—</div>
       <div v-if="data?.Quota" class="usage-progress">
         <div class="cost-track"><div :style="{width:Math.min(100,percent)+'%'}"></div></div>
-        <span>{{format(percent)}}%</span>
+        <span>{{partial?'≥ '+(Math.floor(percent*100)/100):format(percent)}}%</span>
       </div>
     </div>
     <form @submit.prevent="submit">
       <fieldset :disabled="pending||!data">
         <div class="presets" role="group" aria-label="月度额度">
-          <button v-for="q in presets" :key="q" type="button" :aria-label="q?q+' GB':'不限'" :aria-pressed="custom===''&&preset===q" @click="choose(q)">
-            {{q||'不限'}}<span v-if="q">GB</span>
+          <button v-for="q in presets" :key="q" type="button" :aria-label="q?q+' GiB':'不限'" :aria-pressed="custom===''&&preset===q" @click="choose(q)">
+            {{q||'不限'}}<span v-if="q">GiB</span>
           </button>
         </div>
         <label class="custom" :class="{chosen:custom!==''}">
-          <input type="number" v-model.number="custom" aria-label="自定义额度（GB）" min="0" step="any" inputmode="decimal"
+          <input type="number" v-model.number="custom" aria-label="自定义额度（GiB）" min="0" step="any" inputmode="decimal"
             placeholder="自定义" @input="preset=0;saved=false">
-          <span>GB</span>
+          <span>GiB</span>
         </label>
         <button :class="saved?'success':'primary'" :disabled="saved" :aria-label="saved?'额度已保存':'保存额度'">
           <Icon v-if="saved" name="check"/>{{pending&&data?'保存中':saved?'已保存':'保存额度'}}

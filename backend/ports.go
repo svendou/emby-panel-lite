@@ -11,6 +11,18 @@ import (
 	"time"
 )
 
+// A node can be removed before http.Server.Serve registers its listener.
+// Own the socket explicitly so a rapid disable/re-enable can reuse both ports.
+type portServer struct {
+	server   *http.Server
+	listener net.Listener
+}
+
+func (p *portServer) close() {
+	_ = p.listener.Close()
+	_ = p.server.Close()
+}
+
 func (s *Server) proxyPort() string {
 	addr := os.Getenv("PROXY_ADDR")
 	if i := strings.LastIndex(addr, ":"); i >= 0 {
@@ -27,7 +39,7 @@ func (s *Server) reconcilePortProxies() {
 		s.portMu.Lock()
 		defer s.portMu.Unlock()
 		for port, srv := range s.portServers {
-			_ = srv.Close()
+			srv.close()
 			delete(s.portServers, port)
 		}
 		return
@@ -52,7 +64,7 @@ func (s *Server) reconcilePortProxies() {
 	defer s.portMu.Unlock()
 	for port, srv := range s.portServers {
 		if _, ok := desired[port]; !ok {
-			_ = srv.Close()
+			srv.close()
 			delete(s.portServers, port)
 		}
 	}
@@ -79,15 +91,16 @@ func (s *Server) startPortLocked(ln net.Listener, port int, id int64) {
 	})
 	addr := fmt.Sprintf("0.0.0.0:%d", port)
 	srv := &http.Server{Addr: addr, Handler: s.enforceProtocol(handler, addr, false), ReadHeaderTimeout: 12 * time.Second, IdleTimeout: 2 * time.Minute}
-	s.portServers[port] = srv
 	pl := s.certs.listener(ln)
+	entry := &portServer{srv, pl}
+	s.portServers[port] = entry
 	go func() {
 		if err := s.life.serve(srv, pl); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("port proxy %d stopped: %v", port, err)
 		}
 		s.portMu.Lock()
 		defer s.portMu.Unlock()
-		if s.portServers[port] == srv {
+		if s.portServers[port] == entry {
 			delete(s.portServers, port)
 		}
 	}()

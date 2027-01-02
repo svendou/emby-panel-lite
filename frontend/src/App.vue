@@ -1,4 +1,5 @@
 <script setup>
+import {size} from './trafficUnits'
 import {endpoints,playback} from './playback'
 import TrafficChart from './components/TrafficChart.vue'
 import BudgetPanel from './components/BudgetPanel.vue'
@@ -47,12 +48,12 @@ const online = computed(() => enabled.value.filter(n=>n.status==='online').lengt
 const visible = computed(() => view.value==='overview' ? nodes.value.slice(0,5) : nodes.value)
 const status = n=> !n.enabled ? 'paused' : n.status
 const labels = {online:'在线',offline:'离线',checking:'检测中',paused:'已暂停'}
-function size(gb){
-  if (gb == null) return '—'
-  if (!gb) return '0 GB'
-  if (gb < 1/1024) return Math.max(1,Math.round(gb*1024*1024))+' KB'
-  if (gb < 1) return (gb*1024).toFixed(1)+' MB'
-  return gb.toLocaleString('zh-CN',{maximumFractionDigits:2})+' GB'
+const periods={today:'今日流量',month:'本月流量',total:'累计流量'}
+const totalsFor=node=>traffic.value.byNode?.[node.id]??{}
+function nodeUsage(node,key){
+  const entry=totalsFor(node)
+  const incomplete=key==='month' && entry.partialMonth || key==='today' && entry.partialToday
+  return size(entry[key],incomplete)
 }
 let toastTimer
 function flash(text) {
@@ -243,17 +244,21 @@ onUnmounted(()=>{
           <button class="soft" @click="view='settings'">检查证书</button>
         </div>
         <section class="metrics" v-if="view==='overview' || view==='traffic'">
-          <article class="card accent"><h2><Icon name="activity"/>{{ view==='overview'?'在线节点':'今日流量' }}</h2>
-            <strong v-if="view==='overview'">{{ online }} <span>/ {{ enabled.length }} 已启用</span></strong>
-            <strong v-else>{{traffic.partialToday?'≥ ':''}}{{size(traffic.today)}}</strong>
+          <article class="card accent"><h2><Icon name="activity"/>今日流量</h2>
+            <strong>{{size(traffic.today,traffic.partialToday)}}</strong>
           </article>
-          <article class="card"><h2><Icon name="traffic"/>本月流量</h2><strong>{{ size(traffic.month) }}</strong></article>
+          <article class="card"><h2><Icon name="traffic"/>本月流量</h2><strong>{{size(traffic.month,traffic.partialMonth)}}</strong></article>
+          <article class="card"><h2><Icon name="trend"/>累计流量</h2><strong>{{size(traffic.total)}}</strong></article>
           <article class="card"><h2><Icon name="server"/>今日请求</h2><strong>{{traffic.partialRequests?'≥ ':''}}{{ traffic.requests?.toLocaleString('zh-CN') }}</strong></article>
         </section>
+        <div v-if="['overview','traffic','nodes'].includes(view) && (traffic.otherMonth>0 || traffic.partialMonth)" class="billing-note">
+          <p v-if="traffic.otherMonth>0">本月流量含 {{size(traffic.otherMonth)}} 已删除节点或无法归属的历史用量。累计流量只统计现有节点。</p>
+          <p v-if="traffic.partialMonth">月初部分旧记录缺少明细，标记为 ≥ 的用量仅计入可确认的流量。</p>
+        </div>
         <section v-if="view==='nodes'||view==='overview'" class="card ledger" :class="{compact:view==='overview'}">
           <div v-if="view==='overview'" class="line panel-title"><h2>节点状态</h2><button class="link" @click="view='nodes'">管理节点<Icon name="arrow"/></button></div>
           <div class="row columns" v-if="visible.length" aria-hidden="true">
-            <span>节点</span><span>播放入口</span><span>累计流量</span><span>上游状态</span><span>操作</span>
+            <span>节点</span><span>播放入口</span><div class="usage"><span v-for="label in periods" :key="label">{{label}}</span></div><span>上游状态</span><span>操作</span>
           </div>
           <article class="row" v-for="node in visible" :key="node.id">
             <div class="identity">
@@ -267,7 +272,9 @@ onUnmounted(()=>{
               </div>
             </div>
             <button class="link urls" v-else @click="open('edit',node)">待配置入口</button>
-            <div class="usage"><span>累计流量</span>{{size(node.traffic)}}</div>
+            <div class="usage">
+              <div v-for="(label,key) in periods" :key="key"><span>{{label}}</span>{{nodeUsage(node,key)}}</div>
+            </div>
             <div class="state">
               <span :class="['badge',status(node)]"><i class="dot"></i>{{labels[status(node)]}}</span>
             </div>
@@ -285,22 +292,22 @@ onUnmounted(()=>{
           </div>
         </section>
         <TrafficChart v-if="view==='overview'||view==='traffic'" :traffic="traffic" :size="size" :overview="view==='overview'" @details="view='traffic'"/>
-        <BudgetPanel v-if="view==='traffic'" :data="traffic.budget" :save="saveBudget" :refreshing="refreshing" @refresh="refresh()"/>
+        <BudgetPanel v-if="view==='traffic'" :data="traffic.budget" :partial="traffic.partialMonth" :save="saveBudget" :refreshing="refreshing" @refresh="refresh()"/>
         <section v-if="view==='traffic' && nodes.length" class="card chart media-usage">
           <h2>入口累计流量</h2>
           <div v-for="node in nodes" :key="node.id" class="entry-totals">
             <h3>{{node.name}}</h3>
             <div v-for="mode in ['direct','vps']" :key="mode">
               <span :class="mode">{{playback[mode]}}</span>
-              <b>{{size((mode==='direct'?node.directBytes:node.relayBytes)/1073741824)}}</b>
+              <b>{{size((mode==='direct'?totalsFor(node).directBytes:totalsFor(node).relayBytes)/1073741824)}}</b>
             </div>
           </div>
-          <p>从升级后开始按入口统计网关发送的流量。播放器从外部地址直接下载的流量不计入。</p>
+          <p>从 v0.21.23 起按入口统计网关发送的流量。播放器从外部地址直接下载的流量不计入。</p>
         </section>
         <section v-if="view==='traffic' && nodes.length" class="card chart media-usage">
           <h2>节点播放流量</h2>
           <div v-for="node in nodes" :key="node.id" class="line">
-            <span>{{node.name}}</span><b>{{size(node.mediaBytes / 1073741824)}}</b>
+            <span>{{node.name}}</span><b>{{size(totalsFor(node).mediaBytes / 1073741824)}}</b>
           </div>
         </section>
         <section v-if="view==='account'" class="settings">

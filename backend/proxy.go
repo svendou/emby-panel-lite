@@ -34,24 +34,27 @@ func (s *Server) proxyEntry(w http.ResponseWriter, r *http.Request, id int64, re
 		http.Error(w, "relay not found", 404)
 		return
 	}
+	mode := forceDirect
+	if full {
+		mode = forceRelay
+	}
+	counted := &countingResponseWriter{ResponseWriter: w, head: r.Method == http.MethodHead, meter: responseTraffic{server: s, node: id, mode: mode}}
+	defer counted.meter.finish()
 	if enabled == 0 {
-		http.Error(w, "relay disabled", 503)
+		http.Error(counted, "relay disabled", 503)
 		return
 	}
 	upstream, err := url.Parse(target)
 	if err != nil {
-		http.Error(w, "invalid upstream", 500)
+		http.Error(counted, "invalid upstream", 500)
 		return
 	}
 
 	play := newPlayback(s, id, upstream, rest, r)
 	play.epoch = epoch
-	play.mode = forceDirect
-	if full {
-		play.mode = forceRelay
-	}
+	play.mode = mode
 	if play.ticket != "" && (!full || !play.open(r)) {
-		http.Error(w, "invalid or expired media link", http.StatusForbidden)
+		http.Error(counted, "invalid or expired media link", http.StatusForbidden)
 		return
 	}
 	observed := s.diagnostics.observe(id, full, rest, play, r, s.smart)
@@ -105,7 +108,6 @@ func (s *Server) proxyEntry(w http.ResponseWriter, r *http.Request, id int64, re
 			}
 		}
 	}
-	counted := &countingResponseWriter{ResponseWriter: w}
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		if play.acceptedReport != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			select {
@@ -115,6 +117,7 @@ func (s *Server) proxyEntry(w http.ResponseWriter, r *http.Request, id int64, re
 			}
 		}
 		play.success = resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent
+		defer func() { counted.meter.media = play.stream && play.success }()
 		direct := play.routing != nil && play.routing.direct
 		if !direct && !full && play.stream && resp.StatusCode >= 300 && resp.StatusCode < 400 {
 			u, err := resp.Location()
@@ -203,9 +206,6 @@ func (s *Server) proxyEntry(w http.ResponseWriter, r *http.Request, id int64, re
 				counted.session.meter.end(counted.flow)
 			}
 			counted.relay.concurrent.Add(-1)
-		}
-		if counted.bytes > 0 {
-			s.recordEntryTraffic(id, counted.bytes, play.stream && play.success, play.mode)
 		}
 	}()
 	proxy.ServeHTTP(counted, r)

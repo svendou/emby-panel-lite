@@ -1,4 +1,5 @@
 <script setup>
+import {trafficScale} from '../trafficUnits'
 import {computed,ref,watch,useId,onMounted,onUnmounted} from 'vue'
 import PanelSelect from './PanelSelect.vue'
 import Icon from './Icon.vue'
@@ -26,7 +27,7 @@ const labels=computed(()=>{
 })
 const scale=computed(()=>{
  const peak=Math.max(0,...series.value.map(p=>p.value))
- const [factor,unit]=peak===0||peak>=1?[1,'GB']:peak>=1/1024?[1024,'MB']:peak>=1/1048576?[1048576,'KB']:[1073741824,'B']
+ const {factor,unit}=trafficScale(peak)
  const raw=(peak*factor||1)/4
  const order=10**Math.floor(Math.log10(raw))
  const step=[1,1.5,2,2.5,3,4,5,6,8,10].find(n=>n*order>=raw)*order
@@ -72,7 +73,7 @@ onUnmounted(()=>observer?.disconnect())
      <div v-if="selected">{{selected.label}} <strong>{{size(selected.value)}}</strong></div>
      <span v-else>暂无流量记录</span>
      <div class="timeline">
-       <span v-if="overview&&today">今日累计 {{traffic.partialToday?'≥ ':''}}{{size(traffic.today)}}</span>
+       <span v-if="overview&&today">今日累计 {{size(traffic.today,traffic.partialToday)}}</span>
        <span>北京时间</span>
        <PanelSelect v-if="today&&traffic.intervals?.length" v-model="resolution" :options="choices" label="流量统计间隔"/>
        <span v-else-if="today&&selected">每小时</span>

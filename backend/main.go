@@ -35,7 +35,7 @@ type Server struct {
 	db          *sql.DB
 	client      *http.Client
 	portMu      sync.Mutex
-	portServers map[int]*http.Server
+	portServers map[int]*portServer
 	authMu      sync.Mutex
 	checkMu     sync.Mutex
 	writeMu     sync.Mutex
@@ -103,7 +103,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	s := &Server{db: db, dataDir: dataDir, client: &http.Client{Timeout: 10 * time.Second}, portServers: map[int]*http.Server{}, sessions: map[string]time.Time{}}
+	s := &Server{db: db, dataDir: dataDir, client: &http.Client{Timeout: 10 * time.Second}, portServers: map[int]*portServer{}, sessions: map[string]time.Time{}}
 	if err := s.loadAccess(); err != nil {
 		log.Fatal(err)
 	}

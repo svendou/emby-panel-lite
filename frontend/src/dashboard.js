@@ -10,7 +10,7 @@ export function useDashboard({api,auth,view,working,flash}) {
   const host = ref('')
   const last = ref('')
   const error = ref('')
-  let pollTimer, generation=0, attempts=0
+  let pollTimer, generation=0, attempts=0, lastFull=0, polling=false
   function resetAttempts(){attempts=0}
   function cancelRefresh(){
     generation++
@@ -34,10 +34,26 @@ export function useDashboard({api,auth,view,working,flash}) {
     const fast=pending && attempts<9
     if (!pending) attempts=0
     pollTimer=setTimeout(()=>{
-      if (document.hidden || working.value || refreshing.value) return schedule()
+      if (document.hidden || working.value || refreshing.value || polling) return schedule()
       if (fast) attempts++
-      refresh(false)
-    },fast?1500:60000)
+      if(fast || Date.now()-lastFull>=60000)refresh(false)
+      else refreshTraffic()
+    },fast?1500:5000)
+  }
+  async function refreshTraffic(){
+    const token=generation
+    polling=true
+    try{
+      const result=await api('/api/traffic')
+      if(token!==generation)return
+      traffic.value=result
+      last.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})
+    }catch{
+      if(token===generation)lastFull=0
+    }finally{
+      polling=false
+      if(token===generation)schedule()
+    }
   }
   async function refresh(probe=false,initial=false){
     if (refreshing.value && !initial) return
@@ -48,6 +64,7 @@ export function useDashboard({api,auth,view,working,flash}) {
       const [list,t,s,h]=await Promise.all([api(probe?'/api/nodes/refresh':'/api/nodes',probe?'POST':'GET'),
         api('/api/traffic'),api('/api/settings'),api('/api/health')])
       if (token!==generation) return
+      lastFull=Date.now()
       nodes.value=list.items
       traffic.value=t
       settings.value=s

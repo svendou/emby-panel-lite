@@ -215,17 +215,20 @@ func TestTrafficRetention(t *testing.T) {
 	_, err = s.db.Exec("UPDATE traffic_events SET created_at=datetime('now','-200 days') WHERE id=1")
 	mustOK(t, err)
 	// Bulk fixture bypasses writeTraffic. Seed the corresponding month ledger.
-	_, err = s.db.Exec("UPDATE traffic_month SET bytes=1985050 WHERE month=strftime('%Y-%m','now')")
+	_, err = s.db.Exec("UPDATE traffic_month SET bytes=1985050 WHERE month=strftime('%Y-%m','now','+8 hours')")
 	mustOK(t, err)
-	done := make(chan bool)
+	done := make(chan error, 1)
 	go func() {
 		for range 100 {
-			s.recordEntryTraffic(1, 10, true, forceDirect)
+			if err := s.writeEntryTraffic(1, 10, true, forceDirect); err != nil {
+				done <- err
+				return
+			}
 		}
-		close(done)
+		done <- nil
 	}()
 	mustOK(t, rt.clean(context.Background()))
-	<-done
+	mustOK(t, <-done)
 	mustOK(t, rt.clean(context.Background()))
 	var v struct {
 		Requests     int

@@ -80,9 +80,6 @@ func migrateRouting(db *sql.DB) error {
  CREATE TABLE IF NOT EXISTS route_budget(id INTEGER PRIMARY KEY,quota REAL);
  INSERT OR IGNORE INTO route_budget(id,quota) VALUES(1,0);
  CREATE TABLE IF NOT EXISTS traffic_month(month TEXT PRIMARY KEY,bytes INTEGER NOT NULL);
- INSERT OR IGNORE INTO traffic_month SELECT strftime('%Y-%m','now'),
-   coalesce((SELECT sum(bytes) FROM traffic_events WHERE created_at>=date('now','start of month')),0)
-   +coalesce((SELECT sum(bytes) FROM traffic_daily WHERE day>=date('now','start of month')),0);
  CREATE TABLE IF NOT EXISTS route_networks(node INTEGER,network TEXT,alias TEXT NOT NULL,mode TEXT NOT NULL,PRIMARY KEY(node,network));
  CREATE TRIGGER IF NOT EXISTS remove_networks AFTER DELETE ON nodes BEGIN DELETE FROM route_networks WHERE node=old.id; END;
  CREATE TRIGGER IF NOT EXISTS reset_networks AFTER UPDATE OF target_url ON nodes WHEN old.target_url<>new.target_url BEGIN DELETE FROM route_networks WHERE node=old.id; END;
@@ -110,6 +107,9 @@ func migrateRouting(db *sql.DB) error {
  DELETE FROM route_days WHERE node=old.id;
  END;`)
 	if err != nil {
+		return err
+	}
+	if err = migrateTrafficBilling(tx, time.Now()); err != nil {
 		return err
 	}
 	if err = migrateQuality(tx); err != nil {

@@ -15,7 +15,7 @@ type budgetState struct {
 func loadBudget(db interface{ QueryRow(string, ...any) *sql.Row }, t time.Time) (budgetState, error) {
 	var b budgetState
 	var used int64
-	err := db.QueryRow("SELECT quota,coalesce((SELECT bytes FROM traffic_month WHERE month=?),0) FROM route_budget WHERE id=1", t.UTC().Format("2006-01")).Scan(&b.Quota, &used)
+	err := db.QueryRow("SELECT quota,coalesce((SELECT bytes FROM traffic_month WHERE month=?),0) FROM route_budget WHERE id=1", billingMonth(t)).Scan(&b.Quota, &used)
 	b.Used = bytesToGB(used)
 	return b, err
 }

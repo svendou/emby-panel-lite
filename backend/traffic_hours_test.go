@@ -161,3 +161,8 @@ func TestTrafficLedgerSurvivesNodeRemoval(t *testing.T) {
 	mustOK(t, err)
 	read(0)
 }
+
+func (s *Server) writeEntryTraffic(nodeID, bytes int64, media bool, mode strategy) error {
+	bucket := time.Now().Unix() / trafficIntervalSeconds * trafficIntervalSeconds
+	return s.commitTraffic(nodeID, []trafficDelta{{bucket, bytes, 1}}, media, mode)
+}

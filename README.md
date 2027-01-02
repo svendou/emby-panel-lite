@@ -12,7 +12,7 @@
 - Review clients, playback modes, media routes and status for the last 24 hours in **使用记录** (Usage).
 - Managed Nginx sites can serve HTTP/3 alongside TCP when QUIC is available.
 - View [traffic trends](./docs/images/traffic.png) in Beijing time (UTC+8). Today opens first with five-minute intervals. Switch to hourly totals or daily totals for the last seven days.
-- In **流量** (Traffic), select a monthly allowance, enter a custom amount in GB or choose unlimited (∞). The allowance only tracks usage and never changes a route.
+- In **流量** (Traffic), select a monthly allowance, enter a custom amount in GiB or choose unlimited (∞). The allowance only tracks usage and never changes a route.
 
 ## Architecture
 
@@ -66,6 +66,8 @@ curl --http3-only -I https://panel.example.com/
 
 Screenshots use simulated data.
 
+![Today, month and lifetime traffic](./docs/images/overview.png)
+
 ![Direct and VPS addresses](./docs/images/diagnostics.png)
 
 ![Copy and check the VPS address](./docs/images/editor.png)
@@ -75,7 +77,8 @@ Screenshots use simulated data.
 ## Operations
 
 - Playback history defaults to Beijing time. Set `VIEW_TIME_ZONE` to an IANA time zone or `UTC` and restart. [Entry design and version history in Chinese](./docs/smart-routing-design.md)
-- The monthly traffic card and allowance share one UTC ledger. Deleting a node keeps its monthly usage in the ledger. Trends count completed requests on retained nodes. Legacy hourly totals are shown at hourly resolution. Older UTC day-only amounts are reported separately. Refreshing totals preserves unsaved allowance edits.
+- From v0.21.24, the dashboard and each node show today, this month and lifetime traffic in binary units (1 GiB = 1,073,741,824 bytes). Days and months start at midnight Beijing time. The allowance keeps its previous numeric value. Open responses settle about every five seconds and on close. Each response with data counts once, at its first write.
+- Today and lifetime cover retained nodes. Monthly usage and the allowance also include deleted nodes. The panel shows any unassigned difference. On upgrade, the panel recovers the first eight hours from available records. Old UTC day totals that cannot be split yield a lower bound (≥). Deleted details cannot be reconstructed.
 - For a custom HTTPS reverse proxy, preserve the original `Host` including any nonstandard port, set `X-Forwarded-Proto` to `https` and overwrite `X-Real-IP` with the client IP.
 - Back up data and configuration before updating. In-place upgrades from versions earlier than v0.14.0 are unsupported.
 
