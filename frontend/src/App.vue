@@ -297,9 +297,9 @@ onUnmounted(()=>{
           <h2>入口累计流量</h2>
           <div v-for="node in nodes" :key="node.id" class="entry-totals">
             <h3>{{node.name}}</h3>
-            <div v-for="mode in ['direct','vps']" :key="mode">
+            <div v-for="mode in (node.cfUrl || totalsFor(node).cfBytes ? ['direct','cf','vps'] : ['direct','vps'])" :key="mode">
               <span :class="mode">{{playback[mode]}}</span>
-              <b>{{size((mode==='direct'?totalsFor(node).directBytes:totalsFor(node).relayBytes)/1073741824)}}</b>
+              <b>{{size((totalsFor(node)[{direct:'directBytes',cf:'cfBytes',vps:'relayBytes'}[mode]] || 0)/1073741824)}}</b>
             </div>
           </div>
           <p>从 v0.21.23 起按入口统计网关发送的流量。播放器从外部地址直接下载的流量不计入。</p>

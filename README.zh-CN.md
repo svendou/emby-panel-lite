@@ -91,3 +91,14 @@ curl --http3-only -I https://panel.example.com/
 下图由第三方服务 Star History 提供，动态展示公开仓库 `svendou/emby-panel-lite` 的星标趋势。
 
 [![Star History](https://api.star-history.com/svg?repos=svendou%2Femby-panel-lite&type=Date)](https://star-history.com/#svendou/emby-panel-lite&Date)
+
+## CF 中转
+
+在域名模式的节点里填写独立的 CF 播放域名。默认优选来源是 `emby.cloudflare.182682.xyz`，也可以下拉选择其它来源或输入自定义 CNAME 目标。优选来源由第三方维护，实际速度以观影宽带测试为准。
+
+1. 托管模式首次配置时，先把 CF 播放域名直接解析到 VPS，让面板签发源站证书。自定义反代模式需要先在自己的网关上配置该域名和证书。
+2. 把播放域名添加为 Cloudflare for SaaS 自定义主机名，完成边缘证书验证，并配置到 VPS 的回源。确认回源能保留播放器域名。
+3. 在 DNS 服务商处把播放域名的 DNS-only CNAME 指向面板显示的优选目标。改选预设后，同步更新这条 CNAME。面板使用现有的入口检测核对 HTTPS 和 Emby 响应。
+4. 在「客户端配置」复制 CF 播放地址到播放器。保存原有直连和 VPS 地址供切换。
+
+Cloudflare 对普通 CDN 传输视频有使用限制：[说明](https://developers.cloudflare.com/fundamentals/reference/policies-compliances/delivering-videos-with-cloudflare/)。

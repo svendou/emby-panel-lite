@@ -80,6 +80,7 @@ type nodeTraffic struct {
 	Partial      bool    `json:"partialMonth,omitempty"`
 	DirectBytes  int64   `json:"directBytes"`
 	RelayBytes   int64   `json:"relayBytes"`
+	CFBytes      int64   `json:"cfBytes"`
 	MediaBytes   int64   `json:"mediaBytes"`
 }
 
@@ -97,7 +98,7 @@ func readTrafficSummary(tx *sql.Tx, now time.Time, trend trafficTrend, budget bu
 	if err := tx.QueryRow("SELECT coalesce((SELECT partial FROM traffic_month WHERE month=?),0)", month).Scan(&out.PartialMonth); err != nil {
 		return out, err
 	}
-	rows, err := tx.Query(`SELECT n.id,n.traffic_gb,coalesce(m.bytes,0),coalesce(m.partial,0),e.direct_bytes,e.relay_bytes,e.media_bytes
+	rows, err := tx.Query(`SELECT n.id,n.traffic_gb,coalesce(m.bytes,0),coalesce(m.partial,0),e.direct_bytes,e.relay_bytes,e.media_bytes,e.cf_bytes
  FROM nodes n JOIN node_entries e ON e.node_id=n.id LEFT JOIN traffic_node_month m ON m.node_id=n.id AND m.month=?`, month)
 	if err != nil {
 		return out, err
@@ -106,7 +107,7 @@ func readTrafficSummary(tx *sql.Tx, now time.Time, trend trafficTrend, budget bu
 	for rows.Next() {
 		var id, bytes int64
 		var rec nodeTraffic
-		if err = rows.Scan(&id, &rec.Total, &bytes, &rec.Partial, &rec.DirectBytes, &rec.RelayBytes, &rec.MediaBytes); err != nil {
+		if err = rows.Scan(&id, &rec.Total, &bytes, &rec.Partial, &rec.DirectBytes, &rec.RelayBytes, &rec.MediaBytes, &rec.CFBytes); err != nil {
 			return out, err
 		}
 		rec.PartialToday = trend.partialByNode[id]

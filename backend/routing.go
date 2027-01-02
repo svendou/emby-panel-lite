@@ -20,11 +20,12 @@ import (
 type strategy string
 
 const (
-	dualEntry   strategy = "dual"
-	forceRelay  strategy = "vps"
-	forceDirect strategy = "direct"
-	smart       strategy = "smart"
-	maxActive            = 128
+	dualEntry       strategy = "dual"
+	forceRelay      strategy = "vps"
+	cloudflareEntry strategy = "cf"
+	forceDirect     strategy = "direct"
+	smart           strategy = "smart"
+	maxActive                = 128
 )
 
 func (s strategy) valid() bool {

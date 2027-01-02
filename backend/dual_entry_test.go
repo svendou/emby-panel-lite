@@ -91,6 +91,34 @@ func TestDualDomains(t *testing.T) {
 	}
 }
 
+func TestCloudflareDomainConfiguration(t *testing.T) {
+	s := testPanel(t)
+	mustOK(t, s.loadAccess())
+	c := exampleRoutes()
+	c.Mode = "custom"
+	s.access.active.Store(&c)
+	s.access.probe = func(*trial) (time.Time, error) { return time.Now().Add(time.Hour), nil }
+
+	base := `{"name":"cf","targetUrl":"https://origin.example.org","nodeDomain":"direct.example.org","relayDomain":"vps.example.org","strategy":"dual","cfDomain":"cf.example.org"`
+	var result struct{ Node Node }
+	mustOK(t, json.Unmarshal([]byte(request(t, s.nodes, "POST", "/api/nodes", base+"}", 200)), &result))
+	if result.Node.CFURL != "https://cf.example.org" || result.Node.CFPreferredDomain != defaultCFPreferredDomain {
+		t.Fatal(result)
+	}
+	edit := func(extra string, status int) string {
+		return request(t, s.nodeAction, "PUT", "/api/nodes/1", base+extra+"}", status)
+	}
+	edit(`,"cfPreferredDomain":"https://not-a-dns-name.example"`, 400)
+	mustOK(t, json.Unmarshal([]byte(edit(`,"cfPreferredDomain":"BESTCF.TOP."`, 200)), &result))
+	if result.Node.CFPreferredDomain != "bestcf.top" || result.Node.RelayURL != "https://vps.example.org" {
+		t.Fatal(result)
+	}
+	conflict := `{"name":"other","targetUrl":"https://origin.example.org","nodeDomain":"cf.example.org","strategy":"direct"}`
+	request(t, s.nodes, "POST", "/api/nodes", conflict, 409)
+	request(t, s.nodeAction, "DELETE", "/api/nodes/1", "", 200)
+	request(t, s.nodes, "POST", "/api/nodes", conflict, 200)
+}
+
 func TestDualProxyAndTraffic(t *testing.T) {
 	s := mediaPanel(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", "https://cdn.example.org/video")
@@ -98,14 +126,14 @@ func TestDualProxyAndTraffic(t *testing.T) {
 		fmt.Fprint(w, "go")
 	}, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(206); fmt.Fprint(w, "relay") })
 	enableDirectEntry(t, s)
-	_, err := s.db.Exec("UPDATE node_entries SET policy='dual',relay_domain='vps.example.org' WHERE node_id=1")
+	_, err := s.db.Exec("UPDATE node_entries SET policy='dual',relay_domain='vps.example.org',cf_domain='cf.example.org' WHERE node_id=1")
 	mustOK(t, err)
 	mustOK(t, migrate(s.db))
 	for _, tc := range []struct {
 		host   string
 		status int
 		body   string
-	}{{"nabcdef1.example.test", 302, "go"}, {"vps.example.org", 206, "relay"}} {
+	}{{"nabcdef1.example.test", 302, "go"}, {"vps.example.org", 206, "relay"}, {"cf.example.org", 206, "relay"}} {
 		req := httptest.NewRequest("GET", "http://"+tc.host+"/Videos/8/stream?DeviceId=device&PlaySessionId=one&strategy=vps", nil)
 		req.RemoteAddr = "127.0.0.1:1"
 		req.Header.Set("X-Forwarded-Proto", "https")
@@ -116,12 +144,12 @@ func TestDualProxyAndTraffic(t *testing.T) {
 	}
 	n, err := scanNode(s.db.QueryRow(nodeQuery + " WHERE id=1"))
 	mustOK(t, err)
-	if n.DirectBytes != 2 || n.RelayBytes != 5 || n.MediaBytes != 5 || n.Traffic != bytesToGB(7) {
+	if n.DirectBytes != 2 || n.RelayBytes != 5 || n.CFBytes != 5 || n.MediaBytes != 10 || n.Traffic != bytesToGB(12) {
 		t.Fatal(n)
 	}
 	var total int
 	mustOK(t, s.db.QueryRow("SELECT sum(bytes) FROM traffic_month").Scan(&total))
-	if total != 7 {
+	if total != 12 {
 		t.Fatal(total)
 	}
 	w := httptest.NewRecorder()

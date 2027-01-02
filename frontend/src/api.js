@@ -2,8 +2,8 @@ export function useApi({needCode,reset,message}) {
   return async function api(path,method='GET',body,headers={}) {
     const controller = new AbortController()
     const nodeWrite = /^\/api\/nodes(?:\/\d+)?$/.test(path) && method!=='GET'
-    // Managed dual-domain writes can run two certificate operations in sequence.
-    const nodeTimeout=body?.relayDomain?1560000:780000
+    // Each managed hostname may require its own certificate operation.
+    const nodeTimeout=780000*Math.max(1,[body?.nodeDomain,body?.relayDomain,body?.cfDomain].filter(Boolean).length)
     const timer=setTimeout(()=>controller.abort(),nodeWrite?nodeTimeout:path.endsWith('refresh')||path==='/api/access'?90000:15000)
     try {
       const res=await fetch(path,{method,cache:'no-store',credentials:'same-origin',signal:controller.signal,

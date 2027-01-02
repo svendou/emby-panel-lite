@@ -21,13 +21,13 @@ func (s *Server) proxyEntry(w http.ResponseWriter, r *http.Request, id int64, re
 	}
 	var target string
 	var enabled int
-	var full bool
+	var full, cloudflare bool
 	epoch, err := s.smart.capturePolicy(id, func() (bool, error) {
-		err := s.db.QueryRow(`SELECT target_url,enabled,full_proxy OR (policy='dual' AND
-		((?2<>'' AND relay_domain=?2) OR (?3>0 AND relay_port=?3)))
+		err := s.db.QueryRow(`SELECT target_url,enabled,full_proxy OR (?2<>'' AND cf_domain=?2) OR (policy='dual' AND
+		((?2<>'' AND relay_domain=?2) OR (?3>0 AND relay_port=?3))), (?2<>'' AND cf_domain=?2)
 		FROM nodes JOIN node_entries ON node_id=id WHERE id=?1 AND
-		((?2<>'' AND ?2 IN (node_domain,relay_domain)) OR
-		 (?3>0 AND ingress='port' AND ?3 IN (public_port,relay_port)))`, id, host, port).Scan(&target, &enabled, &full)
+		((?2<>'' AND ?2 IN (node_domain,relay_domain,cf_domain)) OR
+		 (?3>0 AND ingress='port' AND ?3 IN (public_port,relay_port)))`, id, host, port).Scan(&target, &enabled, &full, &cloudflare)
 		return enabled != 0, err
 	})
 	if err != nil {
@@ -37,6 +37,9 @@ func (s *Server) proxyEntry(w http.ResponseWriter, r *http.Request, id int64, re
 	mode := forceDirect
 	if full {
 		mode = forceRelay
+	}
+	if cloudflare {
+		mode = cloudflareEntry
 	}
 	counted := &countingResponseWriter{ResponseWriter: w, head: r.Method == http.MethodHead, meter: responseTraffic{server: s, node: id, mode: mode}}
 	defer counted.meter.finish()

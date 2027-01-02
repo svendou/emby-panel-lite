@@ -125,6 +125,7 @@ article.row:hover {background:#ffffff03}
 .endpoint span,.entry-fields label span,.entry-totals span {font-size:14px;font-weight:600}
 .endpoint .direct,.entry-fields .direct,.entry-totals .direct {color:var(--green)}
 .endpoint .vps,.entry-fields .vps,.entry-totals .vps {color:var(--gold)}
+.endpoint .cf,.entry-fields .cf,.entry-totals .cf {color:#b1d8cc}
 .entry-fields label {grid-template-columns:76px minmax(0,1fr)}
 .entry-fields label+label {margin-top:10px}
 .entry-fields legend span {margin-left:6px;color:var(--muted);font-size:14px;font-weight:400}

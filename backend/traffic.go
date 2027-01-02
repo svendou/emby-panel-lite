@@ -302,16 +302,19 @@ func (s *Server) commitTraffic(nodeID int64, deltas []trafficDelta, media bool, 
 	if _, err = tx.Exec(`UPDATE nodes SET traffic_gb=traffic_gb+?,updated_at=CURRENT_TIMESTAMP WHERE id=?`, bytesToGB(bytes), nodeID); err != nil {
 		return err
 	}
-	var direct, relay, video int64
-	if mode == forceRelay {
+	var direct, relay, cf, video int64
+	switch mode {
+	case forceRelay:
 		relay = bytes
-	} else {
+	case cloudflareEntry:
+		cf = bytes
+	default:
 		direct = bytes
 	}
 	if media {
 		video = bytes
 	}
-	if _, err = tx.Exec("UPDATE node_entries SET media_bytes=media_bytes+?,direct_bytes=direct_bytes+?,relay_bytes=relay_bytes+? WHERE node_id=?", video, direct, relay, nodeID); err != nil {
+	if _, err = tx.Exec("UPDATE node_entries SET media_bytes=media_bytes+?,direct_bytes=direct_bytes+?,relay_bytes=relay_bytes+?,cf_bytes=cf_bytes+? WHERE node_id=?", video, direct, relay, cf, nodeID); err != nil {
 		return err
 	}
 	return tx.Commit()

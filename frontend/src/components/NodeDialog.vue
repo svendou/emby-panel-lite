@@ -11,16 +11,40 @@ const viaDomain=props.settings.accessMode && props.settings.accessMode!=='direct
 const primary=viaDomain?n?.nodeDomain:n?.ingress==='port'?n.publicPort:''
 const secondary=viaDomain?n?.relayDomain:n?.relayPort
 const relayOnly=isRelayOnly(n)
+const cfSources=[
+  {host:'emby.cloudflare.182682.xyz',name:'微测网（默认）',detail:'电信、联通、移动，约每 15 分钟更新。'},
+  {host:'saas.sin.fan',name:'sin.fan',detail:'社区维护，可作为备用线路试播。'},
+  {host:'cf.090227.xyz',name:'090227',detail:'社区维护，提供多个线路候选。'},
+  {host:'cf.877774.xyz',name:'秋名山',detail:'提供三网自适应解析。'},
+  {host:'emby.cf.cname.vvhan.com',name:'韩小韩',detail:'来源公布约每 15 分钟更新。最近一次检查未解析到地址。'},
+  {host:'speed.marisalnc.com',name:'Marisa',detail:'微测网目录标注约每 3 分钟更新。'},
+  {host:'freeyx.cloudflare88.eu.org',name:'FreeYX',detail:'社区维护。最近一次检查未解析到地址。'},
+  {host:'bestcf.top',name:'VPS789',detail:'最近一次检查指向域名到期页面。'},
+]
+const defaultCFSource=cfSources[0].host
+const savedCFSource=n?.cfPreferredDomain||defaultCFSource
+const cfSource=ref(cfSources.some(item=>item.host===savedCFSource)?savedCFSource:'custom')
+const customCFSource=ref(cfSource.value==='custom'?savedCFSource:'')
+const cfTarget=computed(()=>cfSource.value==='custom'?customCFSource.value.trim().toLowerCase().replace(/\.$/,''):cfSource.value)
+const cfDetail=computed(()=>cfSources.find(item=>item.host===cfSource.value)?.detail)
 const form=ref({name:n?.name||'',targetUrl:n?.targetUrl||'',
-  direct:String(relayOnly?'':primary||''),vps:String((relayOnly?primary:secondary)||'')})
-const fields=['direct','vps']
+  direct:String(relayOnly?'':primary||''),vps:String((relayOnly?primary:secondary)||''),cf:n?.cfDomain||''})
+const fields=viaDomain?['direct','vps','cf']:['direct','vps']
+const entryExample={direct:'direct.example.com',vps:'vps.example.com',cf:'cf-emby.example.com'}
+function validDomain(value){
+  const parts=value.split('.')
+  return value.length<=253 && parts.length>=2 && parts.at(-1).length>=2 && !/^\d+$/.test(parts.at(-1)) &&
+    parts.every(part=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))
+}
 const values=computed(()=>fields.map(mode=>form.value[mode].trim().toLowerCase()))
 const hasEntry=computed(()=>values.value.some(Boolean))
 const conflict=computed(()=>{
   if(props.kind!=='edit')return ''
-  const [a,b]=values.value
+  const [a,b,cf]=values.value
   const others=props.nodes.filter(item=>item.id!==n?.id)
   if(a && b && (viaDomain?a===b:Number(a)===Number(b)))return '直连与 VPS 的'+(viaDomain?'域名':'端口')+'不能相同'
+  if(cf && [a,b].includes(cf))return 'CF 中转必须使用独立的播放域名'
+  if(cf && (!validDomain(cfTarget.value)||cfTarget.value===cf))return '请填写有效的优选域名，且不能与播放域名相同'
   for(const value of values.value.filter(Boolean)){
     if(!viaDomain){
       const port=Number(value)
@@ -31,12 +55,10 @@ const conflict=computed(()=>{
       if(taken)return '端口 '+port+' 已分配给「'+taken.name+'」'
       continue
     }
-    const parts=value.split('.')
-    if(value.length>253 || parts.length<2 || parts.at(-1).length<2 || /^\d+$/.test(parts.at(-1)) ||
-      parts.some(part=>!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part)))
+    if(!validDomain(value))
       return '请输入完整域名，不含协议、端口或路径'
     if(props.settings.panelURL && new URL(props.settings.panelURL).hostname===value)return '此域名已用于管理面板'
-    const taken=others.find(item=>[item.nodeDomain,item.relayDomain].includes(value))
+    const taken=others.find(item=>[item.nodeDomain,item.relayDomain,item.cfDomain].includes(value))
     if(taken)return value+' 已分配给「'+taken.name+'」'
   }
   return ''
@@ -149,19 +171,21 @@ async function submit() {
     try { url = new URL(targetUrl.trim()) } catch { throw Error('请输入完整的 HTTPS 上游地址') }
     if (url.protocol !== 'https:' || url.username || url.password || url.hash || url.search)
       throw Error('上游须使用 HTTPS，地址中不能包含账号或查询参数')
-    const [direct,vps]=values.value
+    const [direct,vps,cf]=values.value
     const strategy=direct && vps?'dual':vps?'vps':'direct'
     const data={name:name.trim(),targetUrl:targetUrl.trim(),ingress,strategy,enabled:n?.enabled??true}
     if(viaDomain){
       data.nodeDomain=direct||vps
       data.relayDomain=direct?vps:''
+      data.cfDomain=cf
+      data.cfPreferredDomain=cf?cfTarget.value:''
     }else{
       data.publicPort=Number(direct||vps)
       data.relayPort=direct?Number(vps):0
     }
     if (remove.value) data.credentials = {username:'',password:''}
     else if (replace.value && (secret.value.username || secret.value.password)) data.credentials = secret.value
-    const changingDomain=viaDomain && (data.nodeDomain!==(n?.nodeDomain||'')||data.relayDomain!==(n?.relayDomain||''))
+    const changingDomain=viaDomain && (data.nodeDomain!==(n?.nodeDomain||'')||data.relayDomain!==(n?.relayDomain||'')||data.cfDomain!==(n?.cfDomain||''))
     const result = await props.api(endpoint,n ? 'PUT' : 'POST',data,changingDomain?trackProgress():{})
     emit('saved',result.node)
   } catch(e) {
@@ -189,6 +213,10 @@ async function submit() {
           </label>
         </div>
         <div class="copy-line"><code>{{ selected }}</code><button class="soft" @click="copyValue(selected,'地址')"><Icon name="copy"/>复制地址</button></div>
+        <div v-if="selected===n.cfUrl && n.cfPreferredDomain" class="cf-preferred">
+          <span>CNAME 目标</span>
+          <div class="copy-line"><code>{{n.cfPreferredDomain}}</code><button class="soft" @click="copyValue(n.cfPreferredDomain,'CNAME 目标')">复制</button></div>
+        </div>
         <dl v-if="entry">
           <div v-for="(value,key) in entry" :key="key"><dt>{{ key }}</dt><dd>{{ value }}
             <button v-if="key !== 'HTTPS' && value !== '留空'" class="icon" :aria-label="'复制'+key" @click="copyValue(value,key)"><Icon name="copy"/></button></dd></div>
@@ -219,9 +247,23 @@ async function submit() {
             <label v-for="mode in fields" :key="mode">
               <span :class="mode">{{playback[mode]}}</span>
               <input v-model="form[mode]" :inputmode="viaDomain?'url':'numeric'" type="text" :maxlength="viaDomain?253:5"
-                :placeholder="viaDomain?(mode==='direct'?'direct.example.com':'vps.example.com'):(mode==='direct'?'58444':'58445')"
+                :placeholder="viaDomain?entryExample[mode]:(mode==='direct'?'58444':'58445')"
                 autocapitalize="off" spellcheck="false" :aria-invalid="!!conflict" :aria-describedby="conflict?'entry-error':undefined">
             </label>
+          </fieldset>
+          <fieldset v-if="viaDomain && form.cf.trim()" class="cf-preferred">
+            <legend>CF 优选来源</legend>
+            <label>公共 CNAME
+              <select v-model="cfSource" class="cf-select">
+                <option v-for="source in cfSources" :key="source.host" :value="source.host">{{source.name}} · {{source.host}}</option>
+                <option value="custom">手动输入域名</option>
+              </select>
+            </label>
+            <label v-if="cfSource==='custom'">自定义 CNAME 目标
+              <input v-model="customCFSource" maxlength="253" inputmode="url" placeholder="bestcf.example.com" autocapitalize="off" spellcheck="false">
+            </label>
+            <p v-if="cfDetail">{{cfDetail}}</p>
+            <p>将 CF 播放域名接入 Cloudflare for SaaS，再把它的 DNS CNAME 指向所选目标。</p>
           </fieldset>
           <p v-if="conflict" id="entry-error" role="alert">{{conflict}}</p>
           <div class="credentials">
@@ -249,3 +291,14 @@ async function submit() {
     </div>
   </dialog>
 </template>
+
+<style scoped>
+.cf-preferred{display:grid;gap:9px;min-width:0;padding:12px;margin:0;border:1px solid var(--line);border-radius:12px;background:linear-gradient(145deg,#ffffff09,#ffffff02);box-shadow:inset 0 1px #ffffff12}
+.cf-preferred p{margin:0;color:var(--muted);font-size:.875rem}
+.cf-select{width:100%;min-width:0;min-height:42px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;color:var(--ink);background:var(--field);color-scheme:dark;font:inherit}
+.cf-select{transition:border-color 120ms ease}
+.cf-select:hover{border-color:#eed5a970}
+@media (prefers-reduced-motion: reduce){.cf-select{transition:none}}
+.cf-select:focus-visible{outline:2px solid #eed5a9;outline-offset:2px}
+.segments .cf{color:#b1d8cc}
+</style>

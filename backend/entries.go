@@ -18,12 +18,12 @@ import (
 	"strings"
 )
 
-const nodeQuery = `SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at,short_id,secret IS NOT NULL,full_proxy,media_bytes,coalesce(node_domain,''),CASE WHEN policy<>'' THEN policy WHEN full_proxy THEN 'vps' ELSE 'direct' END,relay_domain,relay_port,direct_bytes,relay_bytes
+const nodeQuery = `SELECT id,name,target_url,public_port,ingress,status,latency,traffic_gb,enabled,updated_at,short_id,secret IS NOT NULL,full_proxy,media_bytes,coalesce(node_domain,''),CASE WHEN policy<>'' THEN policy WHEN full_proxy THEN 'vps' ELSE 'direct' END,relay_domain,relay_port,direct_bytes,relay_bytes,cf_domain,cf_preferred_domain,cf_bytes
 FROM nodes JOIN node_entries ON node_id=id`
 
 func scanNode(row interface{ Scan(...any) error }) (Node, error) {
 	var n Node
-	err := row.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &n.Enabled, &n.Updated, &n.ShortID, &n.HasCredentials, &n.FullProxy, &n.MediaBytes, &n.NodeDomain, &n.Strategy, &n.RelayDomain, &n.RelayPort, &n.DirectBytes, &n.RelayBytes)
+	err := row.Scan(&n.ID, &n.Name, &n.TargetURL, &n.PublicPort, &n.Ingress, &n.Status, &n.Latency, &n.Traffic, &n.Enabled, &n.Updated, &n.ShortID, &n.HasCredentials, &n.FullProxy, &n.MediaBytes, &n.NodeDomain, &n.Strategy, &n.RelayDomain, &n.RelayPort, &n.DirectBytes, &n.RelayBytes, &n.CFDomain, &n.CFPreferredDomain, &n.CFBytes)
 	return n, err
 }
 
@@ -41,7 +41,7 @@ func migrateEntries(db *sql.DB) error {
 		return err
 	}
 	// Existing installations keep their redirect behaviour until the owner opts in.
-	for name, definition := range map[string]string{"relay_domain": "TEXT NOT NULL DEFAULT ''", "relay_port": "INTEGER NOT NULL DEFAULT 0", "direct_bytes": "INTEGER NOT NULL DEFAULT 0", "relay_bytes": "INTEGER NOT NULL DEFAULT 0", "schedule": "TEXT NOT NULL DEFAULT '[]'", "full_proxy": "INTEGER NOT NULL DEFAULT 0", "media_bytes": "INTEGER NOT NULL DEFAULT 0", "node_domain": "TEXT NOT NULL DEFAULT ''", "policy": "TEXT NOT NULL DEFAULT ''"} {
+	for name, definition := range map[string]string{"cf_domain": "TEXT NOT NULL DEFAULT ''", "cf_preferred_domain": "TEXT NOT NULL DEFAULT ''", "cf_bytes": "INTEGER NOT NULL DEFAULT 0", "relay_domain": "TEXT NOT NULL DEFAULT ''", "relay_port": "INTEGER NOT NULL DEFAULT 0", "direct_bytes": "INTEGER NOT NULL DEFAULT 0", "relay_bytes": "INTEGER NOT NULL DEFAULT 0", "schedule": "TEXT NOT NULL DEFAULT '[]'", "full_proxy": "INTEGER NOT NULL DEFAULT 0", "media_bytes": "INTEGER NOT NULL DEFAULT 0", "node_domain": "TEXT NOT NULL DEFAULT ''", "policy": "TEXT NOT NULL DEFAULT ''"} {
 		var present bool
 		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('node_entries') WHERE name=?)", name).Scan(&present); err != nil {
 			return err
@@ -63,6 +63,9 @@ func migrateEntries(db *sql.DB) error {
 		return err
 	}
 	if _, err = tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_node_entries_domain ON node_entries(node_domain) WHERE node_domain <> ''"); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_cf_domain ON node_entries(cf_domain) WHERE cf_domain <> ''"); err != nil {
 		return err
 	}
 	// Older databases may contain duplicate paused ports. Keep them editable while preventing new collisions.
@@ -174,18 +177,22 @@ func (s *Server) showCredentials(w http.ResponseWriter, r *http.Request, id int6
 	http.Error(w, "无法解密，请检查原密钥或重新填写账号密码", 500)
 }
 
+const defaultCFPreferredDomain = "emby.cloudflare.182682.xyz"
+
 type nodeInput struct {
-	Name        string
-	TargetURL   string
-	PublicPort  int
-	Ingress     string
-	Enabled     bool
-	Credentials *credentials
-	Strategy    strategy
-	RelayDomain string
-	RelayPort   int
-	FullProxy   *bool
-	NodeDomain  string
+	CFDomain          *string
+	CFPreferredDomain *string
+	Name              string
+	TargetURL         string
+	PublicPort        int
+	Ingress           string
+	Enabled           bool
+	Credentials       *credentials
+	Strategy          strategy
+	RelayDomain       string
+	RelayPort         int
+	FullProxy         *bool
+	NodeDomain        string
 }
 
 func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
@@ -236,11 +243,29 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		jsonErr(w, 400, err)
 		return
 	}
-	if in.Ingress == "root" && (strings.TrimSpace(in.NodeDomain) == "" || !s.domain()) {
+	cfDomain, cfPreferred := old.CFDomain, old.CFPreferredDomain
+	if in.CFDomain != nil {
+		cfDomain = strings.ToLower(strings.TrimSpace(*in.CFDomain))
+	}
+	if in.CFPreferredDomain != nil {
+		cfPreferred = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(*in.CFPreferredDomain), "."))
+	}
+	if cfDomain == "" {
+		cfPreferred = ""
+	} else {
+		if cfPreferred == "" {
+			cfPreferred = defaultCFPreferredDomain
+		}
+		if !validDomain(cfPreferred) || cfPreferred == cfDomain {
+			jsonErr(w, 400, errors.New("请填写有效的 CF 优选域名，且不能与播放域名相同"))
+			return
+		}
+	}
+	if in.Ingress == "root" && ((strings.TrimSpace(in.NodeDomain) == "" && cfDomain == "") || !s.domain()) {
 		http.Error(w, "请配置完整节点域名或独立端口", 409)
 		return
 	}
-	if in.Ingress == "port" && (s.localOnly() || in.NodeDomain != "") {
+	if in.Ingress == "port" && (s.localOnly() || in.NodeDomain != "" || cfDomain != "") {
 		http.Error(w, "此模式需要完整节点域名", 409)
 		return
 	}
@@ -264,13 +289,22 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 		jsonErr(w, 409, err)
 		return
 	}
+	cfDomain, err = s.chooseDomain(old, cfDomain)
+	if err != nil {
+		jsonErr(w, 409, err)
+		return
+	}
+	if cfDomain != "" && (cfDomain == host || cfDomain == relay) {
+		jsonErr(w, 409, errors.New("CF 中转必须使用独立的播放域名"))
+		return
+	}
 	var report func(string)
-	if key := r.Header.Get("X-Node-Task"); key != "" && len(key) <= 64 && (old.NodeDomain != host || old.RelayDomain != relay) {
+	if key := r.Header.Get("X-Node-Task"); key != "" && len(key) <= 64 && (old.NodeDomain != host || old.RelayDomain != relay || old.CFDomain != cfDomain) {
 		defer s.access.nodeProgress.Store(nil)
 		report = func(stage string) { s.access.nodeProgress.Store(&domainProgress{key, stage}) }
 		report("正在等待托管服务")
 	}
-	undo, err := s.changeDomains(old, host, relay, report)
+	undo, err := s.changeDomains(old, host, relay, cfDomain, report)
 	if err != nil {
 		jsonErr(w, 409, err)
 		return
@@ -280,7 +314,7 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 			undo()
 		}
 	}()
-	changed := old.ID != 0 && (old.TargetURL != in.TargetURL || old.Strategy != in.Strategy || old.NodeDomain != host || old.RelayDomain != relay || old.PublicPort != in.PublicPort || old.RelayPort != in.RelayPort || old.Ingress != in.Ingress)
+	changed := old.ID != 0 && (old.TargetURL != in.TargetURL || old.Strategy != in.Strategy || old.NodeDomain != host || old.RelayDomain != relay || old.CFDomain != cfDomain || old.PublicPort != in.PublicPort || old.RelayPort != in.RelayPort || old.Ingress != in.Ingress)
 	var release func(bool)
 	if changed {
 		release = s.smart.guardChange(id)
@@ -316,7 +350,7 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 	if in.Strategy == dualEntry {
 		policy = string(dualEntry)
 	}
-	_, err = tx.Exec("UPDATE node_entries SET node_domain=?,relay_domain=?,relay_port=?,policy=?,full_proxy=? WHERE node_id=?", host, relay, in.RelayPort, policy, in.Strategy == forceRelay, id)
+	_, err = tx.Exec("UPDATE node_entries SET node_domain=?,relay_domain=?,relay_port=?,policy=?,full_proxy=?,cf_domain=?,cf_preferred_domain=? WHERE node_id=?", host, relay, in.RelayPort, policy, in.Strategy == forceRelay, cfDomain, cfPreferred, id)
 	if err != nil {
 		http.Error(w, "无法保存节点入口", 409)
 		return

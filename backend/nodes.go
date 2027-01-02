@@ -13,29 +13,33 @@ import (
 )
 
 type Node struct {
-	RelayDomain    string   `json:"relayDomain"`
-	RelayPort      int      `json:"relayPort"`
-	RelayURL       string   `json:"relayUrl"`
-	DirectBytes    int64    `json:"directBytes"`
-	RelayBytes     int64    `json:"relayBytes"`
-	Strategy       strategy `json:"strategy"`
-	FullProxy      bool     `json:"fullProxy"`
-	MediaBytes     int64    `json:"mediaBytes"`
-	ShortID        string   `json:"shortId"`
-	HasCredentials bool     `json:"hasCredentials"`
-	ID             int64    `json:"id"`
-	Name           string   `json:"name"`
-	TargetURL      string   `json:"targetUrl"`
-	PublicURL      string   `json:"publicUrl"`
-	PublicPort     int      `json:"publicPort"`
-	Ingress        string   `json:"ingress"`
-	Status         string   `json:"status"`
-	Latency        int      `json:"latency"`
-	Traffic        float64  `json:"traffic"`
-	Mode           string   `json:"mode"`
-	NodeDomain     string   `json:"nodeDomain"`
-	Updated        string   `json:"updated"`
-	Enabled        bool     `json:"enabled"`
+	CFDomain          string   `json:"cfDomain"`
+	CFPreferredDomain string   `json:"cfPreferredDomain"`
+	CFURL             string   `json:"cfUrl"`
+	CFBytes           int64    `json:"cfBytes"`
+	RelayDomain       string   `json:"relayDomain"`
+	RelayPort         int      `json:"relayPort"`
+	RelayURL          string   `json:"relayUrl"`
+	DirectBytes       int64    `json:"directBytes"`
+	RelayBytes        int64    `json:"relayBytes"`
+	Strategy          strategy `json:"strategy"`
+	FullProxy         bool     `json:"fullProxy"`
+	MediaBytes        int64    `json:"mediaBytes"`
+	ShortID           string   `json:"shortId"`
+	HasCredentials    bool     `json:"hasCredentials"`
+	ID                int64    `json:"id"`
+	Name              string   `json:"name"`
+	TargetURL         string   `json:"targetUrl"`
+	PublicURL         string   `json:"publicUrl"`
+	PublicPort        int      `json:"publicPort"`
+	Ingress           string   `json:"ingress"`
+	Status            string   `json:"status"`
+	Latency           int      `json:"latency"`
+	Traffic           float64  `json:"traffic"`
+	Mode              string   `json:"mode"`
+	NodeDomain        string   `json:"nodeDomain"`
+	Updated           string   `json:"updated"`
+	Enabled           bool     `json:"enabled"`
 }
 
 func modeFor(ingress string) string {
@@ -44,7 +48,11 @@ func modeFor(ingress string) string {
 
 func (s *Server) nodeShape(n Node) Node {
 	n.Mode = "待配置入口"
-	n.PublicURL, n.RelayURL = "", ""
+	n.PublicURL, n.RelayURL, n.CFURL = "", "", ""
+	if c := s.access.active.Load(); c != nil && c.allowsNode(n.CFDomain) {
+		n.Mode = "独立域名"
+		n.CFURL = "https://" + n.CFDomain
+	}
 	if n.Ingress == "path" {
 		n.Ingress = "root"
 	}
@@ -185,7 +193,7 @@ func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "节点不存在，请刷新", 404)
 			return
 		}
-		undo, err := s.changeDomains(n, "", "", nil)
+		undo, err := s.changeDomains(n, "", "", "", nil)
 		if err != nil {
 			jsonErr(w, 409, err)
 			return

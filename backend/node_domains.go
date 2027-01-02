@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -29,7 +30,7 @@ func (s *Server) routeNodeHost(w http.ResponseWriter, r *http.Request, c routeCo
 		return false
 	}
 	var id int64
-	if s.db.QueryRow("SELECT node_id FROM node_entries WHERE node_domain=?1 OR relay_domain=?1", host).Scan(&id) != nil {
+	if s.db.QueryRow("SELECT node_id FROM node_entries WHERE ?1 IN (node_domain,relay_domain,cf_domain)", host).Scan(&id) != nil {
 		return false
 	}
 	req := r.WithContext(context.WithValue(r.Context(), verifiedHostKey{}, host))
@@ -47,7 +48,7 @@ func (s *Server) chooseDomain(old Node, input string) (string, error) {
 		return "", errors.New("请输入完整节点域名，不含协议、端口或路径，且不能与面板域名相同")
 	}
 	var taken bool
-	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM node_entries WHERE (node_domain=?1 OR relay_domain=?1) AND node_id<>?2)", host, old.ID).Scan(&taken); err != nil {
+	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM node_entries WHERE ?1 IN (node_domain,relay_domain,cf_domain) AND node_id<>?2)", host, old.ID).Scan(&taken); err != nil {
 		return "", err
 	}
 	if taken {
@@ -71,7 +72,7 @@ func (s *Server) domainProgress(w http.ResponseWriter, r *http.Request) {
 }
 
 // Compare sets so promoting an existing address never replaces its certificate.
-func (s *Server) changeDomains(old Node, host, relay string, report func(string)) (func(), error) {
+func (s *Server) changeDomains(old Node, host, relay, cf string, report func(string)) (func(), error) {
 	var undo []func()
 	rollback := func() {
 		for i := len(undo) - 1; i >= 0; i-- {
@@ -79,13 +80,15 @@ func (s *Server) changeDomains(old Node, host, relay string, report func(string)
 		}
 	}
 	var changes [][2]string
-	for _, h := range []string{host, relay} {
-		if h != "" && h != old.NodeDomain && h != old.RelayDomain {
+	previous := []string{old.NodeDomain, old.RelayDomain, old.CFDomain}
+	next := []string{host, relay, cf}
+	for _, h := range next {
+		if h != "" && !slices.Contains(previous, h) {
 			changes = append(changes, [2]string{"", h})
 		}
 	}
-	for _, h := range []string{old.NodeDomain, old.RelayDomain} {
-		if h != "" && h != host && h != relay {
+	for _, h := range previous {
+		if h != "" && !slices.Contains(next, h) {
 			changes = append(changes, [2]string{h, ""})
 		}
 	}
