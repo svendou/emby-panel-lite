@@ -182,8 +182,6 @@ func (s *Server) showCredentials(w http.ResponseWriter, r *http.Request, id int6
 	http.Error(w, "无法解密，请检查原密钥或重新填写账号密码", 500)
 }
 
-const defaultCFPreferredDomain = "emby.cloudflare.182682.xyz"
-
 type nodeInput struct {
 	CFSmart           *bool
 	CFDomain          *string
@@ -257,20 +255,17 @@ func (s *Server) saveNode(w http.ResponseWriter, r *http.Request, id int64) {
 	if in.CFDomain != nil {
 		cfDomain = strings.ToLower(strings.TrimSpace(*in.CFDomain))
 	}
-	if in.CFPreferredDomain != nil && !(old.CFSmart && cfSmart && cfDomain == old.CFDomain) {
+	if old.CFSmart && cfSmart && cfDomain != old.CFDomain {
+		cfPreferred = ""
+	} else if in.CFPreferredDomain != nil && !(old.CFSmart && cfSmart) {
 		cfPreferred = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(*in.CFPreferredDomain), "."))
 	}
 	if cfDomain == "" {
 		cfPreferred = ""
 		cfSmart = false
-	} else {
-		if cfPreferred == "" {
-			cfPreferred = defaultCFPreferredDomain
-		}
-		if !validDomain(cfPreferred) || cfPreferred == cfDomain {
-			jsonErr(w, 400, errors.New("请填写有效的 CF 优选域名，且不能与播放域名相同"))
-			return
-		}
+	} else if cfPreferred != "" && (!validDomain(cfPreferred) || cfPreferred == cfDomain) {
+		jsonErr(w, 400, errors.New("请填写有效的 CF 优选域名，且不能与播放域名相同"))
+		return
 	}
 	if in.Ingress == "root" && ((strings.TrimSpace(in.NodeDomain) == "" && cfDomain == "") || !s.domain()) {
 		http.Error(w, "请配置完整节点域名或独立端口", 409)

@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -26,9 +28,10 @@ func TestCFMonitorConfiguration(t *testing.T) {
 func TestCFProbeReportAndRanking(t *testing.T) {
 	events := []string{
 		`{"rt":1,"type":"TaskAccept","data":{"task":{"nodes":{"1":{"nodeinfo":{"isp":"1"}},"2":{"nodeinfo":{"isp":2}},"3":{"nodeinfo":{"isp":"7"}},"4":{"nodeinfo":{"isp":"7"}}}}}}`,
-		`{"rt":1,"type":"NewData","data":{"NodeID":1,"HttpCode":200,"ConnectTime":0.123,"TTFBTime":0.222}}`,
-		`{"rt":1,"type":"NewData","data":{"NodeID":2,"HttpCode":200,"TotalTime":0.9}}`,
-		`{"rt":1,"type":"NewData","data":{"NodeID":3,"HttpCode":200,"TTFBTime":0.555}}`,
+		`{"rt":1,"type":"NewData","data":{"NodeID":1,"HttpCode":200,"HttpHead":"VALID_CF_HEADERS","SrcIP":"192.0.2.17","HttpBodyMd5":"EXPECTED_DIGEST","ConnectTime":0.123,"TTFBTime":0.222}}`,
+		`{"rt":1,"type":"NewData","data":{"NodeID":2,"HttpCode":200,"HttpHead":"VALID_CF_HEADERS","SrcIP":"192.0.2.17","HttpBodyMd5":"EXPECTED_DIGEST","TotalTime":0.9}}`,
+		`{"rt":1,"type":"NewData","data":{"NodeID":3,"HttpCode":200,"HttpHead":"VALID_CF_HEADERS","SrcIP":"192.0.2.17","HttpBodyMd5":"EXPECTED_DIGEST","TTFBTime":0.555}}`,
+		`{"rt":1,"type":"NewData","data":{"NodeID":4,"HttpCode":200,"HttpHead":"VALID_CF_HEADERS","SrcIP":"192.0.2.18","HttpBodyMd5":"EXPECTED_DIGEST","TTFBTime":0.250}}`,
 		`{"rt":1,"type":"TaskEnd","data":{}}`,
 	}
 	next := func(event *ceEvent) error {
@@ -37,11 +40,12 @@ func TestCFProbeReportAndRanking(t *testing.T) {
 		}
 		first := events[0]
 		events = events[1:]
-		return json.Unmarshal([]byte(first), event)
+		header := base64.StdEncoding.EncodeToString([]byte("HTTP/2 200\r\ncontent-type: application/json; charset=utf-8\r\ncf-ray: fixture-CAN\r\n"))
+		return json.Unmarshal([]byte(strings.NewReplacer("VALID_CF_HEADERS", header, "EXPECTED_DIGEST", cfProbeDigest("player.example.org")).Replace(first)), event)
 	}
-	networks, err := readCEReport(next)
+	networks, err := readCEReport(next, "192.0.2.17", cfProbeDigest("player.example.org"))
 	mustOK(t, err)
-	if networks["telecom"].ConnectMS != 123 || networks["unicom"].Successes != 1 || networks["unicom"].FirstByteSamples != 0 || networks["mobile"].Attempts != 2 {
+	if networks["telecom"].ConnectMS != 123 || networks["unicom"].Successes != 1 || networks["unicom"].FirstByteSamples != 0 || networks["mobile"].Attempts != 2 || networks["mobile"].Successes != 1 {
 		t.Fatal(networks)
 	}
 	if got := bestCFSource([]cfResult{{Host: "a.example.org", Networks: networks}}, ""); got != "a.example.org" {
@@ -75,11 +79,11 @@ func TestCFDNSSwitchOnlyUpdatesMatchingCNAME(t *testing.T) {
 		}
 	}))
 	defer endpoint.Close()
-	_, err := updateCFCNAME(context.Background(), endpoint.Client(), endpoint.URL, "fixture-token", host, "unknown.example.org", winner)
+	_, err := updateCFCNAME(context.Background(), endpoint.Client(), endpoint.URL, "fixture-token", host, []string{"unknown.example.org"}, winner)
 	if err == nil || mutations != 0 {
 		t.Fatal("changed a record with an unexpected previous value")
 	}
-	_, err = updateCFCNAME(context.Background(), endpoint.Client(), endpoint.URL, "fixture-token", host, origin, winner)
+	_, err = updateCFCNAME(context.Background(), endpoint.Client(), endpoint.URL, "fixture-token", host, []string{origin}, winner)
 	mustOK(t, err)
 	if mutations != 1 {
 		t.Fatal(mutations)

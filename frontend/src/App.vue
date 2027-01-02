@@ -239,7 +239,7 @@ onUnmounted(()=>{
       <template v-if="last">
         <UsagePanel v-if="view==='usage'" :api="api" :nodes="nodes"/>
         <DiagnosticsWorkspace v-if="view==='diagnostics'" :api="api" :nodes="nodes"/>
-        <CFMaintenance v-if="view==='cf'" :api="api" :nodes="nodes"/>
+        <CFMaintenance v-if="view==='cf'" :api="api" :nodes="nodes" :copy="copy" @configure="view='nodes'"/>
 
         <div v-if="view==='overview' && settings.certificateWarning" class="line" role="alert">
           <span>{{settings.certificateWarning}}</span>
@@ -266,7 +266,7 @@ onUnmounted(()=>{
             <div class="identity">
               <button class="name" :title="'编辑 '+node.name" @click="open('edit',node)">{{node.name}}</button>
             </div>
-            <div class="urls" v-if="node.publicUrl">
+            <div class="urls" v-if="endpoints(node).length">
               <div class="endpoint" v-for="item in endpoints(node)" :key="item.mode">
                 <span :class="item.mode">{{ playback[item.mode] }}</span>
                 <code>{{item.url}}</code>
@@ -281,7 +281,7 @@ onUnmounted(()=>{
               <span :class="['badge',status(node)]"><i class="dot"></i>{{labels[status(node)]}}</span>
             </div>
             <div class="row-actions">
-              <button class="link" :disabled="!node.publicUrl" @click="open('client',node)">客户端配置</button>
+              <button class="link" :disabled="!endpoints(node).length" @click="open('client',node)">客户端配置</button>
               <button @click="open('edit',node)">编辑</button>
               <template v-if="view==='nodes'">
                 <button :disabled="working" @click="toggle(node)">{{node.enabled?'暂停':'启用'}}</button>

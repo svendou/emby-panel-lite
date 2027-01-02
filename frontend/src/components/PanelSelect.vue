@@ -1,7 +1,7 @@
 <script setup>
 import {computed,nextTick,onUnmounted,ref,useId,watch} from 'vue'
 import Icon from './Icon.vue'
-const props=defineProps({modelValue:[Number,String],options:Array,label:String,disabled:Boolean})
+const props=defineProps({modelValue:[Number,String],options:Array,label:String,disabled:Boolean,teleportTarget:Object})
 const emit=defineEmits(['update:modelValue','change'])
 const button=ref(),menu=ref(),open=ref(false),active=ref(0),box=ref({}),id=useId()
 const index=computed(()=>props.options.findIndex(o=>o.value===props.modelValue))
@@ -46,7 +46,8 @@ function choose(i){
  }
 }
 function key(e){
- if(e.key==='Escape'||e.key==='Tab'){close();return}
+ if(e.key==='Escape' && open.value){e.preventDefault();e.stopPropagation();close();return}
+ if(e.key==='Tab'){close();return}
  if(!['ArrowDown','ArrowUp','Home','End','Enter',' '].includes(e.key))return
  e.preventDefault()
  if(!open.value)return show()
@@ -62,7 +63,7 @@ onUnmounted(close)
     :disabled="disabled||!options.length" :title="current" @click="open?close():show()" @keydown="key">
     <span>{{current}}</span><Icon name="down"/>
   </button>
-  <Teleport to="body">
+  <Teleport :to="teleportTarget||'body'">
     <div v-if="open" :id="id" ref="menu" role="listbox" :aria-label="label" :style="box" class="option-pop">
       <div v-for="(o,i) in options" :key="o.value" :id="id+'-'+i" role="option" :aria-selected="index===i"
         :class="{highlight:i===active}" @mouseenter="active=i" @mousedown.prevent @click="choose(i)">

@@ -1,16 +1,33 @@
 <script setup>
 import {computed, onMounted, onUnmounted, ref, watch} from 'vue'
 
-const props=defineProps(['api','nodes'])
-const config=ref({sources:[],interval:0})
+import PanelSelect from './PanelSelect.vue'
+
+const props=defineProps(['api','nodes','copy'])
+const emit=defineEmits(['configure'])
+const config=ref({sources:[],interval:0,scheduledNode:0})
 const report=ref(null)
 const target=ref('')
 const selected=ref('')
+const publicAddress=ref('')
+const publicHost=ref('')
+const editing=ref(-1)
+const copyNotice=ref('')
+const nodeOptions=computed(()=>nodes.value.map(item=>({label:item.name,value:String(item.id)})))
+const scheduleOptions=computed(()=>[{label:'选择节点',value:0},...nodes.value.filter(item=>item.enabled).map(item=>({label:item.name,value:item.id}))])
+const intervalOptions=[{label:'关闭定时检测',value:0},...[5,15,30,60].map(value=>({label:'每 '+value+' 分钟',value}))]
+const sourceOptions=computed(()=>config.value.sources.filter(item=>item.enabled && item.host.trim()).map(item=>({label:item.name.trim()||item.host,value:item.host})))
+const effectivePublicHost=computed(()=>sourceOptions.value.some(item=>item.value===publicHost.value)?publicHost.value:'')
+const configuredHost=computed(()=>target.value||node.value?.cfPreferredDomain||'')
+const targetHasResults=computed(()=>report.value?.results?.some(result=>result.host===configuredHost.value && !result.error && networks.every(network=>result.networks?.[network.id]?.samples)))
+const tcpTarget=computed(()=>effectivePublicHost.value?effectivePublicHost.value+':443':'')
+
 const busy=ref(false)
 const running=ref(false)
 const probeReady=ref(false)
 const dnsReady=ref(false)
 const loaded=ref(false)
+const savedInterval=ref(0)
 const message=ref('')
 const error=ref('')
 const nodes=computed(()=>props.nodes.filter(n=>n.cfUrl))
@@ -28,11 +45,12 @@ async function refresh(updateConfig=false){
     const data=await props.api('/api/cf?node='+encodeURIComponent(current))
     if(id!==requestID)return
     if(updateConfig || !loaded.value)config.value=data.config
+    savedInterval.value=data.config.interval
     loaded.value=true
     running.value=data.running
     probeReady.value=data.probeReady
     dnsReady.value=data.dnsReady
-    report.value=data.report.domain===node.value?.cfDomain?data.report:null
+    report.value=data.report.verifiedCf && data.report.domain===node.value?.cfDomain?data.report:null
     target.value=data.target
   }catch(e){
     if(id===requestID)error.value=e.message
@@ -45,13 +63,30 @@ watch(nodes, values=>{
 watch(selected,()=>{
   report.value=null
   target.value=''
+  copyNotice.value=''
+  if(node.value)publicAddress.value=node.value.cfUrl+'/emby/System/Info/Public'
   void refresh()
 })
 onMounted(()=>{
+  if(node.value)publicAddress.value=node.value.cfUrl+'/emby/System/Info/Public'
   void refresh(true)
   poll=setInterval(()=>{void refresh()},8000)
 })
 onUnmounted(()=>{clearInterval(poll);requestID++})
+
+async function copyField(value,label){
+  copyNotice.value=await props.copy(value,label)
+}
+
+function addSource(){
+  config.value.sources.push({name:'',host:'',note:'',enabled:true})
+  editing.value=config.value.sources.length-1
+}
+
+function removeSource(index){
+  config.value.sources.splice(index,1)
+  editing.value=-1
+}
 
 async function save(){
   if(busy.value)return
@@ -61,6 +96,7 @@ async function save(){
   try{
     config.value=await props.api('/api/cf','PUT',config.value)
     message.value='已保存'
+    editing.value=-1
     await refresh()
   }catch(e){error.value=e.message}
   finally{busy.value=false}
@@ -87,52 +123,89 @@ function metrics(result,network){
 
 <template>
   <div class="cf-workspace">
+    <section class="card cf-section cf-public" aria-labelledby="cf-public-heading">
+      <header class="cf-header">
+        <div>
+          <h2 id="cf-public-heading">公开三网测试</h2>
+          <p>用 ITDOG 从大陆电信、联通、移动发起检测。</p>
+        </div>
+        <a class="cf-primary-link" href="https://www.itdog.cn/http/" target="_blank" rel="noopener noreferrer">打开 ITDOG 网站测速</a>
+      </header>
+
+      <div class="cf-form-row">
+        <div class="cf-field">
+          <label for="cf-public-url">播放测试 URL</label>
+          <div class="cf-copy">
+            <input id="cf-public-url" v-model="publicAddress" type="url" placeholder="https://cf.example.com/emby/System/Info/Public" spellcheck="false">
+            <button type="button" class="soft" :disabled="!publicAddress.trim()" @click="copyField(publicAddress.trim(),'测试 URL')">复制</button>
+          </div>
+        </div>
+        <div class="cf-field">
+          <span>优选来源</span>
+          <PanelSelect :model-value="effectivePublicHost" :options="sourceOptions" label="优选来源" @update:model-value="publicHost=$event"/>
+        </div>
+      </div>
+      <div v-if="effectivePublicHost" class="cf-target">
+        <span>指定解析</span>
+        <code>{{effectivePublicHost}}</code>
+        <button type="button" class="soft" @click="copyField(effectivePublicHost,'CNAME')">复制 CNAME</button>
+      </div>
+      <p class="cf-help">在 ITDOG 粘贴测试 URL，再到「高级选项 → 指定解析」粘贴 CNAME。</p>
+      <div v-if="!nodes.length" class="cf-empty">
+        <div><strong>尚未配置 CF 播放入口</strong><p>可以手动填已有的播放 URL，或先测所选 CNAME 的 443 连通性。</p></div>
+        <button type="button" class="soft" @click="emit('configure')">去节点配置</button>
+      </div>
+      <div class="cf-public-tools">
+        <a v-if="tcpTarget" :href="'https://www.itdog.cn/tcping/'+encodeURIComponent(tcpTarget)" target="_blank" rel="noopener noreferrer">测候选 443 连通性</a>
+        <a v-else href="https://www.itdog.cn/tcping/" target="_blank" rel="noopener noreferrer">打开 TCPing</a>
+        <span v-if="copyNotice" role="status">{{copyNotice}}</span>
+      </div>
+    </section>
+
     <section class="card cf-section" aria-labelledby="cf-probe-heading">
       <header class="cf-header">
         <div>
-          <h2 id="cf-probe-heading">三网检测</h2>
-          <p>从电信、联通、移动访问当前节点的 CF 播放入口。</p>
+          <h2 id="cf-probe-heading">面板自动检测</h2>
+          <p>从 17CE 读取三网结果，供智能选择使用。</p>
         </div>
-        <button type="button" class="soft" @click="probe" :disabled="busy || running || !probeReady || !node?.enabled">{{running?'检测中…':'立即检测'}}</button>
+        <button v-if="probeReady && node?.enabled" type="button" class="primary" @click="probe" :disabled="busy || running">{{running?'检测中…':'立即检测'}}</button>
       </header>
-
-      <div class="cf-toolbar">
-        <label>播放节点
-          <select v-model="selected" :disabled="!nodes.length">
-            <option v-if="!nodes.length" value="">暂无 CF 节点</option>
-            <option v-for="item in nodes" :key="item.id" :value="String(item.id)">{{item.name}}</option>
-          </select>
-        </label>
-        <label>检测间隔
-          <select v-model.number="config.interval" :disabled="!loaded || busy">
-            <option :value="0">关闭定时检测</option>
-            <option v-for="minutes in [5,15,30,60]" :key="minutes" :value="minutes">每 {{minutes}} 分钟</option>
-          </select>
-        </label>
+      <div v-if="loaded && !probeReady" class="cf-empty">
+        <div><strong>17CE 尚未配置</strong><p>在面板服务环境中填写 <code>CF_17CE_USERNAME</code> 和 <code>CF_17CE_TOKEN</code>，再重启服务。</p></div>
+        <a href="https://www.17ce.com/api" target="_blank" rel="noopener noreferrer">查看 API 说明</a>
       </div>
-
-      <label v-if="config.interval" class="cf-schedule-node">定时检测节点
-        <select v-model.number="config.scheduledNode" :disabled="!loaded || busy">
-          <option :value="0">选择节点</option>
-          <option v-for="item in nodes.filter(item=>item.enabled)" :key="item.id" :value="item.id">{{item.name}}</option>
-        </select>
-      </label>
+      <div v-if="probeReady && !node?.enabled" class="cf-empty">
+        <div><strong>需要启用 CF 节点</strong><p>启用节点并设置 CF 播放域名后，即可发起面板检测。</p></div>
+        <button type="button" class="soft" @click="emit('configure')">去节点配置</button>
+      </div>
+      <div v-if="nodes.length || config.interval || savedInterval" class="cf-form-row">
+        <div v-if="nodes.length" class="cf-field">
+          <span>播放节点</span>
+          <PanelSelect v-model="selected" :options="nodeOptions" label="播放节点" />
+        </div>
+        <div v-if="(probeReady && nodes.length) || config.interval || savedInterval" class="cf-field">
+          <span>检测间隔</span>
+          <PanelSelect v-model="config.interval" :options="intervalOptions" :disabled="!loaded || busy" label="检测间隔"/>
+        </div>
+        <div v-if="config.interval" class="cf-field">
+          <span>定时检测节点</span>
+          <PanelSelect v-model="config.scheduledNode" :options="scheduleOptions" :disabled="!loaded || busy" label="定时检测节点"/>
+        </div>
+      </div>
       <div class="cf-status" v-if="node">
-        <span>配置目标 <strong>{{target||node.cfPreferredDomain}}</strong></span>
+        <span>已保存的目标 <strong>{{configuredHost||'尚未选择'}}</strong></span>
+        <span v-if="!targetHasResults" class="cf-pending">未有该目标的三网实测结果</span>
         <span v-if="report?.recommended">本轮推荐 <strong>{{sourcesByHost.get(report.recommended)||report.recommended}}</strong></span>
         <span v-if="testedAt">最近检测 <strong>{{testedAt}}</strong></span>
         <span v-if="report?.status">{{report.status}}</span>
       </div>
-      <p v-if="loaded && !probeReady" class="cf-help">自动检测需要 17CE API 账号和令牌。</p>
-      <p class="cf-help">公开拨测可在 ITDOG 的「指定解析」里填优选 CNAME。 <a href="https://www.itdog.cn/http/" target="_blank" rel="noopener noreferrer">打开 ITDOG</a></p>
-      <code v-if="node" class="cf-test-url">{{node.cfUrl}}/emby/System/Info/Public</code>
       <p v-if="node?.cfSmart && !dnsReady" class="cf-help">当前为推荐模式。配置 DNS API 后可以自动应用推荐。</p>
       <div class="cf-table-wrap" v-if="report?.results?.length">
         <table>
           <thead><tr><th scope="col">优选来源</th><th v-for="network in networks" :key="network.id" scope="col">{{network.name}}</th></tr></thead>
           <tbody>
             <tr v-for="result in report.results" :key="result.host">
-              <th scope="row">{{sourcesByHost.get(result.host)||result.host}} <small v-if="result.error">{{result.error}}</small></th>
+              <th scope="row">{{sourcesByHost.get(result.host)||result.host}} <small v-if="result.ip">{{result.error?'指定探测 IP':'实测 IP'}} {{result.ip}}</small> <small v-if="result.error">{{result.error}}</small></th>
               <td v-for="network in networks" :key="network.id">
                 <template v-if="metrics(result,network.id)">
                   <strong>{{metrics(result,network.id).successes}} / {{metrics(result,network.id).attempts}}</strong>
@@ -145,6 +218,11 @@ function metrics(result,network){
         </table>
       </div>
       <p v-else-if="node && probeReady" class="cf-help">完成检测后，这里会显示三网的成功次数、连接耗时和首字节时间。</p>
+      <div v-if="(probeReady && nodes.length) || config.interval || savedInterval" class="cf-footer">
+        <button type="button" class="soft" @click="save" :disabled="busy || !loaded">保存检测设置</button>
+      </div>
+      <span v-if="message" role="status">{{message}}</span>
+      <span v-if="error" class="warning" role="alert">{{error}}</span>
     </section>
 
     <section class="card cf-section" aria-labelledby="cf-source-heading">
@@ -153,52 +231,64 @@ function metrics(result,network){
           <h2 id="cf-source-heading">优选来源</h2>
           <p>已启用的来源可在节点编辑里选择，也会参与三网检测。</p>
         </div>
-        <button type="button" class="soft" @click="config.sources.push({name:'',host:'',note:'',enabled:true})" :disabled="!loaded || busy || config.sources.length>=16">添加来源</button>
+        <div class="cf-public-tools">
+          <button type="button" class="soft" @click="addSource" :disabled="!loaded || busy || config.sources.length>=16">添加来源</button>
+          <button type="button" class="primary" @click="save" :disabled="busy || !loaded">保存来源</button>
+        </div>
       </header>
       <div class="cf-source-list">
-        <fieldset class="cf-source" v-for="(source,index) in config.sources" :key="index" :disabled="busy">
-          <label>名称<input v-model="source.name" maxlength="60"></label>
-          <label>CNAME 目标<input v-model="source.host" maxlength="253" inputmode="url" autocapitalize="off" spellcheck="false"></label>
-          <label>说明<input v-model="source.note" maxlength="160"></label>
-          <label class="cf-enabled"><input type="checkbox" v-model="source.enabled">启用</label>
-          <button type="button" class="link" @click="config.sources.splice(index,1)" :aria-label="'移除 '+(source.name||'来源')">移除</button>
-        </fieldset>
+        <div v-for="(source,index) in config.sources" :key="index" class="cf-source">
+          <div class="cf-source-row">
+            <div class="cf-source-title"><strong>{{source.name||'新来源'}}</strong><span>{{source.enabled?'已启用':'已停用'}}</span></div>
+            <div class="cf-source-address"><code>{{source.host}}</code><p v-if="source.note">{{source.note}}</p></div>
+            <button type="button" class="soft" :aria-expanded="editing===index" @click="editing=editing===index?-1:index">{{editing===index?'收起':'编辑'}}</button>
+          </div>
+          <fieldset v-if="editing===index" class="cf-edit" :disabled="busy">
+            <label>名称<input v-model="source.name" maxlength="60"></label>
+            <label>CNAME 目标<input v-model="source.host" maxlength="253" inputmode="url" autocapitalize="off" spellcheck="false"></label>
+            <label>说明<input v-model="source.note" maxlength="160"></label>
+            <label class="cf-enabled"><input type="checkbox" v-model="source.enabled">启用</label>
+            <button type="button" class="link" @click="removeSource(index)" :aria-label="'移除 '+(source.name||'来源')">移除</button>
+          </fieldset>
+        </div>
       </div>
-      <footer class="cf-footer">
-        <button type="button" class="primary" @click="save" :disabled="busy || !loaded">保存设置</button>
-        <span v-if="message" role="status">{{message}}</span>
-        <span v-if="error" class="warning" role="alert">{{error}}</span>
-      </footer>
+      <p v-if="loaded && !config.sources.length" class="cf-help">尚无优选来源。</p>
     </section>
   </div>
 </template>
 
 <style scoped>
 .cf-workspace{display:grid;gap:18px;min-width:0}
-.cf-section{display:grid;gap:15px;padding:clamp(14px,2.6vw,24px);min-width:0}
-.cf-header,.cf-footer,.cf-status{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.cf-section{display:grid;gap:14px;padding:clamp(14px,2.6vw,24px);min-width:0}
+.cf-header,.cf-footer,.cf-status,.cf-public-tools{display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap}
 .cf-header{justify-content:space-between}
-.cf-header h2,.cf-header p{margin:0}
-.cf-header p{margin-top:5px}
-.cf-toolbar{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:12px}
-.cf-toolbar label,.cf-schedule-node,.cf-source label{display:grid;gap:5px;min-width:0;color:var(--muted);font-size:.875rem}
-.cf-toolbar select,.cf-schedule-node select{width:100%;min-height:42px;padding:8px;border:1px solid var(--line);border-radius:8px;color:var(--ink);background:var(--field);color-scheme:dark;font:inherit}
-.cf-status,.cf-source{padding:12px;border:1px solid var(--line);border-radius:12px;background:linear-gradient(140deg,#ffffff09,#ffffff02);box-shadow:inset 0 1px #ffffff12}
-.cf-status{color:var(--muted);font-size:.875rem;overflow-wrap:anywhere}
+.cf-header h2,.cf-header p,.cf-empty p,.cf-source-address p{margin:0}
+.cf-header p,.cf-empty p{margin-top:4px}
+.cf-primary-link{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:8px 14px;border-radius:10px;background:var(--gold);color:#17130d;font-weight:650;text-decoration:none}
+.cf-form-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}
+.cf-field,.cf-edit label{display:grid;gap:5px;min-width:0;color:var(--muted);font-size:.875rem}
+.cf-copy{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
+.cf-copy input,.cf-edit input{width:100%;min-width:0}
+.cf-empty,.cf-status,.cf-target,.cf-source{padding:12px;border:1px solid var(--line);border-radius:12px;background:linear-gradient(140deg,#ffffff09,#ffffff02);box-shadow:inset 0 1px #ffffff12}
+.cf-empty,.cf-source-row{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap}
+.cf-target{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px}
+.cf-target code,.cf-source code,.cf-status strong,.cf-empty code{overflow-wrap:anywhere}
+.cf-pending,.cf-status,.cf-source-title span,.cf-help{color:var(--muted);font-size:.875rem}
 .cf-status strong,.cf-table-wrap strong{color:var(--ink);font-variant-numeric:tabular-nums}
 .cf-help{margin:0}
-.cf-test-url{overflow-wrap:anywhere;user-select:all}
-.cf-help a{color:var(--gold);text-decoration:none}
-.cf-source-list{display:grid;gap:8px}
-.cf-source{margin:0;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.65fr) minmax(0,1.5fr) auto auto;align-items:end;gap:8px}
-.cf-source input{width:100%;min-width:0}
-.cf-source .cf-enabled{display:flex;gap:5px;align-items:center;min-height:40px}
-.cf-source .cf-enabled input{width:auto;min-height:0}
+.cf-empty a,.cf-public-tools a{color:var(--gold)}
+.cf-source-list{display:grid;gap:7px}
+.cf-source-title{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:120px}
+.cf-source-address{flex:1;min-width:150px}
+.cf-source-address p{font-size:.875rem}
+.cf-edit{margin:10px 0 0;padding:10px 0 0;border-top:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.65fr) minmax(0,1.5fr) auto auto;align-items:end;gap:8px}
+.cf-edit .cf-enabled{display:flex;gap:5px;align-items:center;min-height:40px}
+.cf-edit .cf-enabled input{width:auto;min-height:0}
 .cf-table-wrap{overflow:auto}
 .cf-table-wrap table{width:100%;min-width:540px;border-collapse:collapse;text-align:left}
 .cf-table-wrap th,.cf-table-wrap td{padding:9px;border-bottom:1px solid var(--line)}
 .cf-table-wrap small{display:block;color:var(--muted);white-space:normal}
-.cf-workspace :is(select,input,button):focus-visible{outline:2px solid var(--gold);outline-offset:2px}
-@media(max-width:680px){.cf-toolbar{grid-template-columns:1fr}.cf-source{grid-template-columns:1fr 1fr}.cf-source label:nth-child(2),.cf-source label:nth-child(3){grid-column:1/-1}}
-@media(prefers-reduced-motion: reduce){.cf-workspace :is(select,input,button){transition:none}}
+.cf-workspace :is(a,input,button):focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+@media(max-width:680px){.cf-edit{grid-template-columns:1fr 1fr}.cf-edit label:nth-child(2),.cf-edit label:nth-child(3){grid-column:1/-1}.cf-target{grid-template-columns:minmax(0,1fr) auto}.cf-target>span{grid-column:1/-1}}
+@media(prefers-reduced-motion: reduce){.cf-workspace :is(a,input,button){transition:none}}
 </style>

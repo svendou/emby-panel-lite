@@ -61,7 +61,15 @@ func accessSummary(dir string, compact bool) (string, error) {
 	if dual {
 		extra = ",relay_domain,relay_port"
 	}
-	query := `SELECT id,name,enabled,ingress,public_port,short_id,node_domain` + extra + ` FROM nodes JOIN node_entries ON node_id=id ORDER BY enabled DESC,id DESC`
+	var cfColumn bool
+	if err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('node_entries') WHERE name='cf_domain')").Scan(&cfColumn); err != nil {
+		return "", err
+	}
+	cfField := ", ''"
+	if cfColumn {
+		cfField = ",cf_domain"
+	}
+	query := `SELECT id,name,enabled,ingress,public_port,short_id,node_domain` + extra + cfField + ` FROM nodes JOIN node_entries ON node_id=id ORDER BY enabled DESC,id DESC`
 	if compact {
 		query += " LIMIT 5"
 	}
@@ -73,7 +81,7 @@ func accessSummary(dir string, compact bool) (string, error) {
 	var nodes []Node
 	for rows.Next() {
 		var n Node
-		if err = rows.Scan(&n.ID, &n.Name, &n.Enabled, &n.Ingress, &n.PublicPort, &n.ShortID, &n.NodeDomain, &n.RelayDomain, &n.RelayPort); err != nil {
+		if err = rows.Scan(&n.ID, &n.Name, &n.Enabled, &n.Ingress, &n.PublicPort, &n.ShortID, &n.NodeDomain, &n.RelayDomain, &n.RelayPort, &n.CFDomain); err != nil {
 			return "", err
 		}
 		nodes = append(nodes, n)
@@ -94,11 +102,16 @@ func accessSummary(dir string, compact bool) (string, error) {
 			name += "（已暂停）"
 		}
 		n = s.nodeShape(n)
-		if n.RelayURL != "" {
-			fmt.Fprintf(&b, "  %s  直连 %s  VPS %s\n", name, terminalText(n.PublicURL), terminalText(n.RelayURL))
-			continue
-		}
 		addr := n.PublicURL
+		if n.RelayURL != "" {
+			addr = "直连 " + n.PublicURL + "  VPS " + n.RelayURL
+		}
+		if n.CFURL != "" {
+			if addr != "" {
+				addr += "  "
+			}
+			addr += "CF " + n.CFURL
+		}
 		if addr == "" {
 			addr = "待配置入口"
 		}

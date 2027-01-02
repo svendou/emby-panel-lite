@@ -2,6 +2,7 @@
 import {endpoints,isRelayOnly,playback} from '../playback'
 import {computed, onMounted, onUnmounted, ref} from 'vue'
 import Icon from './Icon.vue'
+import PanelSelect from './PanelSelect.vue'
 
 const props = defineProps(['kind','node','nodes','settings','api','copy','insecure'])
 const emit = defineEmits(['close','saved'])
@@ -12,12 +13,17 @@ const primary=viaDomain?n?.nodeDomain:n?.ingress==='port'?n.publicPort:''
 const secondary=viaDomain?n?.relayDomain:n?.relayPort
 const relayOnly=isRelayOnly(n)
 const cfSources=ref([])
-const defaultCFSource='emby.cloudflare.182682.xyz'
-const savedCFSource=n?.cfPreferredDomain||defaultCFSource
-const cfSource=ref(n?.cfSmart?'smart':'custom')
+const savedCFSource=n?.cfPreferredDomain||''
+const cfSource=ref(n?.cfSmart?'smart':savedCFSource?'custom':'')
 const customCFSource=ref(savedCFSource)
-const cfTarget=computed(()=>cfSource.value==='smart'?savedCFSource:
+const cfTarget=computed(()=>cfSource.value==='smart'?(form.value.cf.trim().toLowerCase()===n?.cfDomain?savedCFSource:''):
   cfSource.value==='custom'?customCFSource.value.trim().toLowerCase().replace(/\.$/,''):cfSource.value)
+const cfOptions=computed(()=>[
+  {value:'',label:'暂不选择'},
+  {value:'smart',label:'智能选择 · 按三网检测结果推荐'},
+  ...cfSources.value.map(item=>({value:item.host,label:item.name+' · '+item.host})),
+  {value:'custom',label:'手动输入域名'},
+])
 const cfDetail=computed(()=>cfSources.value.find(item=>item.host===cfSource.value)?.note)
 const form=ref({name:n?.name||'',targetUrl:n?.targetUrl||'',
   direct:String(relayOnly?'':primary||''),vps:String((relayOnly?primary:secondary)||''),cf:n?.cfDomain||''})
@@ -36,7 +42,7 @@ const conflict=computed(()=>{
   const others=props.nodes.filter(item=>item.id!==n?.id)
   if(a && b && (viaDomain?a===b:Number(a)===Number(b)))return '直连与 VPS 的'+(viaDomain?'域名':'端口')+'不能相同'
   if(cf && [a,b].includes(cf))return 'CF 中转必须使用独立的播放域名'
-  if(cf && (!validDomain(cfTarget.value)||cfTarget.value===cf))return '请填写有效的优选域名，且不能与播放域名相同'
+  if(cf && (cfTarget.value || cfSource.value==='custom') && (!validDomain(cfTarget.value)||cfTarget.value===cf))return '请填写有效的优选域名，且不能与播放域名相同'
   for(const value of values.value.filter(Boolean)){
     if(!viaDomain){
       const port=Number(value)
@@ -257,16 +263,13 @@ async function submit() {
           <fieldset v-if="viaDomain && form.cf.trim()" class="cf-preferred">
             <legend>CF 优选来源</legend>
             <label>公共 CNAME
-              <select v-model="cfSource" class="cf-select">
-                <option value="smart">智能选择 · 按三网检测结果推荐</option>
-                <option v-for="source in cfSources" :key="source.host" :value="source.host">{{source.name}} · {{source.host}}</option>
-                <option value="custom">手动输入域名</option>
-              </select>
+              <PanelSelect v-model="cfSource" :options="cfOptions" :teleport-target="dialog" :disabled="busy" label="CF 优选来源"/>
             </label>
             <label v-if="cfSource==='custom'">自定义 CNAME 目标
               <input v-model="customCFSource" maxlength="253" inputmode="url" placeholder="bestcf.example.com" autocapitalize="off" spellcheck="false">
             </label>
-            <p v-if="cfSource==='smart'">智能选择使用「CF 维护」的检测结果。当前配置目标为 {{cfTarget}}。</p>
+            <p v-if="cfSource==='smart'">完成三网检测后才会推荐目标。<template v-if="cfTarget">已保存的目标是 {{cfTarget}}。</template></p>
+            <p v-else-if="!cfSource">可以先到「CF 维护」比较候选来源。</p>
             <p v-else-if="cfDetail">{{cfDetail}}</p>
             <p>将 CF 播放域名接入 Cloudflare for SaaS，再把它的 DNS CNAME 指向所选目标。</p>
           </fieldset>
@@ -300,10 +303,8 @@ async function submit() {
 <style scoped>
 .cf-preferred{display:grid;gap:9px;min-width:0;padding:12px;margin:0;border:1px solid var(--line);border-radius:12px;background:linear-gradient(145deg,#ffffff09,#ffffff02);box-shadow:inset 0 1px #ffffff12}
 .cf-preferred p{margin:0;color:var(--muted);font-size:.875rem}
-.cf-select{width:100%;min-width:0;min-height:42px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;color:var(--ink);background:var(--field);color-scheme:dark;font:inherit}
-.cf-select{transition:border-color 120ms ease}
-.cf-select:hover{border-color:#eed5a970}
-@media (prefers-reduced-motion: reduce){.cf-select{transition:none}}
-.cf-select:focus-visible{outline:2px solid #eed5a9;outline-offset:2px}
+.cf-preferred :deep(.panel-select){width:100%}
+.cf-preferred :deep(.panel-select:focus-visible){outline:2px solid #eed5a9;outline-offset:2px}
+@media (prefers-reduced-motion: reduce){.cf-preferred :deep(.panel-select){transition:none}}
 .segments .cf{color:#b1d8cc}
 </style>

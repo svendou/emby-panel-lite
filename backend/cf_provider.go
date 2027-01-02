@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +25,9 @@ import (
 type ceProbe struct {
 	NodeID      int
 	HttpCode    int
+	HttpHead    string
+	HttpBodyMd5 string
+	SrcIP       string
 	ConnectTime float64
 	TTFBTime    float64
 	TotalTime   float64
@@ -40,9 +45,34 @@ type ceAccepted struct {
 	}
 }
 
-func probe17CE(ctx context.Context, host, preferred string) (map[string]cfISPResult, error) {
+const cfProbePath = "/__emby_panel_cf_probe"
+
+func cfProbeBody(host string) []byte {
+	body, _ := json.Marshal(map[string]string{"cfProbe": "emby-panel-lite", "host": host})
+	return body
+}
+
+func cfProbeDigest(host string) string {
+	return fmt.Sprintf("%x", md5.Sum(cfProbeBody(host)))
+}
+
+func probe17CE(ctx context.Context, host, preferred string) (string, map[string]cfISPResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 34*time.Second)
 	defer cancel()
+	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", preferred+".")
+	if err != nil {
+		return "", nil, errors.New("优选域名未解析到可用 IPv4")
+	}
+	var ip string
+	for _, address := range addresses {
+		if publicIPv4(address.String()) {
+			ip = address.String()
+			break
+		}
+	}
+	if ip == "" {
+		return "", nil, errors.New("优选域名未解析到公网 IPv4")
+	}
 	account := strings.TrimSpace(os.Getenv("CF_17CE_USERNAME"))
 	token := os.Getenv("CF_17CE_TOKEN")
 	stamp := strconv.FormatInt(time.Now().Unix(), 10)
@@ -52,12 +82,12 @@ func probe17CE(ctx context.Context, host, preferred string) (map[string]cfISPRes
 	auth := url.Values{"user": {account}, "ut": {stamp}, "code": {fmt.Sprintf("%x", md5.Sum([]byte(signed)))}}
 	conf, err := websocket.NewConfig("wss://wsapi.17ce.com:8001/socket", "https://wsapi.17ce.com:8001/socket/?"+auth.Encode())
 	if err != nil {
-		return nil, errors.New("无法初始化 17CE 连接")
+		return ip, nil, errors.New("无法初始化 17CE 连接")
 	}
 	conf.Dialer = &net.Dialer{Timeout: 5 * time.Second}
 	conn, err := conf.DialContext(ctx)
 	if err != nil {
-		return nil, errors.New("无法连接 17CE")
+		return ip, nil, errors.New("无法连接 17CE")
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -67,25 +97,26 @@ func probe17CE(ctx context.Context, host, preferred string) (map[string]cfISPRes
 	conn.MaxPayloadBytes = 512 << 10
 	var login ceEvent
 	if websocket.JSON.Receive(conn, &login) != nil || login.RT != 1 {
-		return nil, errors.New("17CE 鉴权失败，请检查账号和额度")
+		return ip, nil, errors.New("17CE 鉴权失败，请检查账号和额度")
 	}
-	request := ceTestRequest(host, preferred)
+	request := ceTestRequest(host, ip)
 	if websocket.JSON.Send(conn, request) != nil {
-		return nil, errors.New("17CE 未接受检测请求")
+		return ip, nil, errors.New("17CE 未接受检测请求")
 	}
-	return readCEReport(func(event *ceEvent) error { return websocket.JSON.Receive(conn, event) })
+	stats, err := readCEReport(func(event *ceEvent) error { return websocket.JSON.Receive(conn, event) }, ip, cfProbeDigest(host))
+	return ip, stats, err
 }
 
 func ceTestRequest(host, preferred string) map[string]any {
 	return map[string]any{
-		"txnid": 1, "nodetype": []int{1, 2}, "num": 1, "Url": "https://" + host + "/emby/System/Info/Public",
+		"txnid": 1, "nodetype": []int{1, 2}, "num": 1, "Url": "https://" + host + cfProbePath,
 		"Host": host, "SrcIP": preferred, "TestType": "HTTP", "TimeOut": 8, "Request": "GET",
 		"NoCache": true, "type": 1, "isps": []int{1, 2, 7}, "areas": []int{1},
-		"pro_ids": "221,49,312,335,446,79", "FollowLocation": 0, "GetMD5": false, "GetResponseHeader": false,
+		"pro_ids": "221,49,312,335,446,79", "FollowLocation": 0, "GetMD5": true, "GetResponseHeader": true,
 	}
 }
 
-func readCEReport(next func(*ceEvent) error) (map[string]cfISPResult, error) {
+func readCEReport(next func(*ceEvent) error, testedIP, digest string) (map[string]cfISPResult, error) {
 	assigned := make(map[string]string)
 	probes := make(map[string]ceProbe)
 	for {
@@ -123,18 +154,48 @@ func readCEReport(next func(*ceEvent) error) (map[string]cfISPResult, error) {
 			if len(assigned) == 0 {
 				return nil, errors.New("17CE 未返回三网探针资料")
 			}
-			return summarizeCEProbes(assigned, probes), nil
+			return summarizeCEProbes(assigned, probes, testedIP, digest), nil
 		}
 	}
 }
 
-func summarizeCEProbes(assigned map[string]string, probes map[string]ceProbe) map[string]cfISPResult {
+// A successful HTTP status alone could come from a default or parked page.
+func (p ceProbe) hasCFResponse(testedIP, digest string) bool {
+	if p.HttpCode != http.StatusOK || p.SrcIP != testedIP || subtle.ConstantTimeCompare([]byte(strings.ToLower(p.HttpBodyMd5)), []byte(digest)) != 1 {
+		return false
+	}
+	header, err := base64.StdEncoding.DecodeString(p.HttpHead)
+	if err != nil {
+		return false
+	}
+	var cfRay, jsonResponse bool
+	for _, line := range strings.Split(string(header), "\n") {
+		name, value, found := strings.Cut(line, ":")
+		if !found {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		switch strings.ToLower(name) {
+		case "cf-ray":
+			cfRay = value != ""
+		case "content-type":
+			mediaType, _, _ := strings.Cut(strings.ToLower(value), ";")
+			jsonResponse = strings.TrimSpace(mediaType) == "application/json"
+		}
+	}
+	return cfRay && jsonResponse
+}
+
+func summarizeCEProbes(assigned map[string]string, probes map[string]ceProbe, testedIP, digest string) map[string]cfISPResult {
 	out := make(map[string]cfISPResult)
 	for id, network := range assigned {
 		m := out[network]
 		m.Attempts++
-		p := probes[id]
-		if p.HttpCode == 200 {
+		p, observed := probes[id]
+		if observed {
+			m.Samples++
+		}
+		if observed && p.hasCFResponse(testedIP, digest) {
 			m.Successes++
 			m.ConnectMS += int(p.ConnectTime*1000 + .5)
 			if p.TTFBTime > 0 {
@@ -174,12 +235,48 @@ type cfDNSResponse[T any] struct {
 	Result  T
 }
 
-func (s *Server) applyCFRecommendation(ctx context.Context, n Node, selected string) string {
+func (s *Server) cfUpstreamReady(ctx context.Context, upstream string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(upstream, "/")+"/System/Info/Public", nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("User-Agent", "EmbyPanelLite/1.0 health-check")
+	res, err := s.client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return false
+	}
+	var info struct {
+		ID         string
+		ServerName string
+	}
+	return json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&info) == nil &&
+		(info.ID != "" || info.ServerName != "")
+}
+
+func (s *Server) applyCFRecommendation(ctx context.Context, n Node, selected string, cfg cfConfig) string {
+	if !s.cfUpstreamReady(ctx, n.TargetURL) {
+		return "上游 Emby 检查未通过，保留当前 DNS"
+	}
 	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
 	client := &http.Client{Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	base := "https://api.cloudflare.com/client/v4/zones/" + os.Getenv("CF_DNS_ZONE_ID") + "/dns_records"
-	status, err := updateCFCNAME(ctx, client, base, os.Getenv("CF_DNS_API_TOKEN"), n.CFDomain, n.CFPreferredDomain, selected)
+	previous := []string{n.CFPreferredDomain}
+	if n.CFPreferredDomain == "" {
+		previous = nil
+		for _, source := range cfg.Sources {
+			if source.Enabled {
+				previous = append(previous, source.Host)
+			}
+		}
+	}
+	status, err := updateCFCNAME(ctx, client, base, os.Getenv("CF_DNS_API_TOKEN"), n.CFDomain, previous, selected)
 	if err != nil {
 		return status
 	}
@@ -189,7 +286,7 @@ func (s *Server) applyCFRecommendation(ctx context.Context, n Node, selected str
 	return status
 }
 
-func updateCFCNAME(ctx context.Context, client *http.Client, base, token, host, previous, target string) (string, error) {
+func updateCFCNAME(ctx context.Context, client *http.Client, base, token, host string, previous []string, target string) (string, error) {
 	var list cfDNSResponse[[]cfDNSRecord]
 	query := url.Values{"name": {host}, "type": {"CNAME"}}
 	if err := cfDNSRequest(ctx, client, http.MethodGet, base+"?"+query.Encode(), token, nil, &list); err != nil || !list.Success {
@@ -203,7 +300,7 @@ func updateCFCNAME(ctx context.Context, client *http.Client, base, token, host, 
 	if content == target {
 		return "CNAME 已是推荐目标", nil
 	}
-	if content != previous {
+	if !slices.Contains(previous, content) {
 		return "当前 DNS 与面板记录不同，请先同步配置目标", errors.New("DNS record changed")
 	}
 	body, _ := json.Marshal(map[string]string{"content": target})

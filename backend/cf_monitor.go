@@ -31,6 +31,7 @@ type cfConfig struct {
 
 type cfISPResult struct {
 	Attempts         int `json:"attempts"`
+	Samples          int `json:"samples"`
 	Successes        int `json:"successes"`
 	ConnectMS        int `json:"connectMs"`
 	FirstByteMS      int `json:"firstByteMs"`
@@ -38,12 +39,14 @@ type cfISPResult struct {
 }
 
 type cfResult struct {
+	IP       string                 `json:"ip,omitempty"`
 	Host     string                 `json:"host"`
 	Networks map[string]cfISPResult `json:"networks"`
 	Error    string                 `json:"error,omitempty"`
 }
 
 type cfReport struct {
+	VerifiedCF  bool       `json:"verifiedCf"`
 	At          time.Time  `json:"at"`
 	Domain      string     `json:"domain"`
 	Results     []cfResult `json:"results"`
@@ -53,7 +56,7 @@ type cfReport struct {
 
 func defaultCFConfig() cfConfig {
 	return cfConfig{Sources: []cfSource{
-		{"微测网", defaultCFPreferredDomain, "三网优选，默认来源。", true},
+		{"微测网", "emby.cloudflare.182682.xyz", "公开维护的三网候选。", true},
 		{"sin.fan", "saas.sin.fan", "社区维护。", true},
 		{"090227", "cf.090227.xyz", "社区维护，提供多个线路候选。", true},
 		{"秋名山", "cf.877774.xyz", "提供三网自适应解析。", true},
@@ -71,6 +74,11 @@ func (s *Server) cfConfig() cfConfig {
 	}
 	if cfg.Sources == nil {
 		cfg.Sources = []cfSource{}
+	}
+	for i, src := range cfg.Sources {
+		if src.Host == "emby.cloudflare.182682.xyz" && src.Note == "三网优选，默认来源。" {
+			cfg.Sources[i].Note = "公开维护的三网候选。"
+		}
 	}
 	return cfg
 }
@@ -106,7 +114,8 @@ func (s *Server) cfAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
-		if cfg.Interval != 0 {
+		previous := s.cfConfig()
+		if cfg.Interval != 0 && (cfg.Interval != previous.Interval || cfg.ScheduledNode != previous.ScheduledNode) {
 			var enabled bool
 			err := s.db.QueryRow("SELECT enabled=1 AND cf_domain<>'' FROM nodes JOIN node_entries ON node_id=id WHERE id=?", cfg.ScheduledNode).Scan(&enabled)
 			if err != nil || !enabled {
@@ -227,7 +236,7 @@ func cfProbeReady() bool {
 }
 
 func (s *Server) runCFProbe(ctx context.Context, node Node, cfg cfConfig) {
-	report := cfReport{Domain: node.CFDomain, Results: []cfResult{}}
+	report := cfReport{Domain: node.CFDomain, Results: []cfResult{}, VerifiedCF: true}
 	var tasks []cfSource
 	for _, src := range cfg.Sources {
 		if src.Enabled && src.Host != node.CFDomain {
@@ -240,8 +249,8 @@ func (s *Server) runCFProbe(ctx context.Context, node Node, cfg cfConfig) {
 		for i := start; i < min(start+4, len(tasks)); i++ {
 			tests.Go(func() {
 				src := tasks[i]
-				stats, err := probe17CE(ctx, node.CFDomain, src.Host)
-				item := cfResult{Host: src.Host, Networks: stats}
+				ip, stats, err := probe17CE(ctx, node.CFDomain, src.Host)
+				item := cfResult{Host: src.Host, IP: ip, Networks: stats}
 				if err != nil {
 					item.Error = err.Error()
 				}
@@ -277,10 +286,10 @@ func (s *Server) runCFProbe(ctx context.Context, node Node, cfg cfConfig) {
 			report.Status = "已生成推荐，待配置 DNS API"
 		case report.Recommended != current.CFPreferredDomain:
 			previous := s.cfReport(node.ID)
-			if previous.Recommended != report.Recommended || previous.Domain != node.CFDomain || time.Since(previous.At) > 2*time.Hour {
+			if !previous.VerifiedCF || previous.Recommended != report.Recommended || previous.Domain != node.CFDomain || time.Since(previous.At) > 2*time.Hour {
 				report.Status = "待下一轮确认"
 			} else {
-				report.Status = s.applyCFRecommendation(ctx, current, report.Recommended)
+				report.Status = s.applyCFRecommendation(ctx, current, report.Recommended, latest)
 			}
 		default:
 			report.Status = "保留当前配置目标"

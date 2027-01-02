@@ -102,7 +102,7 @@ func TestCloudflareDomainConfiguration(t *testing.T) {
 	base := `{"name":"cf","targetUrl":"https://origin.example.org","nodeDomain":"direct.example.org","relayDomain":"vps.example.org","strategy":"dual","cfDomain":"cf.example.org"`
 	var result struct{ Node Node }
 	mustOK(t, json.Unmarshal([]byte(request(t, s.nodes, "POST", "/api/nodes", base+"}", 200)), &result))
-	if result.Node.CFURL != "https://cf.example.org" || result.Node.CFPreferredDomain != defaultCFPreferredDomain {
+	if result.Node.CFURL != "https://cf.example.org" || result.Node.CFPreferredDomain != "" {
 		t.Fatal(result)
 	}
 	edit := func(extra string, status int) string {
@@ -151,6 +151,21 @@ func TestDualProxyAndTraffic(t *testing.T) {
 	mustOK(t, s.db.QueryRow("SELECT sum(bytes) FROM traffic_month").Scan(&total))
 	if total != 12 {
 		t.Fatal(total)
+	}
+	for _, host := range []string{"cf.example.org", "vps.example.org"} {
+		probe := httptest.NewRequest("GET", "http://"+host+cfProbePath, nil)
+		probe.RemoteAddr = "127.0.0.1:1"
+		probe.Header.Set("X-Forwarded-Proto", "https")
+		result := httptest.NewRecorder()
+		if !s.routeNodeHost(result, probe, *s.access.active.Load()) {
+			t.Fatal("probe host did not route", host)
+		}
+		if host == "cf.example.org" && (result.Code != 200 || result.Body.String() != string(cfProbeBody(host))) {
+			t.Fatal(result.Code, result.Body.String())
+		}
+		if host == "vps.example.org" && result.Code != 404 {
+			t.Fatal(result.Code)
+		}
 	}
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "/", nil)
