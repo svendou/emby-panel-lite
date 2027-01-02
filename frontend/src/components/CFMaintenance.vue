@@ -16,7 +16,7 @@ const editing=ref(-1)
 const copyNotice=ref('')
 const nodeOptions=computed(()=>nodes.value.map(item=>({label:item.name,value:String(item.id)})))
 const scheduleOptions=computed(()=>[{label:'选择节点',value:0},...nodes.value.filter(item=>item.enabled).map(item=>({label:item.name,value:item.id}))])
-const intervalOptions=[{label:'关闭定时检测',value:0},...[5,15,30,60].map(value=>({label:'每 '+value+' 分钟',value}))]
+const intervalOptions=computed(()=>[{label:'关闭定时检测',value:0},...(provider.value==='17CE'?[5,15,30,60]:[15,30,60]).map(value=>({label:'每 '+value+' 分钟',value}))])
 const sourceOptions=computed(()=>config.value.sources.filter(item=>item.host.trim()).map(item=>({label:item.name.trim()||item.host,value:item.host})))
 const effectivePublicHost=computed(()=>sourceOptions.value.some(item=>item.value===publicHost.value)?publicHost.value:'')
 const configuredHost=computed(()=>target.value||node.value?.cfPreferredDomain||'')
@@ -26,6 +26,7 @@ const tcpTarget=computed(()=>effectivePublicHost.value?effectivePublicHost.value
 const busy=ref(false)
 const running=ref(false)
 const probeReady=ref(false)
+const provider=ref('')
 const dnsReady=ref(false)
 const loaded=ref(false)
 const savedInterval=ref(0)
@@ -75,6 +76,7 @@ async function refresh(updateConfig=false){
     loaded.value=true
     running.value=data.running
     probeReady.value=data.probeReady
+    provider.value=data.provider
     dnsReady.value=data.dnsReady
     report.value=data.report.verifiedCf && data.report.domain===node.value?.cfDomain?data.report:null
     target.value=data.target
@@ -104,6 +106,10 @@ async function copyField(value,label){
   copyNotice.value=await props.copy(value,label)
 }
 
+async function copyRecommendation(){
+  message.value=await props.copy(report.value.recommended,'推荐 CNAME')
+}
+
 function addSource(){
   config.value.sources.push({name:'',host:'',note:'',enabled:true})
   editing.value=config.value.sources.length-1
@@ -124,8 +130,15 @@ async function save(){
     message.value='已保存'
     editing.value=-1
     await refresh()
-  }catch(e){error.value=e.message}
+    return true
+  }catch(e){error.value=e.message;return false}
   finally{busy.value=false}
+}
+
+async function enableAndProbe(){
+  if(busy.value || running.value || !node.value?.enabled)return
+  for(const source of config.value.sources)source.enabled=true
+  if(await save())await probe()
 }
 
 async function probe(){
@@ -216,14 +229,10 @@ function metrics(result,network){
       <header class="cf-header">
         <div>
           <h2 id="cf-probe-heading">面板自动检测</h2>
-          <p>从 17CE 读取三网结果，供智能选择使用。</p>
+          <p>{{provider==='17CE'?'使用 17CE 大陆三网探针。':'使用 Globalping 大陆三网公开探针，无需账号或 Token。'}}</p>
         </div>
         <button v-if="probeReady && node?.enabled" type="button" class="primary" @click="probe" :disabled="busy || running">{{running?'检测中…':'立即检测'}}</button>
       </header>
-      <div v-if="loaded && !probeReady" class="cf-empty">
-        <div><strong>17CE 尚未配置</strong><p>在面板服务环境中填写 <code>CF_17CE_USERNAME</code> 和 <code>CF_17CE_TOKEN</code>，再重启服务。</p></div>
-        <a href="https://www.17ce.com/api" target="_blank" rel="noopener noreferrer">查看 API 说明</a>
-      </div>
       <div v-if="probeReady && !node?.enabled" class="cf-empty">
         <div><strong>需要启用 CF 节点</strong><p>启用节点并设置 CF 播放域名后，即可发起面板检测。</p></div>
         <button type="button" class="soft" @click="emit('configure')">去节点配置</button>
@@ -246,7 +255,9 @@ function metrics(result,network){
         <span>已保存的目标 <strong>{{configuredHost||'尚未选择'}}</strong></span>
         <span v-if="!targetHasResults" class="cf-pending">未有该目标的三网实测结果</span>
         <span v-if="report?.recommended">本轮推荐 <strong>{{sourcesByHost.get(report.recommended)||report.recommended}}</strong></span>
-        <span v-if="testedAt">最近检测 <strong>{{testedAt}}</strong></span>
+        <button v-if="report?.recommended" type="button" class="soft" @click="copyRecommendation">复制推荐 CNAME</button>
+        <span v-else-if="report?.results?.length && !report.status">本轮没有符合三网条件的来源</span>
+        <span v-if="testedAt">最近检测 <strong>{{testedAt}}</strong><template v-if="report.provider"> · {{report.provider}}</template></span>
         <span v-if="report?.status">{{report.status}}</span>
       </div>
       <p v-if="node?.cfSmart && !dnsReady" class="cf-help">当前为推荐模式。配置 DNS API 后可以自动应用推荐。</p>
@@ -282,6 +293,7 @@ function metrics(result,network){
           <p>对比同一播放节点下各来源的最近一轮三网结果。</p>
         </div>
         <div class="cf-public-tools">
+          <button v-if="node?.enabled && config.sources.length" type="button" class="soft" @click="enableAndProbe" :disabled="busy || running || !loaded">全部启用并检测</button>
           <button type="button" class="soft" @click="addSource" :disabled="!loaded || busy || config.sources.length>=16">添加来源</button>
           <button type="button" class="primary" @click="save" :disabled="busy || !loaded">保存来源</button>
         </div>

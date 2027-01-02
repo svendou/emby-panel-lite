@@ -46,6 +46,7 @@ type cfResult struct {
 }
 
 type cfReport struct {
+	Provider    string     `json:"provider"`
 	VerifiedCF  bool       `json:"verifiedCf"`
 	At          time.Time  `json:"at"`
 	Domain      string     `json:"domain"`
@@ -60,10 +61,10 @@ func defaultCFConfig() cfConfig {
 		{"sin.fan", "saas.sin.fan", "社区维护。", true},
 		{"090227", "cf.090227.xyz", "社区维护，提供多个线路候选。", true},
 		{"秋名山", "cf.877774.xyz", "提供三网自适应解析。", true},
-		{"韩小韩", "emby.cf.cname.vvhan.com", "备用来源，可按需启用。", false},
+		{"韩小韩", "emby.cf.cname.vvhan.com", "公共候选，按实测结果参与排名。", true},
 		{"Marisa", "speed.marisalnc.com", "公共优选 CNAME。", true},
-		{"FreeYX", "freeyx.cloudflare88.eu.org", "备用来源，可按需启用。", false},
-		{"VPS789", "bestcf.top", "备用来源，可按需启用。", false},
+		{"FreeYX", "freeyx.cloudflare88.eu.org", "公共候选，按实测结果参与排名。", true},
+		{"VPS789", "bestcf.top", "公共候选，按实测结果参与排名。", true},
 	}}
 }
 
@@ -79,6 +80,17 @@ func (s *Server) cfConfig() cfConfig {
 		if src.Host == "emby.cloudflare.182682.xyz" && src.Note == "三网优选，默认来源。" {
 			cfg.Sources[i].Note = "公开维护的三网候选。"
 		}
+		if src.Note == "备用来源，可按需启用。" {
+			for _, builtIn := range defaultCFConfig().Sources {
+				if builtIn.Host == src.Host && builtIn.Name == src.Name {
+					cfg.Sources[i] = builtIn
+					break
+				}
+			}
+		}
+	}
+	if cfProbeProvider() == "Globalping" && cfg.Interval == 5 {
+		cfg.Interval = 15
 	}
 	return cfg
 }
@@ -100,7 +112,7 @@ func (s *Server) cfAPI(w http.ResponseWriter, r *http.Request) {
 		_ = s.db.QueryRow("SELECT cf_preferred_domain FROM node_entries WHERE node_id=?", id).Scan(&target)
 		jsonOut(w, map[string]any{
 			"config": s.cfConfig(), "report": s.cfReport(id), "running": s.cfRunning.Load(),
-			"probeReady": cfProbeReady(), "dnsReady": cfDNSReady(), "target": target,
+			"probeReady": true, "provider": cfProbeProvider(), "dnsReady": cfDNSReady(), "target": target,
 		})
 	case http.MethodPut:
 		var cfg cfConfig
@@ -110,6 +122,10 @@ func (s *Server) cfAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := cfg.validate(); err != nil {
 			jsonErr(w, 400, err)
+			return
+		}
+		if cfProbeProvider() == "Globalping" && cfg.Interval == 5 {
+			jsonErr(w, 400, errors.New("公开三网定时检测至少间隔 15 分钟"))
 			return
 		}
 		s.writeMu.Lock()
@@ -138,10 +154,6 @@ func (s *Server) cfAPI(w http.ResponseWriter, r *http.Request) {
 		n, err := scanNode(s.db.QueryRow(nodeQuery+" WHERE id=?", input.Node))
 		if err != nil || n.CFDomain == "" || !n.Enabled {
 			jsonErr(w, 409, errors.New("请选择已启用 CF 中转的节点"))
-			return
-		}
-		if !cfProbeReady() {
-			jsonErr(w, 409, errors.New("请先配置 17CE API 账号"))
 			return
 		}
 		cfg := s.cfConfig()
@@ -212,7 +224,7 @@ func (s *Server) cfLoop(ctx context.Context) {
 		case <-ticker.C:
 		}
 		cfg := s.cfConfig()
-		if cfg.Interval == 0 || !cfProbeReady() || !cfg.hasEnabledSources() || !s.cfRunning.CompareAndSwap(false, true) {
+		if cfg.Interval == 0 || !cfg.hasEnabledSources() || !s.cfRunning.CompareAndSwap(false, true) {
 			continue
 		}
 		s.runScheduledCFProbe(ctx, cfg)
@@ -231,12 +243,20 @@ func (s *Server) runScheduledCFProbe(ctx context.Context, cfg cfConfig) {
 	}
 }
 
-func cfProbeReady() bool {
-	return strings.TrimSpace(os.Getenv("CF_17CE_USERNAME")) != "" && os.Getenv("CF_17CE_TOKEN") != ""
+func cfProbeProvider() string {
+	if strings.TrimSpace(os.Getenv("CF_17CE_USERNAME")) != "" && os.Getenv("CF_17CE_TOKEN") != "" {
+		return "17CE"
+	}
+	return "Globalping"
 }
 
 func (s *Server) runCFProbe(ctx context.Context, node Node, cfg cfConfig) {
-	report := cfReport{Domain: node.CFDomain, Results: []cfResult{}, VerifiedCF: true}
+	provider := cfProbeProvider()
+	probe := probeGlobalping
+	if provider == "17CE" {
+		probe = probe17CE
+	}
+	report := cfReport{Domain: node.CFDomain, Provider: provider, Results: []cfResult{}, VerifiedCF: true}
 	var tasks []cfSource
 	for _, src := range cfg.Sources {
 		if src.Enabled && src.Host != node.CFDomain {
@@ -249,7 +269,7 @@ func (s *Server) runCFProbe(ctx context.Context, node Node, cfg cfConfig) {
 		for i := start; i < min(start+4, len(tasks)); i++ {
 			tests.Go(func() {
 				src := tasks[i]
-				ip, stats, err := probe17CE(ctx, node.CFDomain, src.Host)
+				ip, stats, err := probe(ctx, node.CFDomain, src.Host)
 				item := cfResult{Host: src.Host, IP: ip, Networks: stats}
 				if err != nil {
 					item.Error = err.Error()
@@ -286,7 +306,7 @@ func (s *Server) runCFProbe(ctx context.Context, node Node, cfg cfConfig) {
 			report.Status = "已生成推荐，待配置 DNS API"
 		case report.Recommended != current.CFPreferredDomain:
 			previous := s.cfReport(node.ID)
-			if !previous.VerifiedCF || previous.Recommended != report.Recommended || previous.Domain != node.CFDomain || time.Since(previous.At) > 2*time.Hour {
+			if !previous.VerifiedCF || previous.Provider != report.Provider || previous.Recommended != report.Recommended || previous.Domain != node.CFDomain || time.Since(previous.At) > 2*time.Hour {
 				report.Status = "待下一轮确认"
 			} else {
 				report.Status = s.applyCFRecommendation(ctx, current, report.Recommended, latest)

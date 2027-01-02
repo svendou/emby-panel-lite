@@ -152,19 +152,21 @@ func TestDualProxyAndTraffic(t *testing.T) {
 	if total != 12 {
 		t.Fatal(total)
 	}
-	for _, host := range []string{"cf.example.org", "vps.example.org"} {
-		probe := httptest.NewRequest("GET", "http://"+host+cfProbePath, nil)
-		probe.RemoteAddr = "127.0.0.1:1"
-		probe.Header.Set("X-Forwarded-Proto", "https")
-		result := httptest.NewRecorder()
-		if !s.routeNodeHost(result, probe, *s.access.active.Load()) {
-			t.Fatal("probe host did not route", host)
-		}
-		if host == "cf.example.org" && (result.Code != 200 || result.Body.String() != string(cfProbeBody(host))) {
-			t.Fatal(result.Code, result.Body.String())
-		}
-		if host == "vps.example.org" && result.Code != 404 {
-			t.Fatal(result.Code)
+	for _, probePath := range []string{cfProbePath, cfPublicProbePath} {
+		for _, host := range []string{"cf.example.org", "vps.example.org"} {
+			probe := httptest.NewRequest("GET", "http://"+host+probePath, nil)
+			probe.RemoteAddr = "127.0.0.1:1"
+			probe.Header.Set("X-Forwarded-Proto", "https")
+			result := httptest.NewRecorder()
+			if !s.routeNodeHost(result, probe, *s.access.active.Load()) {
+				t.Fatal("probe host did not route", host)
+			}
+			if host == "cf.example.org" && (result.Code != 200 || result.Body.String() != string(cfProbeBody(host))) {
+				t.Fatal(result.Code, result.Body.String())
+			}
+			if host == "vps.example.org" && result.Code != 404 {
+				t.Fatal(result.Code)
+			}
 		}
 	}
 	w := httptest.NewRecorder()

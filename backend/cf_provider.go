@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -56,22 +57,61 @@ func cfProbeDigest(host string) string {
 	return fmt.Sprintf("%x", md5.Sum(cfProbeBody(host)))
 }
 
-func probe17CE(ctx context.Context, host, preferred string) (string, map[string]cfISPResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, 34*time.Second)
+// Cloudflare publishes these edge IPv4 networks at https://www.cloudflare.com/ips-v4.
+var cloudflarePrefixes = []netip.Prefix{
+	netip.MustParsePrefix("173.245.48.0/20"),
+	netip.MustParsePrefix("103.21.244.0/22"),
+	netip.MustParsePrefix("103.22.200.0/22"),
+	netip.MustParsePrefix("103.31.4.0/22"),
+	netip.MustParsePrefix("141.101.64.0/18"),
+	netip.MustParsePrefix("108.162.192.0/18"),
+	netip.MustParsePrefix("190.93.240.0/20"),
+	netip.MustParsePrefix("188.114.96.0/20"),
+	netip.MustParsePrefix("197.234.240.0/22"),
+	netip.MustParsePrefix("198.41.128.0/17"),
+	netip.MustParsePrefix("162.158.0.0/15"),
+	netip.MustParsePrefix("104.16.0.0/13"),
+	netip.MustParsePrefix("104.24.0.0/14"),
+	netip.MustParsePrefix("172.64.0.0/13"),
+	netip.MustParsePrefix("131.0.72.0/22"),
+}
+
+func cloudflareIPv4(address netip.Addr) bool {
+	for _, prefix := range cloudflarePrefixes {
+		if prefix.Contains(address) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveCFProbeIP(ctx context.Context, preferred string) (string, error) {
+	resolveCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", preferred+".")
+	addresses, err := net.DefaultResolver.LookupNetIP(resolveCtx, "ip4", preferred+".")
 	if err != nil {
-		return "", nil, errors.New("优选域名未解析到可用 IPv4")
+		return "", errors.New("优选域名未解析到可用 IPv4")
 	}
 	var ip string
 	for _, address := range addresses {
-		if publicIPv4(address.String()) {
+		if cloudflareIPv4(address) {
 			ip = address.String()
 			break
 		}
 	}
 	if ip == "" {
-		return "", nil, errors.New("优选域名未解析到公网 IPv4")
+		return "", errors.New("优选域名未解析到 Cloudflare IPv4")
+	}
+
+	return ip, nil
+}
+
+func probe17CE(ctx context.Context, host, preferred string) (string, map[string]cfISPResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 34*time.Second)
+	defer cancel()
+	ip, err := resolveCFProbeIP(ctx, preferred)
+	if err != nil {
+		return "", nil, err
 	}
 	account := strings.TrimSpace(os.Getenv("CF_17CE_USERNAME"))
 	token := os.Getenv("CF_17CE_TOKEN")

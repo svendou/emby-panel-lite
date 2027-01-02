@@ -47,7 +47,7 @@ func (s *Server) proxyEntry(w http.ResponseWriter, r *http.Request, id int64, re
 		http.Error(counted, "relay disabled", 503)
 		return
 	}
-	if r.URL.Path == cfProbePath {
+	if r.URL.Path == cfProbePath || r.URL.Path == cfPublicProbePath {
 		if !cloudflare || r.Method != http.MethodGet {
 			http.NotFound(counted, r)
 			return

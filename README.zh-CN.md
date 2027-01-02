@@ -105,8 +105,8 @@ Cloudflare 对普通 CDN 传输视频有使用限制：[说明](https://develope
 
 ### CF 维护与三网检测
 
-从侧边栏进入「CF 维护」编辑公共 CNAME 来源。启用的来源会出现在节点编辑下拉框并参与检测。在已有 CF 播放节点上可以手动检测，或指定一个节点并保存 5、15、30、60 分钟的间隔。默认关闭定时检测。
+从侧边栏进入「CF 维护」编辑公共 CNAME 来源。内置候选全部启用，旧版内置的备用来源也会启用。也可以点「全部启用并检测」。启用的来源会出现在节点编辑下拉框并参与检测。在已有 CF 播放节点上可以手动检测，或指定一个节点并保存 15、30、60 分钟的间隔。使用 17CE 时还可选 5 分钟。默认关闭定时检测，原有 5 分钟配置切到公开探测时按 15 分钟执行。
 
-给面板进程配置 `CF_17CE_USERNAME` 和 `CF_17CE_TOKEN` 后，可以使用 [17CE API](https://www.17ce.com/api) 从大陆电信、联通、移动发起 HTTPS 测试。额度由 17CE 账户决定。面板显示成功次数、TCP 连接耗时和首字节时间。也可打开 [ITDOG](https://www.itdog.cn/http/)，使用面板显示的检测 URL，并在「指定解析」里填写候选 CNAME。
+面板默认使用 [Globalping 公共 API](https://globalping.io/docs/api.globalping.io)，无需账号或 Token。从大陆电信、联通、移动各请求探针进行 HTTPS 测试，能否覆盖三网取决于在线探针与免费额度。检测路径为 `/.well-known/emby-panel-cf-probe`，需要 Cloudflare 已为播放域名签发边缘证书并把该路径转发到面板。也可通过 `CF_17CE_USERNAME` 和 `CF_17CE_TOKEN` 继续使用 [17CE API](https://www.17ce.com/api)。面板显示成功次数、TCP 连接耗时和首字节时间。也可打开 [ITDOG](https://www.itdog.cn/http/)，使用面板显示的检测 URL，并在「指定解析」里填写候选 CNAME。
 
 节点选「智能选择」后，每个候选 CNAME 解析出一个公网 IPv4 后，三网探针用该 IP 访问实际 CF 域名的面板探测地址。只有返回该 IP、Cloudflare 响应头及面板探测内容校验一致的结果才算成功，再按三网覆盖、成功率和首字节时间挑选候选。表格会显示本轮实测的 IPv4。自动切换 DNS 前，面板还会单独检查上游 Emby 的连接和服务信息。候选连续两轮胜出才应用。要自动更新 DNS，配置 `CF_DNS_ZONE_ID` 和具备该 Zone DNS 编辑权限的 `CF_DNS_API_TOKEN`，并先把节点的播放域名配置成已有的 DNS-only CNAME，已设置目标时，CNAME 内容须与面板记录一致。尚未设置目标时，现有 CNAME 须指向已启用的候选之一。缺少 DNS 凭据时仍会显示推荐。
